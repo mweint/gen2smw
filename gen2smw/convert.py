@@ -7,6 +7,7 @@ import itertools
 import math
 import string
 import zipfile
+from collections import Counter
 from dataclasses import replace
 from typing import NamedTuple
 
@@ -104,17 +105,30 @@ def _first_sounds(played: Played, numbers: list[int]) -> list[Sound]:
 def _names(words: list[str], instruments: list[Instrument], given: list[str] | None) -> list[str]:
     """Name each instrument. Its name is the same on each side.
 
-    If there are no `given` names, it's called by its word and a letter: tonea, drumb and so on.
+    If there are no `given` names, it's called by its word and a letter for its sample: tonea, drumb and so on. Others
+    with the same sample are tonea2, tonea3 and so on.
     """
     in_both_speakers = [replace(instrument.without_volume, speakers=Speakers.BOTH) for instrument in instruments]
     different = dict(zip(in_both_speakers, words))
-    letters = 1 if len(different) <= len(string.ascii_lowercase) else 2
-    endings = itertools.product(string.ascii_lowercase, repeat=letters)
-    names = given or [word + "".join(ending) for word, ending in zip(different.values(), endings)]
+    names = given or _names_by_sample(different)
     if len(names) != len(different):
         raise ValueError(f"there are {len(names)} names, but the song has {len(different)} instruments")
     by_instrument = dict(zip(different, names))
     return [by_instrument[instrument] for instrument in in_both_speakers]
+
+
+def _names_by_sample(words: dict[Instrument, str]) -> list[str]:
+    """Names for instruments with these words."""
+    samples = dict.fromkeys(instrument.sample.data for instrument in words)
+    letters = 1 if len(samples) <= len(string.ascii_lowercase) else 2
+    endings = dict(zip(samples, map("".join, itertools.product(string.ascii_lowercase, repeat=letters))))
+    names: list[str] = []
+    uses: Counter[str] = Counter()
+    for instrument, word in words.items():
+        name = word + endings[instrument.sample.data]
+        uses[name] += 1
+        names.append(name if uses[name] == 1 else f"{name}{uses[name]}")
+    return names
 
 
 def _word(sound: Sound) -> str:

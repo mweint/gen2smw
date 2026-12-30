@@ -1,6 +1,7 @@
 import io
 import random
 import zipfile
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -8,9 +9,11 @@ from build_vgm import A4, A5, DRUMS_ON, KEY_OFF, KEY_ON, SPEAKERS_ON, drum_hit, 
 from pyodide.ffi import JsBuffer
 
 from gen2smw import convert as converting
-from gen2smw.convert import convert, record_as_loud
-from gen2smw.instruments.sample import TooLoudError
+from gen2smw.convert import _names, convert, record_as_loud
+from gen2smw.instruments.instrument import Instrument
+from gen2smw.instruments.sample import Sample, TooLoudError
 from gen2smw.reading.song import Song
+from gen2smw.reading.vibrato import Vibrato
 
 
 def test_a_song_becomes_a_zip_with_its_text_and_samples() -> None:
@@ -24,11 +27,17 @@ def test_a_song_becomes_a_zip_with_its_text_and_samples() -> None:
         assert sorted(files.namelist()) == ["my-song.txt", "my-song/drumb.brr", "my-song/tonea.brr"]
         lines = files.read("my-song.txt").decode().splitlines()
 
-    assert '    "tonea.brr" $FF $E0 $B8 $01 $00 ; @30' in lines  # 16 samples per cycle
-    assert '"tonea = @30 v114 o4 q4f"' in lines
+    assert '    "tonea.brr" $FF $E0 $B8 $01 $80 ; @30' in lines  # 24 samples per cycle
+    assert "#0 @30 v102 o4 q4f l16 /" in lines
     assert "w255 t48" in lines
     assert "[[a8. r >a8. r <a8. r a8. r]]4" in lines
     assert "[[c]]16" in lines
+
+
+def test_instruments_with_the_same_sample_have_the_same_letter() -> None:
+    low, high = (Instrument(Sample(bytes(number), 32000, 100, 0), 0x100, 0) for number in (9, 18))
+    trembling = replace(low, vibrato=Vibrato(6.0, 20.0))
+    assert _names(["tone", "drum", "tone"], [low, high, trembling], None) == ["tonea", "drumb", "tonea2"]
 
 
 def test_a_song_is_only_as_loud_as_the_snes_can_play_its_sounds(monkeypatch: pytest.MonkeyPatch) -> None:
