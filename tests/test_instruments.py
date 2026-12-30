@@ -149,6 +149,22 @@ def play(monkeypatch: pytest.MonkeyPatch, volume: Callable[[np.ndarray, Note], n
     monkeypatch.setattr(listen, "render_note", render)
 
 
+@pytest.mark.parametrize("cents, heard", [((8, 8), 8), ((8, -8), 0), ((2, 2), 0)])
+def test_a_note_is_as_high_as_the_chip_plays_it(monkeypatch: pytest.MonkeyPatch, cents: tuple[int, int], heard: int) -> None:
+    """Its operators can all be a bit too high. Usually some are too low instead."""
+    def detuned(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        return sum(0.1 * np.sin(2 * np.pi * note.hz * times * 2 ** (each / 1200) * time) for times, each in zip((2, 3), cents)
+                   ) * (time < held)
+
+    for module in (record, listen):
+        monkeypatch.setattr(module, "render_note", detuned)
+    listen.game_levels.cache_clear()
+    sample = record.fm_instrument([replace(NOTE, end=2 * RATE)], tuning=0.0, gain=1.0, top=9600).sample
+    turns = sample.rate / NOTE.hz / 8
+    assert 1200 * math.log2(turns / round(turns)) == pytest.approx(heard, abs=1)
+
+
 def test_a_sound_that_swells_while_it_is_held_slides(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: np.interp(time, (0, 1.4), (0.1, 1)))
     [group] = split([[NOTE]], tuning=0.0, gain=1.0, top=9600)
