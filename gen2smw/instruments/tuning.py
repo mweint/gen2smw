@@ -19,7 +19,7 @@ HIGHEST_MULTIPLIER, HIGHEST_DSP_PITCH = 0xFFFF, 0x3FFF
 RECORDED_PITCH = 4096  # the S-DSP pitch that plays a sample at SNES_RATE
 HIT_PITCH = 60  # o4 c, used for one-note instruments and the fastest hits of drums
 PITCH_TOLERANCE = 0.07  # semitones a note may be off
-MAX_CENTS_OFF = 6  # if a note is further off, write the instrument an octave higher
+MAX_CENTS_OFF = 5  # if a note is further off, write the instrument an octave higher
 WEAKEST, STRONGEST = 0.7, 1.3  # how much of a vibrato has to be left after the rounding, and how much it may grow
 TURNS = np.arange(0, 1, 0.02)  # moments in the first turn of a vibrato
 

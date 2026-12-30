@@ -155,9 +155,13 @@ def _length(note: Note) -> int:
 
 
 def _apart(wanted: np.ndarray, heard: np.ndarray) -> float:
-    """How far apart two volumes are."""
+    """How far apart two volumes are, by themselves or compared with their peaks."""
     peak = max(wanted.max(), heard.max())
-    wanted, heard = (np.maximum(level - peak, -DEPTH) for level in (wanted, heard))
+    return max(_apart_from(wanted, peak, heard, peak), _apart_from(wanted, wanted.max(), heard, heard.max()))
+
+
+def _apart_from(wanted: np.ndarray, wanted_peak: float, heard: np.ndarray, peak: float) -> float:
+    wanted, heard = np.maximum(wanted - wanted_peak, -DEPTH), np.maximum(heard - peak, -DEPTH)
     return max(_over(wanted, heard), _over(heard, wanted))
 
 

@@ -297,9 +297,9 @@ def tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: fl
     if len(uses) == 1 and all(len(note.pitches) == 1 for note in notes):
         multiplier, raised = tune_one_pitch(rate * (_middle(notes).hz / recorded_hz), cents)
         return multiplier, raised, True, frozenset([HIT_PITCH + raised])
-    in_tune = any(len(note.pitches) > 1 for note in notes)  # bends are written from there
-    rates = {pitch: rate * ((frequency(pitch + tuning) if in_tune else _true_hz(pitch, notes, tuning)) / recorded_hz)
-             for pitch in uses}
+    bent = {semitone(note, tuning) for note in notes if len(note.pitches) > 1}  # bends are written from notes in tune
+    rates = {pitch: rate * ((frequency(pitch + tuning) if pitch in bent else _true_hz(pitch, notes, tuning))
+                            / recorded_hz) for pitch in uses}
     highest = math.ceil(max(midi(hz) for note in notes for _, hz in note.pitches) - tuning)
     multiplier, raised = tune(rates, uses, highest, cents)
     return multiplier, raised, False, frozenset(pitch + raised for pitch in uses)
