@@ -9,7 +9,6 @@ from functools import cache, lru_cache
 from itertools import groupby, product
 
 import numpy as np
-from numpy.lib.stride_tricks import sliding_window_view
 
 from gen2smw.emulator import SNES_RATE, render_note
 from gen2smw.instruments.instrument import Instrument
@@ -80,6 +79,7 @@ def lacks_tremolo(instrument: Instrument, notes: list[Note], tuning: float) -> b
     return False
 
 
+@cache
 def alone(note: Note) -> Note:
     """The note without what makes no difference here, and with rounded times."""
     if not note.slides_far:
@@ -176,6 +176,17 @@ def _apart_from(wanted: np.ndarray, wanted_peak: float, heard: np.ndarray, peak:
 
 def _over(level: np.ndarray, other: np.ndarray) -> float:
     """How much one volume is over the other one, wherever that is NEAR."""
-    over = level - sliding_window_view(np.pad(other, NEAR, "edge"), 2 * NEAR + 1).max(axis=1)
-    return max((float(sliding_window_view(over, lasts).min(axis=1).max()) / apart
+    around = np.concatenate([np.repeat(other[0], NEAR), other, np.repeat(other[-1], NEAR)])
+    over = level - _in_a_row(np.maximum, around, 2 * NEAR + 1)
+    return max((float(_in_a_row(np.minimum, over, lasts).max()) / apart
                 for apart, lasts in TOO_FAR if len(over) >= lasts), default=0.0)
+
+
+def _in_a_row(pick: np.ufunc, values: np.ndarray, count: int) -> np.ndarray:
+    """What np.maximum or np.minimum picks from so many values in a row, from each one on."""
+    done = 1
+    while done < count:
+        more = min(done, count - done)
+        values = pick(values[:-more], values[more:])
+        done += more
+    return values
