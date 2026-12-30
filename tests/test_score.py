@@ -14,7 +14,7 @@ from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import Patch, Speakers
 from gen2smw.score.arrange import arrange
 from gen2smw.score.clock import find_clock
-from gen2smw.score.lengths import Length, choose_lengths
+from gen2smw.score.lengths import Length, choose_lengths, key_off
 from gen2smw.score.notation import (
     QUARTER,
     SIXTEENTH,
@@ -199,6 +199,15 @@ def bent_after(sixteenths: float, vibrato: Vibrato | None = None) -> list[Slide]
 
 def test_a_bend_becomes_slides_at_the_right_time() -> None:
     assert bent_after(4) == [Slide(4 * SIXTEENTH, 0, 69.5)]
+
+
+def test_a_short_note_that_bends_like_a_long_one_is_let_go_in_time() -> None:
+    """The long one goes on to bend after the short one is over, and most others are shorter than their place."""
+    bend = (0, 440.0), (2, 440 * 2 ** (1 / 12))
+    long, short = note(0, *bend, (6, 440 * 2 ** (2 / 12))), note(16, *bend)
+    others = [replace(note(start, (0, 440.0)), end=round((start + 1.3) * STEP)) for start in range(32, 64, 2)]
+    events = score({0: [long, replace(short, end=20 * STEP), note(20, (0, 440.0)), *others]})[0]
+    assert key_off(events[1].length, events[1].gate) == pytest.approx(4 * SIXTEENTH, abs=2)
 
 
 def test_a_slide_right_after_another_has_to_settle_for_longer() -> None:

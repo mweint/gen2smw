@@ -15,7 +15,15 @@ from gen2smw.reading.fm_notes import Note, midi
 from gen2smw.reading.song import Sound
 from gen2smw.score.clock import Clock
 from gen2smw.score.follow import Written, follow
-from gen2smw.score.notation import LONGEST_WAIT, SETTLE, SIXTY_FOURTH, Event, Slide, VibratoChange
+from gen2smw.score.notation import (
+    LONGEST_WAIT,
+    SETTLE,
+    SIXTY_FOURTH,
+    Event,
+    Slide,
+    VibratoChange,
+    ticks_to_settle,
+)
 from gen2smw.score.placed_note import Bend, PlacedNote
 
 
@@ -120,8 +128,14 @@ def write_bends(notes: list[PlacedNote], bar: int, waits: list[int]) -> list[Pla
                 note = notes[index]
                 wait = note.vibrato.at if note.vibrato else waits[instrument]
                 slides = _mark_early(shared.bend, shared.written, wait)
-                out[index] = replace(note, pitch=shared.written.pitch, slides=slides)
+                out[index] = replace(note, pitch=shared.written.pitch, slides=_while_held(slides, note))
     return out
+
+
+def _while_held(slides: tuple[Slide, ...], note: PlacedNote) -> tuple[Slide, ...]:
+    """The slides that a note has time for. A longer one that bends the same way can have more."""
+    return tuple(slide for count, slide in enumerate(slides, 1)
+                 if slide.at < len(note.bend.path) and slide.at <= note.room - ticks_to_settle(slides[:count]))
 
 
 def _share(bend: Bend, index: int, shared_bends: list[_SharedBend]) -> None:
