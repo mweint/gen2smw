@@ -1,0 +1,61 @@
+"""Write how long a note is."""
+
+from __future__ import annotations
+
+from collections import Counter
+
+from gen2smw.score.notation import SIXTEENTH, THIRTY_SECOND
+
+# All in ticks
+WHOLE_NOTE = 16 * SIXTEENTH
+DEFAULTS = SIXTEENTH, 2 * SIXTEENTH, 4 * SIXTEENTH  # the lengths that l can stand for
+TRIPLETS = {WHOLE_NOTE // number: str(number) for number in (3, 6, 12, 24, 48)}
+SHORTEST_TRIPLET = min(TRIPLETS)
+
+
+def _plain_lengths() -> dict[int, str]:
+    """Ticks to lengths, longest first. Each dot adds half of what came before it, so 4.. is 4.^16."""
+    lengths = {}
+    for number in (1, 2, 4, 8, 16, 32):
+        ticks = WHOLE_NOTE // number
+        for dots in range(5):
+            last_added = ticks >> dots
+            if last_added >= THIRTY_SECOND:
+                lengths[2 * ticks - last_added] = f"{number}{'.' * dots}"
+    return dict(sorted(lengths.items(), reverse=True))
+
+
+PLAIN_LENGTHS = _plain_lengths()
+
+
+def single_length(ticks: int) -> str:
+    """A length without ties."""
+    return PLAIN_LENGTHS.get(ticks) or TRIPLETS.get(ticks) or f"={ticks}"
+
+
+def tied_length(ticks: int) -> str:
+    """A length as notes that are tied together, or in ticks if it's off the beat."""
+    if ticks in TRIPLETS:
+        return TRIPLETS[ticks]
+    if ticks % THIRTY_SECOND and ticks % SHORTEST_TRIPLET:
+        return f"={ticks}"
+    if ticks % 3:
+        triplet = ticks % 3 * SHORTEST_TRIPLET  # the rest is a multiple of 3
+        return f"{tied_length(ticks - triplet)}^{TRIPLETS[triplet]}"
+    notes = []
+    while ticks:
+        longest = next(length for length in PLAIN_LENGTHS if length <= ticks)
+        notes.append(PLAIN_LENGTHS[longest])
+        ticks -= longest
+    return "^".join(notes)
+
+
+def best_default(lengths: list[int]) -> int:
+    """The ticks that l should stand for in a channel with these lengths.
+
+    It's the most common one. A length that often starts another, like 4 in 4^16, has to be written there anyway.
+    """
+    times = Counter(lengths)
+    texts = [tied_length(ticks) for ticks in lengths]
+    times_tied = Counter(text.split("^")[0] for text in texts if "^" in text)
+    return max(DEFAULTS, key=lambda ticks: times[ticks] - times_tied[PLAIN_LENGTHS[ticks]])

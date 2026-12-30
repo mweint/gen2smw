@@ -1,22 +1,51 @@
 # gen2smw
 
-Drop in a Genesis song, get back a song for Super Mario World: https://mweint.github.io/gen2smw/
+Turn a Sega Genesis song into a song for Super Mario World.
 
-You give it a `.vgm` or `.vgz` file. You get a zip with an AddmusicK `.txt` and a folder of `.brr` samples. The `.txt`
-goes in AddmusicK's `music` folder and the samples folder goes in `samples`.
+**Use it here: https://mweint.github.io/gen2smw/**
 
-It reads the notes straight out of the file. For the samples, it plays each Genesis instrument on an emulated sound
-chip and records it. Everything runs in your browser, so your song isn't uploaded anywhere.
+1. Drop in a `.vgm` or `.vgz` file.
+2. Wait a minute or two. You get a zip with an AddmusicK song (`.txt`) and a folder of samples (`.brr`).
+3. Put the `.txt` in AddmusicK's `music` folder and the samples folder in `samples`.
 
-It can't do these yet, and it'll tell you if your song is one of them:
+Everything runs in your browser. Your song isn't uploaded anywhere.
 
-- songs that use the square-wave chip (only FM and drum samples work, which rules out a lot of games)
-- songs with an intro, or that don't loop
-- PAL songs
-- songs that play drum samples at different speeds
+## What it can't do
+
+It'll tell you if it can't do your song. The usual reasons:
+
+- It uses the square-wave chip. Only FM and drum samples work, which rules out a lot of games.
+- It has notes that only play on the left or right.
+- It has an intro, or it doesn't loop.
+- It isn't in 4/4 or 6/4.
+- It plays its drum samples at different speeds.
+- It's from a PAL console.
+- It's too big for the SNES's sound memory.
+
+A few rarer tricks of the FM chip don't work either.
 
 I've only tried it on ToeJam & Earl so far, so expect some surprises with other games.
 
-To run it on your own computer, run `python -m http.server` in this folder and open http://localhost:8000. The Python
-part runs on [Pyodide](https://pyodide.org), and the sound chip is
-[libgme](https://github.com/libgme/game-music-emu) (LGPL, see `gme/license.txt`).
+## How the code is laid out
+
+`gen2smw/` is the converter, in Python. `convert.py` runs its steps, and each step has a folder:
+
+| Step | Folder | What it does |
+| --- | --- | --- |
+| 1 | `reading/` | Finds the notes and drum hits in the file |
+| 2 | `instruments/` | Records each Genesis instrument and makes a SNES sample of it |
+| 3 | `score/` | Gives every part a SNES channel and puts its notes on the beat |
+| 4 | `loops/` | Finds what the song repeats, so that it's written once |
+| 5 | `song_file/` | Writes the AddmusicK text |
+
+`emulator.py` plays the song and its instruments, so that the converter can hear what they sound like.
+
+`index.html` and `web/` are the page. It runs the converter with [Pyodide](https://pyodide.org), and
+[libgme](https://github.com/libgme/game-music-emu) emulates the sound chip.
+
+## Running it yourself
+
+    python -m http.server
+
+Then open http://localhost:8000. There's no build step. To run the tests, install [uv](https://docs.astral.sh/uv/) and
+run `uv run pytest`.
