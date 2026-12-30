@@ -100,7 +100,7 @@ def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
     sample, audible_samples, stops = made
     vibrato = _vibrato(notes, ring, audible_samples / sample.rate)
     return Instrument(sample, *tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato), audible_samples, ring,
-                      stops=stops, vibrato=vibrato)
+                      stops=stops, vibrato=vibrato, recorded_hz=recorded.hz)
 
 
 def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: float, tremolo: Tremolo | None = None,
@@ -129,7 +129,7 @@ def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
         return None
     vibrato = _vibrato(notes)
     instrument = Instrument(sample, *tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato), stops=stops,
-                            tremolo=tremolo, vibrato=vibrato)
+                            tremolo=tremolo, vibrato=vibrato, recorded_hz=recorded.hz)
     held = [seconds for seconds in _seconds(notes) if seconds < stops]
     if not held or longest_ring <= SHORT_RING:
         return instrument
@@ -210,9 +210,9 @@ def tremolo_of(notes: list[Note]) -> Tremolo | None:
     return tremolos.fit(game, longest.tremolo_hz) if longest.tremolo_hz else None
 
 
-def borrowed(instrument: Instrument, owners: list[Note], notes: list[Note], tuning: float) -> Instrument | None:
+def borrowed(instrument: Instrument, notes: list[Note], tuning: float) -> Instrument | None:
     """The instrument that was made for other notes, tuned to these. None if they're too high or long for its sample."""
-    recorded_hz, rate = _recorded(owners).hz, instrument.sample.rate
+    recorded_hz, rate = instrument.recorded_hz, instrument.sample.rate
     if _is_too_high(notes, recorded_hz, rate):
         return None
     vibrato = _vibrato(notes, instrument.ring, instrument.audible_samples / rate)

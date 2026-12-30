@@ -11,11 +11,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from functools import cache
 
+from gen2smw.instruments.group import CLOSE
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.listen import furthest_off, share_off, tone_off
 from gen2smw.instruments.record import borrowed
 from gen2smw.instruments.sample import power_above
-from gen2smw.instruments.split import CLOSE
 from gen2smw.reading.song import Sound
 from gen2smw.reading.vgm import RATE
 from gen2smw.reading.ym2612 import Patch
@@ -68,7 +68,7 @@ def played_by(recording: Recording, tuning: float) -> Iterator[tuple[list[Sound]
     """The sounds that use its sample, with the instrument for each lot of them."""
     yield recording.sounds, recording.instrument
     for borrower in recording.borrowers:
-        yield borrower.sounds, borrowed(recording.instrument, recording.sounds, borrower.sounds, tuning)
+        yield borrower.sounds, borrowed(recording.instrument, borrower.sounds, tuning)
 
 
 def _suits_borrowers(recording: Recording, tuning: float) -> bool:
@@ -107,7 +107,7 @@ def _shared(owner: Recording, borrower: Recording, tuning: float, gain: float) -
     if not owner.patch or owner.patch != borrower.patch or borrower.borrowers:
         return None
     as_loud = [replace(note, attenuation=owner.attenuation) for note in borrower.sounds]
-    instrument = borrowed(owner.instrument, owner.sounds, borrower.sounds, tuning)
+    instrument = borrowed(owner.instrument, borrower.sounds, tuning)
     if not instrument or furthest_off(instrument, as_loud, tuning, gain) > CLOSE:
         return None
     missed = _loudness(borrower) * share_off(tone_off(instrument, as_loud, tuning, gain))

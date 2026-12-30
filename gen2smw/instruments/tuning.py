@@ -15,6 +15,7 @@ from gen2smw.reading.fm_notes import Pitches
 
 LOWEST, HIGHEST = 24, 93  # AddmusicK's range, o1 c to o6 a
 REACH = HIGHEST - LOWEST - 2  # semitones between the lowest and the highest pitch of an instrument, before rounding
+WIDEST = HIGHEST - LOWEST - 11  # semitones that it always has for an instrument, in one octave or another
 # From AddmusicK's main.asm
 PITCH_TABLE = np.array([0x85F, 0x8DE, 0x965, 0x9F4, 0xA8C, 0xB2C, 0xBD6, 0xC8B, 0xD4A, 0xE14, 0xEEA, 0xFCD, 0x10BE])
 HIGHEST_MULTIPLIER, HIGHEST_DSP_PITCH = 0xFFFF, 0x3FFF

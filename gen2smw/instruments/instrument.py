@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -46,6 +46,7 @@ class Instrument:
     stops: float = math.inf  # seconds until the game's sound is suddenly gone, though it's held
     vibrato: Vibrato | None = None  # None if no note is long enough for a full turn
     audible_seconds: float = math.inf  # until its envelope is too quiet to hear
+    recorded_hz: float = field(default=0.0, compare=False)  # the pitch of the note in its sample
     speakers: Speakers = Speakers.BOTH
 
     @property

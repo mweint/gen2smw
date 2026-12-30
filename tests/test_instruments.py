@@ -133,21 +133,21 @@ def play(monkeypatch: pytest.MonkeyPatch, volume: Callable[[np.ndarray, Note], n
 
 def test_a_sound_that_swells_while_it_is_held_slides(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: np.interp(time, (0, 1.4), (0.1, 1)))
-    [group] = split([NOTE], tuning=0.0, gain=1.0, top=9600)
+    [group] = split([[NOTE]], tuning=0.0, gain=1.0, top=9600)
     start, first, *_ = group.instrument.slides
     assert group.off <= 1 and start.share < first.share
 
 
 def test_a_sound_that_slides_far_fades_like_the_slide(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: 10 ** (-10 * time * (len(note.pitches) > 1) / 20))
-    [group] = split([replace(NOTE, pitches=((0, 440.0), (RATE, 880.0)))], tuning=0.0, gain=1.0, top=9600)
+    [group] = split([[replace(NOTE, pitches=((0, 440.0), (RATE, 880.0)))]], tuning=0.0, gain=1.0, top=9600)
     level = listen.our_levels(group.instrument, listen.alone(NOTE), tuning=0.0)
     assert level[20] - level[170] == pytest.approx(15, abs=3)
 
 
 def test_a_sound_that_fades_at_two_speeds_has_an_envelope_instead_of_slides(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: 10 ** (np.interp(time, (0, 0.5, 2), (0, -14, -20)) / 20))
-    [group] = split([NOTE], tuning=0.0, gain=1.0, top=9600)
+    [group] = split([[NOTE]], tuning=0.0, gain=1.0, top=9600)
     envelope = group.instrument.sample.envelope
     assert group.off <= 1 and not group.instrument.slides
     assert decibels_per_second(2 * envelope.decay + 16) == pytest.approx(-28, abs=5)
@@ -195,7 +195,7 @@ def test_a_loop_has_the_tone_of_the_whole_note(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(record, "render_note", render)
     monkeypatch.setattr(listen, "render_note", render)
-    [group] = split([NOTE], tuning=0.0, gain=1.0, top=9600)
+    [group] = split([[NOTE]], tuning=0.0, gain=1.0, top=9600)
     assert group.tone_off < group.smaller.tone_off - 1
 
 
@@ -211,17 +211,35 @@ def test_notes_far_apart_get_two_samples_if_the_tone_does_not_go_up_with_them(mo
     monkeypatch.setattr(listen, "render_note", render)
     notes = [replace(NOTE, pitches=((0, hz),)) for hz in (220.0, 880.0)]
     brightest = 1000
-    assert len(split(notes, tuning=0.0, gain=1.0, top=9600)) == 2
+    assert len(split([notes], tuning=0.0, gain=1.0, top=9600)) == 2
     brightest = math.inf
     listen.game_levels.cache_clear()
-    assert len(split(notes, tuning=0.0, gain=1.0, top=9600)) == 1
+    assert len(split([notes], tuning=0.0, gain=1.0, top=9600)) == 1
+
+
+@pytest.mark.parametrize(("brightest", "instruments"), [(math.inf, 1), (1000, 2)])
+def test_notes_in_other_ranges_share_an_instrument_if_it_has_their_tone(monkeypatch: pytest.MonkeyPatch, brightest: float,
+                                                                        instruments: int) -> None:
+    """The game plays nothing above `brightest` Hz. A sample of the low notes would do that in the high ones."""
+    listen.game_levels.cache_clear()
+
+    def render(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        turns = [2 * np.pi * number * note.hz * time for number in range(1, 9) if number * note.hz < brightest]
+        return 0.05 * sum(map(np.sin, turns)) * (time < held)
+
+    monkeypatch.setattr(record, "render_note", render)
+    monkeypatch.setattr(listen, "render_note", render)
+    ranges = [[replace(NOTE, start=start, end=start + RATE, pitches=((start, hz),))]
+              for start, hz in ((0, 220.0), (RATE, 880.0))]
+    assert len(split(ranges, tuning=0.0, gain=1.0, top=9600)) == instruments
 
 
 def test_an_instrument_is_as_loud_as_most_of_its_notes(monkeypatch: pytest.MonkeyPatch) -> None:
     """It's recorded from the longest one, which is much softer here."""
     play(monkeypatch, lambda time, note: np.full(len(time), 0.8 if note.hz < 300 else 1))
     low, high = replace(NOTE, end=3 * RATE, pitches=((0, 220.0),)), [replace(NOTE, start=n) for n in range(9)]
-    [group] = split([low, *high], tuning=0.0, gain=1.0, top=9600)
+    [group] = split([[low, *high]], tuning=0.0, gain=1.0, top=9600)
     assert listen.too_loud(group.instrument, high, tuning=0.0, gain=1.0) == pytest.approx(0, abs=0.7)
 
 
@@ -415,7 +433,7 @@ def test_an_envelope_that_restarts_the_wave_makes_the_pitch(monkeypatch: pytest.
 
 def test_a_tremolo_that_a_loop_would_lose_is_played_by_addmusick(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: 1 - 0.25 * (1 - np.cos(2 * np.pi * 3.98 * time)) * bool(note.patch.tremolo))
-    [group] = split([replace(NOTE, lfo=8, patch=replace(PATCH, tremolo=2))], tuning=0.0, gain=1.0, top=9600)
+    [group] = split([[replace(NOTE, lfo=8, patch=replace(PATCH, tremolo=2))]], tuning=0.0, gain=1.0, top=9600)
     assert group.instrument.tremolo.hz == pytest.approx(3.98)
     assert (1 - group.instrument.tremolo.depth / 256) ** 2 == pytest.approx(0.5, abs=0.1)
 
@@ -451,7 +469,7 @@ def test_notes_that_are_let_go_early_have_their_own_instrument(monkeypatch: pyte
     monkeypatch.setattr(record, "render_note", ringing)
     monkeypatch.setattr(listen, "render_note", ringing)
     short, long = (replace(NOTE, end=round(seconds * RATE), cut=2 * RATE) for seconds in (0.1, 1.0))
-    early, late = (group.instrument for group in split([short, long], tuning=0.0, gain=1.0, top=9600))
+    early, late = (group.instrument for group in split([[short, long]], tuning=0.0, gain=1.0, top=9600))
     assert early.silent_from(short) > RATE
     assert late.lasts(69) == pytest.approx(0.2, abs=0.02)
 

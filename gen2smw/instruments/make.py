@@ -6,18 +6,20 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import cache, partial
+from itertools import chain
 
 from gen2smw.instruments.carried import carry_over
 from gen2smw.instruments.changing import split_changes, with_all_changes
+from gen2smw.instruments.group import Group
 from gen2smw.instruments.instrument import Instrument, Played
 from gen2smw.instruments.listen import share_off
 from gen2smw.instruments.record import buzzes, drum_instrument, fades_out, pitch_ranges, semitone
 from gen2smw.instruments.room import TOPS, Recording, fit, played_by
 from gen2smw.instruments.sample import quieter
-from gen2smw.instruments.split import Group, split
+from gen2smw.instruments.split import split
 from gen2smw.instruments.square import SquareKind, is_square, split_notes, square_instruments, square_kinds
 from gen2smw.instruments.strikes import split_strikes
-from gen2smw.instruments.tuning import HIGHEST, LOWEST, range_starts
+from gen2smw.instruments.tuning import WIDEST, range_starts
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.fm_notes import Before, Note, Patch
 from gen2smw.reading.held_sound import Change
@@ -27,7 +29,6 @@ from gen2smw.reading.ym2612 import ATTENUATION_STEP
 
 SPREAD = 18  # semitones per sample; pitching one further up makes it fade too fast
 CHANGING_SPREAD = 5  # the same if the tone changes during the notes, which is faster further up too
-WIDEST = HIGHEST - LOWEST - 11  # semitones that AddmusicK always has, in one octave or another
 UNSUPPORTED = 3  # how far off an instrument may be if there is no better way, as in `furthest_off`
 
 
@@ -95,8 +96,8 @@ def record_song(song: Song, gain: float) -> RecordedSong:
         if isinstance(kind, _DrumKind):
             make = partial(drum_instrument, song.drums[kind.drum], sounds, gain)
             recordings.append(Recording(sounds, make(TOPS[0]), make))
-        elif isinstance(kind, _FmKind):
-            recordings += _fm_recordings(sounds, song.tuning, gain)
+    for ranges in _families(sounds_by_kind):
+        recordings += _fm_recordings(ranges, song.tuning, gain)
     square_notes = {kind: sounds for kind, sounds in sounds_by_kind.items() if isinstance(kind, SquareKind)}
     made = square_instruments(square_notes, song.tuning, gain, TOPS[0])
     squares = {note: made[kind] for kind, notes in square_notes.items() for note in notes}
@@ -138,12 +139,24 @@ def _kinds(sounds: list[Sound], tuning: float) -> dict[Sound, _Kind]:
     return kinds
 
 
-def _fm_recordings(notes: list[Note], tuning: float, gain: float) -> list[Recording]:
-    """The instruments for the notes of a kind. They're all recorded as loud as the loudest."""
+def _families(sounds_by_kind: dict[_Kind, list[Sound]]) -> list[list[list[Note]]]:
+    """The notes of the kinds that could share an instrument: only their pitches or what is before them differs."""
+    families: dict[_FmKind, list[list[Note]]] = {}
+    for kind, notes in sounds_by_kind.items():
+        if isinstance(kind, _FmKind):
+            families.setdefault(replace(kind, pitch_range=0, before=None), []).append(notes)
+    return [ranges for family in families.values()
+            for ranges in ([[notes] for notes in family] if buzzes([*chain(*family)]) else [family])]
+
+
+def _fm_recordings(ranges: list[list[Note]], tuning: float, gain: float) -> list[Recording]:
+    """The instruments for the notes of a family. They're all recorded as loud as the loudest."""
+    notes = [*chain(*ranges)]
     least = min(note.attenuation for note in notes)
     originals = {replace(note, attenuation=least): note for note in notes}
+    as_loud = [[replace(note, attenuation=least) for note in in_range] for in_range in ranges]
     recordings = []
-    for group in _groups(list(originals), tuning, gain):
+    for group in _groups(as_loud, tuning, gain):
         same = [originals[note] for note in group.notes]
         is_plain = not (notes[0].patch.tone_depends_on_volume or notes[0].since or any(note.changes for note in notes))
         patch = notes[0].patch if is_plain else None
@@ -156,19 +169,19 @@ def _fm_recordings(notes: list[Note], tuning: float, gain: float) -> list[Record
     return recordings
 
 
-def _groups(notes: list[Note], tuning: float, gain: float) -> Iterator[Group]:
+def _groups(ranges: list[list[Note]], tuning: float, gain: float) -> Iterator[Group]:
     """The notes by instrument. Those that an instrument can't follow by itself have commands for their volume.
 
     So do those whose volume the game changes. Then their instrument can't slide.
     """
-    for group in split(notes, tuning, gain, TOPS[0]):
+    for group in split(ranges, tuning, gain, TOPS[0]):
         slides = group.instrument is not None and group.instrument.slides
         needs_commands = [note for note in group.notes
                           if group.off > UNSUPPORTED or slides and (note.volumes or note.sides)]
         if len(needs_commands) < len(group.notes):
             yield group._replace(notes=[note for note in group.notes if note not in needs_commands])
         if needs_commands:
-            yield from split(needs_commands, tuning, gain, TOPS[0], with_commands=True)
+            yield from split([needs_commands], tuning, gain, TOPS[0], with_commands=True)
 
 
 def _ranges(notes: list[Note], all_changes: dict[Note, tuple[Change, ...]], tuning: float) -> dict[Note, int]:
