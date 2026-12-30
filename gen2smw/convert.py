@@ -9,6 +9,7 @@ import string
 import zipfile
 from collections import Counter
 from dataclasses import replace
+from statistics import median
 from typing import NamedTuple
 
 import numpy as np
@@ -39,6 +40,8 @@ from gen2smw.song_file.song_file import write_song_file
 LOUDNESS = -21.0
 HIGHEST_PEAK = 1.0  # of full scale; on the SNES, songs have lower peaks than that (measured)
 ROUNDING = 1e-6
+HIGHEST_BASS = 48  # semitones, as in MIDI: the C below middle C
+SHORT = 0.2  # seconds; something that is over sooner sounds like a drum, whatever plays it
 
 
 class Port(NamedTuple):
@@ -70,7 +73,8 @@ def make_port(log: Log, folder: str, names: list[str] | None = None) -> Port:
         instruments, played = recorded.instruments(room)
         played = arrange(played, instruments, song)
         score, shared, numbers = share_instruments(write_score(song, played, instruments), instruments)
-        full_names = _names([_word(sound) for sound in _first_sounds(played, numbers)], shared, names)
+        words = [*map(_word, _first_sounds(played, numbers), shared, _usual_pitches(score))]
+        full_names = _names(words, shared, names)
         score, shared, full_names = split_by_tempo(score, shared, full_names)
         loops = find_loops(score)
         text = write_song_file(log.tags, folder, score, loops, shared, full_names)
@@ -102,11 +106,19 @@ def _first_sounds(played: Played, numbers: list[int]) -> list[Sound]:
     return [first[number] for number in sorted(first)]
 
 
+def _usual_pitches(score: Score) -> list[float]:
+    """The middle one of the pitches of each instrument's notes."""
+    pitches: dict[int, list[float]] = {}
+    for event in itertools.chain.from_iterable(score.channels.values()):
+        pitches.setdefault(event.instrument, []).append(event.pitch)
+    return [median(pitches[number]) for number in sorted(pitches)]
+
+
 def _names(words: list[str], instruments: list[Instrument], given: list[str] | None) -> list[str]:
     """Name each instrument. Its name is the same on each side.
 
-    If there are no `given` names, it's called by its word and a letter for its sample: tonea, drumb and so on. Others
-    with the same sample are tonea2, tonea3 and so on.
+    If there are no `given` names, it's called by its word, with a letter for its sample if others have that word too:
+    bass, tonea, toneb and so on. Others with the same sample are tonea2, tonea3 and so on.
     """
     in_both_speakers = [replace(instrument.without_volume, speakers=Speakers.BOTH) for instrument in instruments]
     different = dict(zip(in_both_speakers, words))
@@ -119,22 +131,36 @@ def _names(words: list[str], instruments: list[Instrument], given: list[str] | N
 
 def _names_by_sample(words: dict[Instrument, str]) -> list[str]:
     """Names for instruments with these words."""
-    samples = dict.fromkeys(instrument.sample.data for instrument in words)
-    letters = 1 if len(samples) <= len(string.ascii_lowercase) else 2
-    endings = dict(zip(samples, map("".join, itertools.product(string.ascii_lowercase, repeat=letters))))
+    samples: dict[str, list[bytes]] = {}
+    for instrument, word in words.items():
+        if instrument.sample.data not in samples.setdefault(word, []):
+            samples[word].append(instrument.sample.data)
     names: list[str] = []
     uses: Counter[str] = Counter()
     for instrument, word in words.items():
-        name = word + endings[instrument.sample.data]
+        name = word + _letters(samples[word].index(instrument.sample.data), len(samples[word]))
         uses[name] += 1
         names.append(name if uses[name] == 1 else f"{name}{uses[name]}")
     return names
 
 
-def _word(sound: Sound) -> str:
+def _letters(number: int, count: int) -> str:
+    """What tells one of so many apart: nothing if there's only one, or else one letter, or two if there are many."""
+    alphabet = string.ascii_lowercase
+    if count == 1:
+        return ""
+    return alphabet[number] if count <= len(alphabet) else "".join(alphabet[i] for i in divmod(number, len(alphabet)))
+
+
+def _word(sound: Sound, instrument: Instrument, pitch: float) -> str:
+    """What to call the instrument of a sound, if this is the usual pitch of its notes."""
     if isinstance(sound, Hit):
         return "drum"
-    return sound.patch.waveform.value if isinstance(sound.patch, SquarePatch) else "tone"
+    if isinstance(sound.patch, SquarePatch):
+        return sound.patch.waveform.value
+    if instrument.lasts(pitch) < SHORT:
+        return "hit"
+    return "bass" if pitch < HIGHEST_BASS else "tone"
 
 
 def _zip(name: str, port: Port) -> bytes:

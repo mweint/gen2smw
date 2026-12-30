@@ -24,10 +24,10 @@ def test_a_song_becomes_a_zip_with_its_text_and_samples() -> None:
     song = vgm_file(drum_samples(drum) + DRUMS_ON + SPEAKERS_ON + bar * 4, loop=0)
 
     with zipfile.ZipFile(io.BytesIO(convert(JsBuffer(song), "my-song"))) as files:
-        assert sorted(files.namelist()) == ["my-song.txt", "my-song/drumb.brr", "my-song/tonea.brr"]
+        assert sorted(files.namelist()) == ["my-song.txt", "my-song/drum.brr", "my-song/tone.brr"]
         lines = files.read("my-song.txt").decode().splitlines()
 
-    assert '    "tonea.brr" $FF $E0 $B8 $01 $80 ; @30' in lines  # 24 samples per cycle
+    assert '    "tone.brr" $FF $E0 $B8 $01 $80 ; @30' in lines  # 24 samples per cycle
     assert "#0 @30 v102 o4 q4f l16 /" in lines
     assert "w255 t48" in lines
     assert "[[a8. r >a8. r <a8. r a8. r]]4" in lines
@@ -37,7 +37,8 @@ def test_a_song_becomes_a_zip_with_its_text_and_samples() -> None:
 def test_instruments_with_the_same_sample_have_the_same_letter() -> None:
     low, high = (Instrument(Sample(bytes(number), 32000, 100, 0), 0x100, 0) for number in (9, 18))
     trembling = replace(low, vibrato=Vibrato(6.0, 20.0))
-    assert _names(["tone", "drum", "tone"], [low, high, trembling], None) == ["tonea", "drumb", "tonea2"]
+    assert _names(["tone", "drum", "tone"], [low, high, trembling], None) == ["tone", "drum", "tone2"]
+    assert _names(["tone", "tone", "tone"], [low, high, trembling], None) == ["tonea", "toneb", "tonea2"]
 
 
 def test_a_song_is_only_as_loud_as_the_snes_can_play_its_sounds(monkeypatch: pytest.MonkeyPatch) -> None:
