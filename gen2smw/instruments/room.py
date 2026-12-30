@@ -53,7 +53,7 @@ class _Way:
 
 def fit(recordings: list[Recording], room: float, tuning: float, gain: float) -> list[Recording]:
     """The recordings with samples that take up at most `room` bytes. The other arguments are as in `fm_instrument`."""
-    while sum(len(recording.instrument.sample.data) for recording in recordings) > room:
+    while sum(map(len, {recording.instrument.sample.data for recording in recordings})) > room:
         pairs = itertools.permutations(recordings, 2)
         found = [*(way(recording, tuning) for way in (_duller, _shorter) for recording in recordings),
                  *(_looped(recording, tuning, gain) for recording in recordings),

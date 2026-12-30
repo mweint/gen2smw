@@ -129,13 +129,19 @@ def _by_slide(group: Group, grouper: Grouper) -> list[Group]:
         return [group]
     groups, others = [], [note for note in group.notes if not note.slides_far]
     for notes in by_slide([note for note in group.notes if note.slides_far]):
-        before = group._replace(notes=notes, tone_off=grouper.average_tone_off(group._replace(notes=notes)))
+        before = _only(notes, group, grouper)
         after = _along_slide(before, grouper) if before.tone_off >= CLEARLY_OFF else before
         if after.off <= max(group.off, CLOSE) and after.tone_off <= before.tone_off - CLEARLY_BETTER:
             groups.append(after)
         else:
             others += notes
     return [*groups, group._replace(notes=[note for note in group.notes if note in others])] if others else groups
+
+
+def _only(notes: list[Note], group: Group, grouper: Grouper) -> Group:
+    """Some of a group's notes with its instrument, and how far off the tone of these is."""
+    some = group._replace(notes=notes, smaller=group.smaller and _only(notes, group.smaller, grouper))
+    return some._replace(tone_off=grouper.average_tone_off(some))
 
 
 def _along_slide(group: Group, grouper: Grouper) -> Group:

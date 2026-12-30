@@ -189,17 +189,21 @@ def _fm_recordings(ranges: list[list[Note]], tuning: float, gain: float) -> list
     as_loud = [[replace(note, attenuation=least) for note in in_range] for in_range in ranges]
     recordings = []
     for group in _groups(as_loud, tuning, gain):
-        same = [originals[note] for note in group.notes]
+        sounds = [originals[note] for note in group.notes]
         # A sound that an envelope restarts has the same pitch at every key, so another key's sample is no use
         cant_share = notes[0].patch.tone_depends_on_volume or any(note.changes for note in notes) or buzzes(notes)
         patch = None if cant_share else notes[0].patch
-        recording = Recording(same, group.instrument, group.make, patch, least)
-        if group.smaller:
-            closer = share_off(group.smaller.tone_off) - share_off(group.tone_off)
-            smaller = replace(recording, instrument=group.smaller.instrument, make=group.smaller.make)
-            recording = replace(recording, smaller=smaller, closer=closer)
-        recordings.append(recording)
+        recordings.append(_recording(group, sounds, patch, least))
     return recordings
+
+
+def _recording(group: Group, sounds: list[Note], patch: Patch | None, attenuation: int) -> Recording:
+    """A group's instrument, with the shorter ones that its sounds could have instead."""
+    recording = Recording(sounds, group.instrument, group.make, patch, attenuation)
+    if not group.smaller:
+        return recording
+    smaller = _recording(group.smaller, sounds, patch, attenuation)
+    return replace(recording, smaller=smaller, closer=share_off(group.smaller.tone_off) - share_off(group.tone_off))
 
 
 def _groups(ranges: list[list[Note]], tuning: float, gain: float) -> Iterator[Group]:

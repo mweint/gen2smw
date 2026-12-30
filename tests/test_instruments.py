@@ -289,10 +289,8 @@ def sliding(hz: float, octaves: float) -> Note:
     return replace(NOTE, pitches=tuple((time, hz * 2 ** (octaves * time / NOTE.end)) for time in range(0, NOTE.end, 735)))
 
 
-@pytest.mark.parametrize(("fades", "loops"), [(12, [None, None]), (0, [True])])
-def test_notes_that_slide_far_while_their_tone_changes_have_a_recording_of_each_slide(
-        monkeypatch: pytest.MonkeyPatch, fades: float, loops: list) -> None:
-    """The overtone gets softer by so many dB each second."""
+def play_slides(monkeypatch: pytest.MonkeyPatch, fades: float) -> None:
+    """Let the emulator play notes that slide. They have an overtone that gets softer by so many dB each second."""
     def render(note: Note, held: float, seconds: float) -> np.ndarray:
         time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
         starts, pitches = np.array(note.pitches).T
@@ -303,6 +301,12 @@ def test_notes_that_slide_far_while_their_tone_changes_have_a_recording_of_each_
     listen.game_levels.cache_clear()
     for module in (record, listen, slid):
         monkeypatch.setattr(module, "render_note", render)
+
+
+@pytest.mark.parametrize(("fades", "loops"), [(12, [None, None]), (0, [True])])
+def test_notes_that_slide_far_while_their_tone_changes_have_a_recording_of_each_slide(
+        monkeypatch: pytest.MonkeyPatch, fades: float, loops: list) -> None:
+    play_slides(monkeypatch, fades)
     down, lower, up = sliding(440.0, -2), sliding(415.3, -2), sliding(220.0, 1)
     groups = split([[down, lower, up]], tuning=0.0, gain=1.0, top=9600)
     assert [group.instrument.sample.loop and True for group in groups] == loops
@@ -312,6 +316,18 @@ def test_notes_that_slide_far_while_their_tone_changes_have_a_recording_of_each_
     if fades:
         assert sorted(len(group.notes) for group in groups) == [1, 2]
         assert all(len(group.smaller.instrument.sample.data) < len(group.instrument.sample.data) for group in groups)
+
+
+def test_a_slide_that_doesnt_fit_gets_the_shortest_sample_there_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    play_slides(monkeypatch, 12)
+    recorded = record_song(Song(2.0, {0: [sliding(440.0, -2)]}, (), None), 1.0)
+    options = [recorded.recordings[0]]
+    while options[-1].smaller:
+        options.append(options[-1].smaller)
+    sizes = [len(option.instrument.sample.data) for option in options]
+    assert len(sizes) > 2 and sizes == sorted(sizes, reverse=True)
+    [instrument], _ = recorded.instruments(room=sizes[-1])
+    assert len(instrument.sample.data) <= sizes[-1]
 
 
 def test_a_note_with_another_tone_after_a_while_goes_on_as_another(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -575,6 +591,12 @@ def test_samples_that_dont_fit_lose_highs_or_give_way_to_another() -> None:
     assert len(shared.borrowers) == 1
     with pytest.raises(ValueError, match="don't fit"):
         fit(recordings, 9, tuning=0.0, gain=1.0)
+
+
+def test_recordings_with_the_same_sample_only_take_up_room_once() -> None:
+    make = partial(record.fm_instrument, [NOTE], 0.0, 1.0)
+    recordings = [Recording([replace(NOTE, start=start)], make(9600), make) for start in (0, 1)]
+    assert fit(recordings, len(make(9600).sample.data), tuning=0.0, gain=1.0) == recordings
 
 
 def test_a_sound_that_fades_away_gets_a_loop_if_it_doesnt_fit(monkeypatch: pytest.MonkeyPatch) -> None:
