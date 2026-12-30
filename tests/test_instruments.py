@@ -483,6 +483,17 @@ def test_what_was_before_a_note_that_gets_loud_very_slowly_counts_for_seconds(mo
     assert first.before is None and all(note.before.held == 2.56 for note in later)
 
 
+def test_a_note_that_only_fades_sooner_after_another_one_knows_what_was_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fading(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        return np.sin(2 * np.pi * note.hz * time) * np.where(time < (1 if note.before else 1.5), 1, 0.5) * (time < held)
+
+    monkeypatch.setattr(carried, "render_note", fading)
+    carried._heard.cache_clear()
+    notes = [replace(NOTE, patch=CRAWLS, start=start * RATE, end=start * RATE + 3 * RATE) for start in (0, 3)]
+    assert [bool(note.before) for note in carried.carry_over({0: notes})[0]] == [False, True]
+
+
 def test_a_later_part_of_a_note_that_gets_loud_very_slowly_goes_on_from_there(monkeypatch: pytest.MonkeyPatch) -> None:
     for module in (record, listen, changing):
         monkeypatch.setattr(module, "render_note", crawling)

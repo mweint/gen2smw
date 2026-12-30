@@ -68,6 +68,11 @@ def tone_apart(wave: np.ndarray, other: np.ndarray) -> float:
     return float(np.sqrt(np.average((10 * np.log10(other_power / power)) ** 2, weights=weights)))
 
 
+def volume_apart(wave: np.ndarray, other: np.ndarray) -> float:
+    """How far apart the volumes of two sounds are. Above 1 they clearly are."""
+    return _apart(levels(wave), levels(other))
+
+
 def lacks_tremolo(instrument: Instrument, notes: list[Note], tuning: float) -> bool:
     """Whether you'd miss the chip's tremolo in any of these notes."""
     for note in dict.fromkeys(map(alone, _extremes(notes))):

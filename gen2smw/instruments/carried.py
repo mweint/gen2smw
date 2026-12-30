@@ -17,15 +17,16 @@ from typing import NamedTuple
 import numpy as np
 
 from gen2smw.emulator import render_note
-from gen2smw.instruments.listen import alone, tone_apart
+from gen2smw.instruments.listen import alone, tone_apart, volume_apart
 from gen2smw.reading.fm_notes import Before, Note
 from gen2smw.reading.sn76489 import SquarePatch
 from gen2smw.reading.song import Sound, Voices
 from gen2smw.reading.vgm import RATE
 from gen2smw.reading.ym2612 import Patch
 
-CLEARLY_DIFFERENT = 6  # dB that the usual note of a patch has to be off after another for this to be worth a sample
-DIFFERENT = 5  # dB that each note may be off then
+# dB that the tone of a patch's usual note has to be off after another for this to be worth another sample
+CLEARLY_DIFFERENT = 6
+DIFFERENT = 5 / 6  # of that; how far each note may be off then
 STARTING, CRAWLING = 0.2, 2.56  # seconds of a note to compare, and of one that gets loud very slowly
 SHORTEST, STEP, LONGEST = 0.02, 2, 1.28  # seconds are rounded to SHORTEST or a STEP times as long, up to LONGEST
 LONGEST_CRAWL = 10.24  # the same for a note that gets loud very slowly
@@ -99,7 +100,7 @@ def _alike(starts: Iterable[_Start]) -> dict[_Start, Before | None]:
     alike: dict[_Start, Before | None] = {}
     options: dict[Patch, list[Before | None]] = {}
     for (patch, _), same_patches in by_patches.items():
-        if median(_apart(start, None) for start in same_patches.elements()) <= CLEARLY_DIFFERENT:
+        if median(_apart(start, None) for start in same_patches.elements()) <= 1:
             alike |= dict.fromkeys(same_patches)
             continue
         known = options.setdefault(patch, [None])
@@ -112,8 +113,9 @@ def _alike(starts: Iterable[_Start]) -> dict[_Start, Before | None]:
 
 
 def _apart(start: _Start, before: Before | None) -> float:
-    """How different it sounds with something else before it."""
-    return tone_apart(_heard(start.note, start.before), _heard(start.note, before))
+    """How different its tone or volume is with something else before it. Above 1 it clearly is."""
+    sounds = _heard(start.note, start.before), _heard(start.note, before)
+    return max(tone_apart(*sounds) / CLEARLY_DIFFERENT, volume_apart(*sounds))
 
 
 @cache
