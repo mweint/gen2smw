@@ -29,7 +29,7 @@ def write_channels(song: SongFacts, late: set[int]) -> tuple[list[list[str]], di
     Everything is written twice. The first time only shows which notes come right after an instrument's name. What
     most of those need goes into the name the second time.
     """
-    anything = NamedSettings(Manner(4, FULL_GATE), None)
+    anything = NamedSettings(Manner(4, FULL_GATE), None, None)
     _, after_name = _write_all(song, [anything] * len(song.instruments), late)
     has_names = needs_words(song) or any(times > SPELLED_OUT for times in Counter(
         event.instrument for event in after_name).values())

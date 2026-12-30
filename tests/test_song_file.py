@@ -333,7 +333,30 @@ def test_a_vibrato_can_start_and_change_within_a_note() -> None:
     held = Event(0, 192, FULL_GATE, 0, 60, vibrato=first, vibrato_changes=(second, off))
     score = Score(BAR, BAR // 4, 2, 60, {0: [held, Event(192, 192, FULL_GATE, 0, 60)]})
     text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
-    assert "one $DE$18$0D$33 c2 $DE$18$0D$66 ^ $DE$18$00$01 ^\n$DF c1\n" in text
+    assert '"one = @30 v200 o4 q7f $DE$18$0D$33"\n' in text
+    assert "one c2 $DE$18$0D$66 ^ $DE$18$00$01 ^\n$DF c1\n" in text
+
+
+def test_a_name_only_sets_a_vibrato_that_all_notes_after_it_have(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AddmusicK would need time for both of them if a note set another one right after the name."""
+    soon, late = VibratoChange(24, 6.0, 20.0), VibratoChange(96, 6.0, 20.0)
+
+    def song(*vibratos: VibratoChange) -> str:
+        """Notes of an instrument that has its own vibrato, each with another instrument after it."""
+        events = [event for number, vibrato in enumerate(vibratos)
+                  for event in (Event(384 * number, 192, FULL_GATE, 0, 60, vibrato=vibrato),
+                                Event(384 * number + 192, 192, FULL_GATE, 1, 60))]
+        score = Score(BAR, BAR // 4, len(events), 60, {0: events})
+        vibrating = replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.0))
+        return write_song_file(Tags(), "folder", score, find_loops(score), [vibrating, TWO], ["one", "two"])
+
+    text = song(late, late, late)
+    assert '"one = @30 v200 $DE$60$0D$33"\n' in text and "\none c1\n" in text
+    text = song(soon, late, soon)
+    assert '"one = @30 v200"\n' in text and "one $DE$18$0D$33 c1\n" in text and "one $DE$60$0D$33 c1\n" in text
+
+    monkeypatch.setattr(channels, "SPELLED_OUT", 1)
+    assert song(late).split(" /\n\n")[1] == "@30 v200 $DE$60$0D$33 c1\n@31 v200 $DF c1\n"
 
 
 def test_a_slide_does_not_wait_if_the_vibrato_stops_when_it_starts() -> None:

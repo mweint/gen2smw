@@ -107,7 +107,7 @@ class NoteWriter:
         if event.volume != settings.volume and self.song.stops_slides(preset.instrument):
             words.append(stop_slide(event.volume))
             self.state.set_volume(event.volume)
-        if preset.vibrato != self.song.vibratos[preset.instrument]:
+        if not settings.vibrato:
             words.append(preset.vibrato)
         return " ".join(words)
 

@@ -49,6 +49,7 @@ class NamedSettings(NamedTuple):
 
     manner: Manner
     volume: int | None  # None if all its notes have the same
+    vibrato: str | None  # the command for it. None if each note says it
 
 
 class SongFacts:
@@ -75,10 +76,8 @@ class SongFacts:
 
         self._ticks = [score.tick_of(number) for number in range(len(instruments))]  # in seconds
         self._bent = {event.instrument for event in self.events if event.slides and not event.slides_far}
-        self.vibratos = self._usual_vibratos()  # that the instruments' names set
         self.have_vibrato = {event.instrument for event in self.events
-                             if {VIBRATO_OFF} != {self.vibratos[event.instrument], self.preset_of(event).vibrato,
-                                                  *self.vibrato_changes(event).values()}}
+                             if {VIBRATO_OFF} != {self.preset_of(event).vibrato, *self.vibrato_changes(event).values()}}
         self.fractions = self._usual_fractions()  # that the instruments' names set
         self.instruments_before = self._instruments_before()  # what one of those sets stays until another sets its own
         self.set_fraction = {number for number, before in enumerate(self.instruments_before)
@@ -198,18 +197,6 @@ class SongFacts:
         intro = events_in(self.intro_and_loop(parts)[0])
         after_intro = self.preset_after(intro[-1]) if intro else self.opening_preset(parts)
         return after_intro if after_intro == self.preset_after(events_in(parts)[-1]) else None
-
-    def _usual_vibratos(self) -> list[str]:
-        """Each instrument's own vibrato, or another one that most of its notes wait for."""
-        waited_for: list[Counter[str]] = [Counter() for _ in self.instruments]
-        for event in self.events:
-            waited_for[event.instrument][self.preset_of(event).vibrato] += bool(event.vibrato)
-        notes = Counter(event.instrument for event in self.events)
-        usual = []
-        for number, commands in enumerate(waited_for):
-            command, times = commands.most_common(1)[0] if commands else ("", 0)
-            usual.append(command if 2 * times > notes[number] else self._own_vibrato(number))
-        return usual
 
     def _usual_fractions(self) -> list[int]:
         """How far $EE bends most notes of each instrument whose vibrato isn't around the pitch of its notes, or 0."""

@@ -31,7 +31,8 @@ SLIDE_WITHOUT_VIBRATO = "a slide to the same note, so that $EE can bend it while
 def common_settings(song: SongFacts, named: list[Event], has_names: bool) -> list[NamedSettings]:
     """The octave, q and v of most notes that come right after each instrument's name, which are `named`.
 
-    Without names, the q is only there if it's the same for all notes.
+    Without names, the q is only there if it's the same for all notes. The vibrato is only there if all notes right after
+    the name have it. AddmusicK would lose time if it set one, and then the note's own.
     """
     settings = []
     for number in range(len(song.instruments)):
@@ -42,7 +43,8 @@ def common_settings(song: SongFacts, named: list[Event], has_names: bool) -> lis
                                                 lambda event: event.gate, lambda event: event.volume))
         if not has_names and len({event.gate for event in all_notes}) > 1:
             gate = None
-        settings.append(NamedSettings(Manner(octave, gate), volume))
+        vibratos = {song.preset_of(event).vibrato for event in after_name}
+        settings.append(NamedSettings(Manner(octave, gate), volume, vibratos.pop() if len(vibratos) == 1 else None))
     return settings
 
 
@@ -85,7 +87,7 @@ def _odd_commands(song: SongFacts) -> list[str]:
         STOP_SLIDE: any(map(song.stops_slides, range(len(song.instruments)))),
         AMPLIFY: any(instrument.amplification for instrument in song.instruments),
         MOVE: any(loop.moved for parts in song.channels for loop in loops_in(parts)),
-        VIBRATO_STILL: VIBRATO_STILL in song.vibratos,
+        VIBRATO_STILL: any(song.preset_of(event).vibrato == VIBRATO_STILL for event in song.events),
         BEND: any(event.lowered for event in song.events),
         # A channel where all notes are lowered never goes back.
         UNBEND: any(len({event.lowered for event in events_in(parts)}) > 1 for parts in song.channels),
@@ -114,8 +116,8 @@ def _instrument(song: SongFacts, number: int, settings: NamedSettings) -> str:
         words.append(str(settings.manner))
     if number in song.set_fraction:
         words.append(f"$EE${song.fractions[number]:02X}")
-    if nearby & song.have_vibrato:
-        words.append(song.vibratos[number])
+    if settings.vibrato and nearby & song.have_vibrato:
+        words.append(settings.vibrato)
     if any(song.tremolos[other] != TREMOLO_OFF for other in nearby):
         words.append(song.tremolos[number])
     words += run_codes(song.codes[number], number_codes(song.codes), [song.codes[other] for other in nearby])
