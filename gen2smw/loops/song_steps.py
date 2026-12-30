@@ -76,6 +76,10 @@ class SongSteps:
         # Until the first note, nothing depends on what is before these steps.
         return tuple(self._no_pitch[start:first + 1] + self._from_last[first + 1:end])
 
+    def length(self, phrase: Phrase, start: int) -> int:
+        """How many ticks a phrase that starts at some step takes."""
+        return sum(step.ticks for step in self.steps[start:start + len(phrase)])
+
     def moved(self, phrase: Phrase, start: int) -> int:
         """How many semitones higher a phrase is at one of its places than it's written."""
         return next((int(step.event.pitch - self._different[number].event.pitch)

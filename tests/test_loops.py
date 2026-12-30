@@ -64,6 +64,14 @@ def test_a_phrase_can_start_after_a_pickup_note() -> None:
     assert [loop.body for loop in loops([*first, *second])] == [tuple(phrase)] * 2
 
 
+def test_a_phrase_leaves_out_the_one_note_that_is_different() -> None:
+    tune = [note(60 + beat * beat % 23) for beat in range(16)]
+    ends = [*tune[:-1], note(40), *bars("abcd"), *tune[:-1], note(42)]
+    assert [loop.body for loop in loops(ends)] == [tuple(tune[:-1])] * 2
+    starts = [note(40), *tune[1:], *bars("abcd"), note(42), *tune[1:]]
+    assert [loop.body for loop in loops(starts)] == [tuple(tune[1:])] * 2
+
+
 def test_a_phrase_does_not_go_on_for_less_than_half_a_bar() -> None:
     tune = [note(pitch) for pitch in range(5)]
     steps = [*tune, note(10), note(11), note(12), *tune, note(20), note(21), note(22)]

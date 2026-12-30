@@ -19,6 +19,7 @@ import numpy as np
 
 from gen2smw.loops.song_steps import Channel, Phrase, Shape, SongSteps
 from gen2smw.loops.steps import PHRASE_NOTES, Step, common_start, ticks_in
+from gen2smw.loops.variants import find_variants
 from gen2smw.score.notation import PHRASE_BARS
 
 OFTEN = 3  # times
@@ -34,7 +35,7 @@ class Phrases:
     places: Places = field(default_factory=dict)
     missing: dict[Phrase, float] = field(default_factory=dict)  # for parts of a bar, how much of it they leave out
     only_if_often: set[Phrase] = field(default_factory=set)  # the ones that aren't worth a label for two places
-    cut_short: set[Phrase] = field(default_factory=set)  # parts of a bar that most often go on in the same way
+    cut_short: set[Phrase] = field(default_factory=set)  # parts of one bar that most often go on in the same way
 
     def comes_often_enough(self, phrase: Phrase, times: int) -> bool:
         return times >= OFTEN or phrase not in self.only_if_often
@@ -46,6 +47,7 @@ def find_phrases(song: SongSteps) -> Phrases:
     for channel in song.channels:
         _add_possible(phrases, channel, song)
         _add_tunes(phrases, channel, song)
+    _add_variants(phrases, song)
     others = _moved_places(phrases, song)
     phrases.places = {phrase: starts for phrase, starts in phrases.places.items()
                       if len(starts) > 1 or phrase in others.only_moved}
@@ -54,7 +56,7 @@ def find_phrases(song: SongSteps) -> Phrases:
     phrases.only_if_often |= {phrase for phrase, starts in phrases.places.items()
                               if phrase in phrases.missing and _is_rest_of_rhythm(phrase, starts, song)}
     phrases.cut_short |= {phrase for phrase, starts in phrases.places.items()
-                          if phrase in phrases.missing and _goes_on_the_same(phrase, starts, song)}
+                          if song.length(phrase, starts[0]) < song.bar and _goes_on_the_same(phrase, starts, song)}
     for phrase, starts in others.places.items():
         if phrase in phrases.places:
             phrases.places[phrase] = sorted({*phrases.places[phrase], *starts})
@@ -157,6 +159,14 @@ def _add_tunes(phrases: Phrases, channel: Channel, song: SongSteps) -> None:
                 phrases.missing[tune] = _missing(ticks, song)
     for tune, starts in tunes.items():
         phrases.places[tune] = phrases.places.get(tune, []) + sorted(starts)
+
+
+def _add_variants(phrases: Phrases, song: SongSteps) -> None:
+    """Add what tunes of several bars have in common if only a few notes at one end are different."""
+    for phrase, starts, ticks in find_variants(song):
+        if _missing(ticks, song) <= MOST_MISSING and _is_tune(song.steps[starts[0]:starts[0] + len(phrase)]):
+            phrases.places[phrase] = sorted({*phrases.places.get(phrase, []), *starts})
+            phrases.missing[phrase] = _missing(ticks, song)
 
 
 def _is_tune(steps: tuple[Step, ...]) -> bool:
