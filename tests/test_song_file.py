@@ -509,6 +509,13 @@ def test_a_note_that_is_held_into_the_loop_is_tied_there() -> None:
     assert '"legato = $F4$01"' in text
 
 
+def test_a_note_that_is_held_into_the_loop_keeps_its_gate_there() -> None:
+    """AddmusicK starts a channel without an intro at q7f, also when it loops."""
+    held = Event(96, 192, 5, 0, 60)
+    text = text_in_tempos({0: [Event(48, 48, FULL_GATE, 0, 67), held]}, bars=1)
+    assert text.endswith("#0 one l4 legato /\n\nlegato q5f ^2 q7f g legato q5f c2\n")
+
+
 def test_a_bend_at_the_end_is_undone_where_the_song_loops() -> None:
     """When the first channel is at its end, AddmusicK doesn't read what comes after the last note of the others."""
     up, down = Bend(96, 0, 60.5), Bend(96, 0, 59.5)

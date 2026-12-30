@@ -91,7 +91,7 @@ class NoteWriter:
         event = step.hold.event
         seam = event.length - step.ticks
         commands = self._commands(step)
-        words = [LEGATO] if step.hold.has_legato else []
+        words = [*([LEGATO] if step.hold.has_legato else []), *self.gate(event)]
         if any(slide.at >= seam for slide in event.slides):
             octave = self._pitch_at(event, seam).octave
             words += [] if octave == self.state.octave else [f"o{octave}"]

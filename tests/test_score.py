@@ -100,6 +100,14 @@ def test_a_ring_goes_on_in_a_rest_past_the_bar_line() -> None:
     assert length.ticks + key_off(length.rest, length.gate) >= 330
 
 
+def test_the_gate_of_a_note_counts_from_its_last_tie_even_after_the_song_has_looped() -> None:
+    change = VibratoChange(340, VIBRATO.hz, VIBRATO.cents)
+    note = PlacedNote(0, start=96, instrument=0, pitch=60, bend=None, room=480, wanted=364, lasts=1000, tick=0.0083,
+                      frame=FRAME / RATE, vibrato_changes=(change,), seam=96)
+    [length] = choose_lengths([note], 192)
+    assert change.at + key_off(length.ticks - change.at, length.gate) == pytest.approx(364, abs=2)
+
+
 def test_a_new_tempo_starts_new_bars_and_the_first_one_comes_back_with_the_loop() -> None:
     """Five and a half bars at 120 BPM, and then eight at 109."""
     rhythm = [16 * bar + place for bar in range(8) for place in (0, 3, 4, 6, 8, 11, 12, 14)]

@@ -221,7 +221,7 @@ def _options_ending_on(grid: int, note: PlacedNote, room: int) -> _Options:
 
 def _tied(note: PlacedNote, length: int) -> float:
     """The tick from where the gate of a note counts: after its last tie, which comes with a bend or where it loops."""
-    return note.seam if length > note.seam else _last_tie(note, length)
+    return max(note.seam, _last_tie(note, length)) if length > note.seam else _last_tie(note, length)
 
 
 def _ringing_until(note: PlacedNote, length: int, gate: int, bar: int, goes_on: bool = False) -> int:
