@@ -28,7 +28,7 @@ from gen2smw.reading.held_sound import Change
 from gen2smw.reading.song import Song, moved, read_song
 from gen2smw.reading.vgm import RATE
 from gen2smw.reading.vibrato import Vibrato
-from gen2smw.reading.ym2612 import Patch
+from gen2smw.reading.ym2612 import LFO_SPEEDS, Patch
 from gen2smw.score.notation import SIXTEENTH
 from gen2smw.score.tempo import FASTEST
 
@@ -457,9 +457,9 @@ def test_an_envelope_that_restarts_the_wave_makes_the_pitch(monkeypatch: pytest.
 
 
 def test_a_tremolo_that_a_loop_would_lose_is_played_by_addmusick(monkeypatch: pytest.MonkeyPatch) -> None:
-    play(monkeypatch, lambda time, note: 1 - 0.25 * (1 - np.cos(2 * np.pi * 3.98 * time)) * bool(note.patch.tremolo))
+    play(monkeypatch, lambda time, note: 1 - 0.25 * (1 - np.cos(2 * np.pi * LFO_SPEEDS[0] * time)) * bool(note.patch.tremolo))
     [group] = split([[replace(NOTE, lfo=8, patch=replace(PATCH, tremolo=2))]], tuning=0.0, gain=1.0, top=9600)
-    assert group.instrument.tremolo.hz == pytest.approx(3.98)
+    assert group.instrument.tremolo.hz == LFO_SPEEDS[0]
     assert (1 - group.instrument.tremolo.depth / 256) ** 2 == pytest.approx(0.5, abs=0.1)
 
 

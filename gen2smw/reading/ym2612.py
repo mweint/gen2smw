@@ -66,7 +66,8 @@ ALL_ON = 0xF  # the bits of all operators in KEY
 
 SILENT_ATTENUATION = 127  # the lowest volume
 
-LFO_SPEEDS = 3.98, 5.56, 6.02, 6.37, 6.88, 9.63, 48.1, 72.2  # Hz
+# Hz. It takes 128 steps, each as long as so many samples. Tables with 3.98 Hz and up are for a faster clock.
+LFO_SPEEDS = tuple(CLOCK / SAMPLE_CLOCKS / 128 / samples for samples in (108, 77, 71, 67, 62, 44, 8, 5))
 VIBRATO_SPEEDS = LFO_SPEEDS[:6]  # the others are too fast to hear as vibrato
 VIBRATO_DEPTHS = 0, 3.4, 6.7, 10, 14, 20, 40, 80  # cents
 
