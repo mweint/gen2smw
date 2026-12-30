@@ -8,19 +8,21 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from typing import NamedTuple
 
 from gen2smw.instruments.instrument import Instrument
-from gen2smw.instruments.listen import furthest_off, lacks_tremolo, tone_off
+from gen2smw.instruments.listen import furthest_off, lacks_tremolo, tone_off, too_loud
 from gen2smw.instruments.record import fm_instrument, looped_fm_instrument, sliding_fm_instrument, tremolo_of
-from gen2smw.instruments.sample import UNLOOPED, Loop
+from gen2smw.instruments.sample import LOUDEST, UNLOOPED, Loop, quieter
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.vgm import FRAME
 
-CLOSE = 1.0  # how far off a note may be; more than that is TOO_FAR
+CLOSE = 0.8  # how far off a note may be; from 1 on it's TOO_FAR
 # For sounds whose tone goes on changing: the average tone, a loop that starts later, or none
 OTHER_LOOPS = *(Loop(start, averages=True) for start in (None, 0.3, 0.4, 0.6, 0.8)), UNLOOPED
+HARDLY_HEARD = 0.7  # dB that an instrument may be louder or softer than in the game
 CLEARLY_OFF, CLEARLY_BETTER, NO_BETTER = 2.0, 1.0, 0.5  # dB of tone_off that make a longer sample worth it, or not
 FAR_COST = 10  # instruments that are worth it if none of the notes is CLOSE otherwise
 
@@ -58,6 +60,18 @@ def _cost(groups: list[Group]) -> float:
     return len(groups) + FAR_COST * far / sum(len(group.notes) for group in groups)
 
 
+def _as_loud(maker: Callable[..., Instrument | None], notes: list[Note], tuning: float, gain: float, top: float,
+             **settings: Loop) -> Instrument | None:
+    """What a maker makes of the notes, on average as loud as they are in the game, if the SNES can play that."""
+    instrument = maker(notes, tuning, gain, top, **settings)
+    off = too_loud(instrument, notes, tuning, gain) if instrument else 0.0
+    if abs(off) <= HARDLY_HEARD:
+        return instrument
+    louder = math.copysign(abs(off) - HARDLY_HEARD, off)
+    balanced = replace(instrument, sample=quieter(instrument.sample, louder))
+    return balanced if balanced.loudest <= LOUDEST else instrument
+
+
 class _Splitter:
     """Remembers what instruments of the same song have in common."""
 
@@ -84,7 +98,7 @@ class _Splitter:
             return group
         options = []
         for loop in OTHER_LOOPS:
-            maker = group.make if loop != UNLOOPED else partial(fm_instrument, group.notes, self.tuning, self.gain)
+            maker = group.make if loop != UNLOOPED else partial(_as_loud, fm_instrument, group.notes, self.tuning, self.gain)
             make = partial(maker, loop=loop)
             instrument = make(self.top)
             off = furthest_off(instrument, group.notes, self.tuning, self.gain) if instrument else math.inf
@@ -134,7 +148,7 @@ class _Splitter:
         """The first instrument that is CLOSE, or else the closest one."""
         best = Group(notes, None, math.inf, makers[0])
         for maker in makers:
-            make = partial(maker, notes, self.tuning, self.gain)
+            make = partial(_as_loud, maker, notes, self.tuning, self.gain)
             instrument = make(self.top)
             off = furthest_off(instrument, notes, self.tuning, self.gain) if instrument else math.inf
             if off < best.off:

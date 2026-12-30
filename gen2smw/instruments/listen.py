@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import replace
 from functools import cache
-from itertools import groupby
+from itertools import groupby, product
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -23,6 +24,7 @@ SETTLED = 5  # STEPs until a note is as loud as it gets
 DEPTH = 24  # dB; what is this far below the peak counts as silence
 HEARD_BANDS = 30  # dB; a band this far below the loudest one is hidden by it
 LISTENING = 2.0  # seconds after a note is let go
+MOST_NOTES = 6  # that show how loud an instrument is
 
 
 def furthest_off(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> float:
@@ -32,6 +34,15 @@ def furthest_off(instrument: Instrument, notes: list[Note], tuning: float, gain:
     """
     return max(_apart(game_levels(note) + 20 * np.log10(gain), our_levels(instrument, note, tuning))
                for note in dict.fromkeys(map(alone, _extremes(notes))))
+
+
+def too_loud(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> float:
+    """How many dB it's louder than the game on average, in the notes that come most often."""
+    ours = game = 0.0
+    for note, times in Counter(map(alone, notes)).most_common(MOST_NOTES):
+        ours += times * (10 ** (our_levels(instrument, note, tuning) / 10)).sum()
+        game += times * (10 ** (game_levels(note) / 10)).sum() * gain ** 2
+    return float(10 * np.log10(ours / game))
 
 
 def tone_off(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> float:
@@ -70,12 +81,15 @@ def lacks_tremolo(instrument: Instrument, notes: list[Note], tuning: float) -> b
 
 def alone(note: Note) -> Note:
     """The note without what makes no difference here, and with rounded times."""
-    note, step = note.where_it_stays(), STEP * RATE
+    if not note.slides_far:
+        note = note.where_it_stays()
+    step = STEP * RATE
     held = max(round((note.end - note.start) / step), 1)
     heard = held + round(LISTENING / STEP)
     if note.cut < math.inf:
         heard = min(heard, round((note.cut - note.start) / step))
-    return replace(note, voice=0, start=0, end=round(held * step), pitches=((0, note.hz),), cut=round(heard * step),
+    pitches = tuple((time - note.start, hz) for time, hz in note.pitches)
+    return replace(note, voice=0, start=0, end=round(held * step), pitches=pitches, cut=round(heard * step),
                    patch=replace(note.patch, vibrato=0), own_vibrato=None, later_vibratos=())  # AddmusicK adds it
 
 
@@ -92,7 +106,10 @@ def our_levels(instrument: Instrument, note: Note, tuning: float) -> np.ndarray:
 
 def _played(instrument: Instrument, note: Note, tuning: float, samples: np.ndarray) -> np.ndarray:
     """What the S-DSP makes of a note from `alone` at some samples after it starts."""
-    wave = instrument.sample.at(samples * instrument.speed(midi(note.hz) - tuning))
+    starts, speeds = zip(*((time, instrument.speed(midi(hz) - tuning)) for time, hz in note.pitches))
+    changes = np.array([*starts, max(note.cut, starts[-1] + 1)]) / RATE * SNES_RATE
+    places = np.append(0, np.cumsum(np.diff(changes) * speeds))
+    wave = instrument.sample.at(np.interp(samples, changes, places))
     return wave * instrument.envelope(samples / SNES_RATE, instrument.let_go(note) / RATE)
 
 
@@ -107,12 +124,20 @@ def _swing(level: np.ndarray) -> float:
 def _extremes(notes: list[Note]) -> list[Note]:
     """The notes that can be furthest off, because no other one is both longer and lower, or longer and higher.
 
-    Also the shortest ones with the lowest and highest pitch and of all, and the one that rings longest.
+    Also the shortest ones with the lowest and highest pitch and of all, and the corners.
     """
     by_pitch = sorted(notes, key=lambda note: note.hz)
     edges = [[note for note in notes if note.hz == edge.hz] for edge in (by_pitch[0], by_pitch[-1])]
     return [*_longer_and_longer(by_pitch), *_longer_and_longer(by_pitch[::-1]),
-            *(min(same, key=_length) for same in (*edges, notes)), max(notes, key=lambda note: note.cut - note.end)]
+            *(min(same, key=_length) for same in (*edges, notes)), *_corners(notes)]
+
+
+def _corners(notes: list[Note]) -> list[Note]:
+    """The notes that are the most extreme in length, ring and pitch together, for each way to combine them."""
+    sides = np.array([(_length(note), min(note.cut - note.end, LISTENING * RATE), note.hz) for note in notes])
+    ranks = np.array([np.unique(side, return_inverse=True)[1] for side in sides.T])
+    shares = 2 * ranks / np.maximum(ranks.max(axis=1, keepdims=True), 1) - 1  # from -1 to 1
+    return [notes[np.argmax(signs @ shares)] for signs in np.array([*product((-1, 1), repeat=3)])]
 
 
 def _longer_and_longer(notes: list[Note]) -> list[Note]:

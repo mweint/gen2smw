@@ -175,9 +175,14 @@ def borrowed(instrument: Instrument, owners: list[Note], notes: list[Note], tuni
 
 
 def _longest_held(notes: list[Note]) -> tuple[Note, np.ndarray]:
-    """The recorded note as if it were held as long as the longest one, and how loud it is until it's let go."""
-    recorded = _recorded(notes)
-    longest = alone(replace(recorded, end=recorded.start + round(max(_seconds(notes)) * vgm.RATE)))
+    """The recorded note as if it were held as long as the longest one, and how loud it is until it's let go.
+
+    If the longest one slides far, it's that one.
+    """
+    longest, recorded = max(notes, key=lambda note: note.end - note.start), _recorded(notes)
+    if not longest.slides_far:
+        longest = replace(recorded, end=recorded.start + longest.end - longest.start)
+    longest = alone(longest)
     return longest, game_levels(longest)[:round(longest.end / vgm.RATE / STEP)]
 
 

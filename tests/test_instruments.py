@@ -131,6 +131,13 @@ def test_a_sound_that_swells_while_it_is_held_slides(monkeypatch: pytest.MonkeyP
     assert group.off <= 1 and start.share < first.share
 
 
+def test_a_sound_that_slides_far_fades_like_the_slide(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: 10 ** (-10 * time * (len(note.pitches) > 1) / 20))
+    [group] = split([replace(NOTE, pitches=((0, 440.0), (RATE, 880.0)))], tuning=0.0, gain=1.0, top=9600)
+    level = listen.our_levels(group.instrument, listen.alone(NOTE), tuning=0.0)
+    assert level[20] - level[170] == pytest.approx(15, abs=3)
+
+
 def test_a_volume_never_slides_for_longer_than_addmusick_can_count() -> None:
     wanted, own = np.interp(np.arange(0, 6, STEP), (0, 3, 4, 6), (-20, 0, 0, -20)), np.zeros(round(6 / STEP))
     slides = fit_slides(wanted, own, 2)

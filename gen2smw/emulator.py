@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import gme
 import numpy as np
 import scipy.signal as ss
@@ -28,7 +30,7 @@ def render_loop(log: Log) -> np.ndarray:
 
 
 def render_note(note: Note, held: float, seconds: float) -> np.ndarray:
-    """Render a note's first pitch in mono, held for `held` seconds, after what the chip played before it."""
+    """Render a note in mono, held for `held` seconds, after what the chip played before it."""
     voice = ym2612.SPECIAL_VOICE if note.operator_pitches else 0
     writes = [
         (ym2612.LFO, note.lfo),
@@ -47,7 +49,12 @@ def render_note(note: Note, held: float, seconds: float) -> np.ndarray:
         start = round((note.before.held + note.before.released) * vgm.RATE)
         let_go = Command(round(note.before.held * vgm.RATE), 0, ym2612.KEY, voice)
         commands += [let_go, commands[-1]._replace(time=start)]
+    for time, hz in note.pitches[1:]:
+        octave = note.octave + round(math.log2(hz / note.hz))
+        commands += [Command(start + time - note.start, 0, register, value)
+                     for register, value in ym2612.pitch_writes(octave, hz, voice)]
     commands.append(Command(start + round(held * vgm.RATE), 0, ym2612.KEY, voice))
+    commands.sort(key=lambda command: command.time)
     wave = render(Log(tuple(commands), start + round(seconds * vgm.RATE))).mean(1)
     return wave[round(start / vgm.RATE * SNES_RATE):]
 

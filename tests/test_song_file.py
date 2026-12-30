@@ -324,11 +324,10 @@ def test_a_song_that_ends_does_not_loop() -> None:
     assert text.endswith("#0 one l16\n\nc1\nd1\n")
 
 
-def test_a_song_counts_as_a_bit_bigger_than_addmusick_makes_it() -> None:
+def test_a_song_counts_as_big_as_addmusick_makes_it() -> None:
     phrase = [(24, 0, 60), (24, 0, 62), (48, 1, 64), (96, 0, 60)]
     looped = [*phrase, *phrase, *((48, 1, pitch) for pitch in range(55, 59)), *phrase]
-    # AddmusicK makes 85 and 106 bytes of them.
-    assert [song_bytes(song_file(*notes)) for notes in (phrase, looped)] == [88, 120]
+    assert [song_bytes(song_file(*notes)) for notes in (phrase, looped)] == [85, 106]
 
 
 def test_an_instrument_with_several_volumes_sets_the_usual_one_and_the_others_are_in_the_line() -> None:

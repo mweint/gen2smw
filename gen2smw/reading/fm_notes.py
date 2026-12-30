@@ -22,6 +22,7 @@ class Before(NamedTuple):
 
 
 Pitches = tuple[tuple[int, float], ...]  # (time, Hz) at the start and at each bend
+FAR = 5  # semitones that a note slides
 LaterVibratos = tuple[tuple[int, Vibrato | None], ...]  # when the game starts or changes one, or None if it stops
 
 
@@ -71,6 +72,12 @@ class Note:
         if not self.patch.tremolo or not self.lfo & 8 or speed >= len(ym2612.VIBRATO_SPEEDS):
             return None
         return ym2612.VIBRATO_SPEEDS[speed]
+
+    @property
+    def slides_far(self) -> bool:
+        """Whether it slides so far that you hear how much faster or slower the chip lets it fade there."""
+        pitches = [hz for _, hz in self.pitches]
+        return max(pitches) > min(pitches) * 2 ** (FAR / 12)
 
     def where_it_stays(self) -> Note:
         """The same without bends. If it slides to another octave it's at its median pitch: a lower one fades more slowly."""

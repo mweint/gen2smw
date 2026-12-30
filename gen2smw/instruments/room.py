@@ -54,7 +54,7 @@ def fit(recordings: list[Recording], room: float, tuning: float, gain: float) ->
     """The recordings with samples that take up at most `room` bytes. The other arguments are as in `fm_instrument`."""
     while sum(len(recording.instrument.sample.data) for recording in recordings) > room:
         pairs = itertools.permutations(recordings, 2)
-        found = [*map(_duller, recordings), *map(_shorter, recordings),
+        found = [*(way(recording, tuning) for way in (_duller, _shorter) for recording in recordings),
                  *(_shared(owner, borrower, tuning, gain) for owner, borrower in pairs)]
         ways = [way for way in found if way]
         if not ways:
@@ -71,27 +71,34 @@ def played_by(recording: Recording, tuning: float) -> Iterator[tuple[list[Sound]
         yield borrower.sounds, borrowed(recording.instrument, recording.sounds, borrower.sounds, tuning)
 
 
+def _suits_borrowers(recording: Recording, tuning: float) -> bool:
+    """Whether the sounds that use its sample can still do that."""
+    return all(instrument for _, instrument in played_by(recording, tuning))
+
+
 @cache
-def _duller(recording: Recording) -> _Way | None:
+def _duller(recording: Recording, tuning: float) -> _Way | None:
     """Leave out the highest frequencies that it still has."""
     sample = recording.instrument.sample
     for top in TOPS[TOPS.index(recording.top) + 1:]:
         instrument = recording.make(top)
-        if instrument and len(instrument.sample.data) < len(sample.data):
+        duller = replace(recording, instrument=instrument, top=top)
+        if instrument and len(instrument.sample.data) < len(sample.data) and _suits_borrowers(duller, tuning):
             missed = _heard(recording) * power_above(sample, top)
-            return _Way(len(sample.data) - len(instrument.sample.data), missed, (recording,),
-                        replace(recording, instrument=instrument, top=top))
+            return _Way(len(sample.data) - len(instrument.sample.data), missed, (recording,), duller)
     return None
 
 
 @cache
-def _shorter(recording: Recording) -> _Way | None:
+def _shorter(recording: Recording, tuning: float) -> _Way | None:
     """Start its loop before the tone has settled."""
     if not recording.smaller:
         return None
-    saved = len(recording.instrument.sample.data) - len(recording.smaller.instrument.sample.data)
-    return _Way(saved, _heard(recording) * recording.closer, (recording,),
-                replace(recording.smaller, borrowers=recording.borrowers)) if saved > 0 else None
+    shorter = replace(recording.smaller, borrowers=recording.borrowers)
+    saved = len(recording.instrument.sample.data) - len(shorter.instrument.sample.data)
+    if saved <= 0 or not _suits_borrowers(shorter, tuning):
+        return None
+    return _Way(saved, _heard(recording) * recording.closer, (recording,), shorter)
 
 
 @cache
