@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from itertools import product
 from typing import NamedTuple
 
@@ -10,6 +11,7 @@ import numpy as np
 
 BLOCK = 16  # samples per block
 BLOCK_BYTES = 9
+LAST_SAMPLES = 64  # to remember
 PEAK = 14500  # the SNES distorts samples much louder than this
 # What the decoder's filters guess the next sample to be, with their rounding: so many times the last one, less some
 # of that (as a multiple, and how far that is shifted down), less the one before it, plus some of that (in 16ths)
@@ -37,8 +39,13 @@ def encode(wave: np.ndarray, loop: int | None = None) -> bytes:
         raise ValueError(f"{len(wave)} samples looping at {loop}: both must be multiples of {BLOCK}")
     if (peak := np.abs(wave).max()) > PEAK:
         raise ValueError(f"the wave peaks at {peak:.0f}, over {PEAK}")
+    return _encoded(tuple(np.round(wave).astype(int).tolist()), loop)
+
+
+@lru_cache(LAST_SAMPLES)  # because the same instrument is often made again for fewer notes
+def _encoded(wave: tuple[int, ...], loop: int | None) -> bytes:
     loop_bytes = (loop or 0) // BLOCK * BLOCK_BYTES
-    blocks = _best_blocks(np.round(wave))
+    blocks = _best_blocks(wave)
     encoded = bytearray(loop_bytes.to_bytes(2, "little"))
     for block in blocks:
         encoded.append(block.shift << 4 | block.filter << 2 | (loop is not None) << 1 | (block is blocks[-1]))
@@ -47,7 +54,7 @@ def encode(wave: np.ndarray, loop: int | None = None) -> bytes:
     return bytes(encoded)
 
 
-def _best_blocks(wave: np.ndarray) -> list[_Block]:
+def _best_blocks(wave: tuple[int, ...]) -> list[_Block]:
     """Try every filter and shift for each block and keep the best.
 
     What was best for the block before often is again. So it comes first, and most others soon turn out to be worse.
@@ -55,11 +62,11 @@ def _best_blocks(wave: np.ndarray) -> list[_Block]:
     blocks: list[_Block] = []
     options = [*product(range(len(FILTERS)), SHIFTS)]
     last = before_last = 0
-    for samples in wave.astype(int).reshape(-1, BLOCK).tolist():
-        best = None
+    for start in range(0, len(wave), BLOCK):
+        samples, best = wave[start:start + BLOCK], None
         # The first block has nothing before it, which only filter 0 doesn't need
         for number, shift in [blocks[-1][1:3], *options] if blocks else options[:len(SHIFTS)]:
-            block = _encoded(samples, number, shift, last, before_last, best.error if best else math.inf)
+            block = _encoded_block(samples, number, shift, last, before_last, best.error if best else math.inf)
             if block and (best is None or block < best):
                 best = block
         last, before_last = best.last, best.before_last
@@ -67,7 +74,8 @@ def _best_blocks(wave: np.ndarray) -> list[_Block]:
     return blocks
 
 
-def _encoded(samples: list[int], number: int, shift: int, last: int, before_last: int, most: float) -> _Block | None:
+def _encoded_block(samples: tuple[int, ...], number: int, shift: int, last: int, before_last: int,
+                   most: float) -> _Block | None:
     """Encode a block with one filter and shift, after the two samples before it. None if its error is over `most`."""
     times, less, down, times_before, more = FILTERS[number]
     size = 1 << shift >> 1
