@@ -111,6 +111,13 @@ def test_a_vibrato_that_would_be_rounded_away_is_written_an_octave_higher() -> N
     assert [tune(rates, Counter(rates), 42, vibrato)[1] for vibrato in (0.0, 3.4)] == [0, 12]
 
 
+def test_a_low_note_that_bends_less_than_a_semitone_is_written_higher() -> None:
+    """AddmusicK can only bend o2 d by an eighth of a semitone at a time, but o3 d by half of that."""
+    rates = {pitch: 48 * frequency(pitch) for pitch in (37.49, 38)}
+    alone, bent = (tune({38: rates[38]}, Counter([38]), 38, bends=bends) for bends in ({}, {37.49: rates[37.49]}))
+    assert (alone[1], bent[1]) == (0, 12)
+
+
 @pytest.mark.parametrize(("key", "ticks"), [(38, 9), (60, 8)])
 def test_a_small_vibrato_of_a_low_note_does_not_start_too_soon(key: int, ticks: int) -> None:
     vibrato = Vibrato(hz=5.56, cents=6.7, wait=0.09)

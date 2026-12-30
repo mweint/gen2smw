@@ -52,17 +52,18 @@ def vibrato_strength(key: int, multiplier: int, cents: float, early: float = 0.0
 
 
 def tune(rates: dict[int, float], uses: Counter[int], highest: int, vibrato: float = 0.0,
-         lowest: float = math.inf) -> tuple[int, int]:
+         lowest: float = math.inf, bends: dict[float, float] | None = None) -> tuple[int, int]:
     """Find the multiplier that suits the most-played notes best, and how many semitones higher to write the notes.
 
-    `rates` is how fast each pitch has to play the sample, in Hz, and `uses` how often the song plays it.
-    `highest` and `lowest` are the furthest that bends go, and `vibrato` is in cents. If the rounding is too coarse, the
+    `rates` is how fast each pitch has to play the sample, in Hz, and `uses` how often the song plays it. `bends` is
+    like `rates`, for the pitches between semitones that notes bend to. `highest` and `lowest` are the furthest that bends go, and `vibrato` is in cents. If the rounding is too coarse, the
     notes are written an octave or more higher, or else lower. Notes that AddmusicK doesn't have are always written
     higher or lower.
     """
     options = []
     for raised in _possible_raises(min(lowest, *uses), highest):
         cents_off, multiplier = _best_multiplier(rates, uses, raised)
+        cents_off = max(cents_off, _bends_off(bends or {}, raised, multiplier))
         strengths = [vibrato_strength(pitch + raised, multiplier, vibrato) for pitch in uses] if vibrato else []
         spoils_vibrato = any(not WEAKEST <= strength <= STRONGEST for strength in strengths)
         options.append((spoils_vibrato, cents_off, raised, multiplier))
@@ -115,9 +116,11 @@ def _possible_raises(lowest: int, highest: int) -> list[int]:
     return [*range(nearest, HIGHEST - highest + 1, 12), *range(nearest - 12, LOWEST - lowest - 1, -12)]
 
 
-def _step(key: int) -> float:
-    """The smallest change of a key's pitch that AddmusicK can make, in cents."""
-    return 1200 * math.log2(1 + 1 / dsp_pitch(key, 256))
+def _bends_off(bends: dict[float, float], raised: int, multiplier: int) -> float:
+    """How many cents the worst of these bends is off, because low notes can only bend in big steps."""
+    heard = [(dsp_pitch(math.floor(pitch) + raised, multiplier, round(pitch % 1 * 256)), rate)
+             for pitch, rate in bends.items()]
+    return max((abs(1200 * math.log2(dsp * SNES_RATE / RECORDED_PITCH / rate)) for dsp, rate in heard), default=0.0)
 
 
 def _best_multiplier(rates: dict[int, float], uses: Counter[int], raised: int) -> tuple[float, int]:

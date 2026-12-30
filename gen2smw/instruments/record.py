@@ -69,6 +69,7 @@ SOFT = 6  # still getting there
 ENDING = 10  # STEPs at the end of a note, over which its volume can still go up and down
 LARGEST_CLIMB = 9  # how much louder a sound may get during its loop, which can only hold or fade
 SHORTEST_SILENCE = 0.05  # seconds of a held note after the sound has stopped
+SHORTEST_BEND = 0.03  # seconds that a note stays at a pitch for you to hear whether it's in tune
 RELEASED = 12  # below where the note was let go: it no longer counts as sounding
 SOFTER = 8  # the same for a short ring, which is played by holding the note: longer is too loud, shorter ends too soon
 
@@ -416,8 +417,16 @@ def tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: fl
     rates = {pitch: rate * ((frequency(pitch + tuning) if pitch in bent else _true_hz(pitch, notes, tuning))
                             / recorded_hz) for pitch in uses}
     pitches = [midi(hz) - tuning for note in notes for _, hz in note.pitches]
-    multiplier, raised = tune(rates, uses, math.ceil(max(pitches)), cents, math.floor(min(pitches)))
+    bends = {pitch: rate * frequency(pitch + tuning) / recorded_hz for note in notes for pitch in _bends(note, tuning)}
+    multiplier, raised = tune(rates, uses, math.ceil(max(pitches)), cents, math.floor(min(pitches)), bends)
     return multiplier, raised, False, frozenset(pitch + raised for pitch in uses)
+
+
+def _bends(note: Note, tuning: float) -> set[float]:
+    """The pitches that it bends to and stays at for long enough to hear."""
+    ends = [*(time for time, _ in note.pitches[1:]), note.end]
+    return {round(midi(hz) - tuning, 2) for (time, hz), end in zip(note.pitches[1:], ends[1:])
+            if end - time > SHORTEST_BEND * vgm.RATE}
 
 
 def _true_hz(pitch: int, notes: list[Note], tuning: float) -> float:
