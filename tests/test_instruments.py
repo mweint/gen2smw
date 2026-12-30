@@ -345,6 +345,35 @@ def test_a_slow_attack_that_starts_too_soon_after_another_note_is_missing(monkey
     assert [bool(note.before) for note in carried.carry_over({0: notes})[0]] == [False, True, True, True, False]
 
 
+def crawling(note: Note, held: float, seconds: float) -> np.ndarray:
+    """An overtone gets loud for three seconds after the first key is pressed."""
+    time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+    pressed = time + note.since / RATE + (note.before.held if note.before else 0)
+    overtone = np.sin(2 * np.pi * 3 * note.hz * time) * np.minimum(pressed / 3, 1) ** 2
+    return 0.1 * (np.sin(2 * np.pi * note.hz * time) + overtone) * (time < held)
+
+
+CRAWLS = replace(PATCH, operators=((0, 0, 3, 0, 0, 0, 0),) * 4)
+
+
+def test_what_was_before_a_note_that_gets_loud_very_slowly_counts_for_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(carried, "render_note", crawling)
+    carried._heard.cache_clear()
+    notes = [replace(NOTE, patch=CRAWLS, start=start * RATE, end=start * RATE + 3 * RATE) for start in range(0, 12, 3)]
+    first, *later = carried.carry_over({0: notes})[0]
+    assert first.before is None and all(note.before.held == 2.56 for note in later)
+
+
+def test_a_later_part_of_a_note_that_gets_loud_very_slowly_goes_on_from_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    for module in (record, listen, changing):
+        monkeypatch.setattr(module, "render_note", crawling)
+    listen.game_levels.cache_clear()
+    changing._held.cache_clear()
+    pitches = (0, frequency(96)), (round(1.52 * RATE), frequency(24))  # too far for one note
+    first, second = split_changes({0: [replace(NOTE, patch=CRAWLS, pitches=pitches)]})[0]
+    assert first.since == 0 and second.since / RATE == pytest.approx(1.52, abs=0.05)
+
+
 def test_an_envelope_that_repeats_is_several_notes(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0) * np.where(time < 0.5, 1, 0.5))
     repeating = replace(NOTE, patch=replace(PATCH, operators=((0,) * 6 + (10,),) * 4))

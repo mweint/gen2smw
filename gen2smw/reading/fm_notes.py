@@ -151,7 +151,7 @@ class Note:
     def held_on(self, start: int, end: int) -> Note:
         """What it plays between two times, as a note that goes on from what it has played before."""
         since = self.since + start - self.start
-        return replace(self.part(start, end, self.attenuation), since=since,
+        return replace(self.part(start, end, self.attenuation), since=since, before=self.before,
                        changes=tuple(change for change in self.changes if change.after < since + end - start))
 
 

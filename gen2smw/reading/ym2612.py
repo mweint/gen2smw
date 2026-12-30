@@ -33,6 +33,7 @@ ATTACK = 0x50  # the same
 ATTACK_BITS = 0x1F
 INSTANT_ATTACK = 20  # nobody hears that it takes some time
 QUICK_ATTACK = 16  # takes about as long as a frame
+SLOW_ATTACK = 10  # takes half a second, and half as long with each two more
 RELEASE = 0x80  # also one of the above, with the level that it holds
 RELEASE_BITS = 0xF
 DECAY = 0x60  # also one of the above
@@ -117,6 +118,12 @@ class Patch:
         """Whether an operator gets loud so slowly that you hear where it goes on from."""
         return any(settings[OPERATOR_REGISTERS.index(ATTACK)] & ATTACK_BITS < INSTANT_ATTACK
                    for settings in self.operators if settings)
+
+    @property
+    def crawls(self) -> bool:
+        """Whether an operator gets loud so slowly that a note sounds different for more than half a second."""
+        attacks = [settings[OPERATOR_REGISTERS.index(ATTACK)] & ATTACK_BITS for settings in self.operators if settings]
+        return any(0 < attack < SLOW_ATTACK for attack in attacks)
 
     @property
     def repeats(self) -> bool:

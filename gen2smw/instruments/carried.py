@@ -26,8 +26,9 @@ from gen2smw.reading.ym2612 import Patch
 
 CLEARLY_DIFFERENT = 6  # dB that the usual note of a patch has to be off for this to be worth another sample
 DIFFERENT = 5  # dB that each note may be off then
-STARTING = 0.2  # seconds of a note to compare
+STARTING, CRAWLING = 0.2, 2.56  # seconds of a note to compare, and of one that gets loud very slowly
 SHORTEST, STEP, LONGEST = 0.02, 2, 1.28  # seconds are rounded to SHORTEST or a STEP times as long, up to LONGEST
+LONGEST_CRAWL = 5.12  # the same for a note that gets loud very slowly
 
 
 class _Start(NamedTuple):
@@ -53,17 +54,19 @@ def _may_go_on(earlier: Sound, note: Sound) -> bool:
 
 def _start(note: Note, earlier: Note, example: Note) -> _Start:
     """The start of a note, played at the pitch of the `example`."""
-    seconds = min((note.end - note.start) / RATE, STARTING)
-    before = Before(rounded((earlier.end - earlier.start) / RATE), rounded((note.start - earlier.end) / RATE))
-    return _Start(alone(replace(example, end=example.start + round(rounded(seconds) * RATE))), before)
+    compared, longest = (CRAWLING, LONGEST_CRAWL) if note.patch.crawls else (STARTING, LONGEST)
+    seconds = min((note.end - note.start) / RATE, compared)
+    before = Before(rounded((earlier.end - earlier.start) / RATE, longest),
+                    rounded((note.start - earlier.end) / RATE, longest))
+    return _Start(alone(replace(example, end=example.start + round(rounded(seconds, longest) * RATE))), before)
 
 
-def rounded(seconds: float) -> float:
+def rounded(seconds: float, longest: float = LONGEST) -> float:
     """About as many seconds, but one of a few numbers."""
     if seconds < SHORTEST / 2:
         return 0.0
     steps = max(round(math.log(seconds / SHORTEST, STEP)), 0)
-    return min(SHORTEST * STEP ** steps, LONGEST)
+    return min(SHORTEST * STEP ** steps, longest)
 
 
 def _alike(starts: Iterable[_Start]) -> dict[_Start, Before | None]:

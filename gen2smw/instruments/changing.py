@@ -30,6 +30,7 @@ SAME_TIME = 1.2 * FRAME  # how much sooner or later a change can come in another
 COMPARED = 0.1  # seconds; how long a change has to be heard
 CLEARLY_DIFFERENT = 2.5  # dB that the tone is off there without it
 FAINTEST = 30  # dB below the loudest part of a note; it doesn't matter how something softer sounds
+SINCE_STEP = RATE // 10  # log steps that `since` is rounded to if it can't be one of a few numbers
 SAME_START = 1.5  # dB that a new attack may be off for a note to have one
 SHARED_BY = 4  # notes that get louder and softer in the same way, for that to be in their recording
 SAME_VOLUME = 1  # step of a note's attenuation
@@ -162,15 +163,26 @@ def _going_on(note: Note, part: Note) -> Note:
     if changes and changes[0].after == part.since and not changes[0].struck and (
             changes[0].patch.has_same_envelopes(first.patch)):
         first, *changes = changes  # it sounds the same if the note had that from the start
-    since = round(rounded(part.since / RATE) * RATE)
-    part = replace(part, patch=first.patch, lfo=first.lfo, operator_pitches=first.operator_pitches, since=since,
-                   changes=tuple(change._replace(after=change.after - part.since + since) for change in changes),
-                   strikes_again=True)
+    part = replace(part, patch=first.patch, lfo=first.lfo, operator_pitches=first.operator_pitches,
+                   changes=tuple(changes), strikes_again=True)
+    options = [_moved(part, round(rounded(part.since / RATE) * RATE))]
     if not part.changes:
-        steady = replace(part, end=part.start + round(min(part.end - part.start, STEADY)))
-        if _most_apart(alone(steady), alone(replace(steady, since=0))) < SAME_START:
-            return replace(part, since=0)
-    return part
+        options.insert(0, replace(part, since=0, before=None))
+    return next((option for option in options if _sounds_like(option, part)),
+                _moved(part, round(part.since / SINCE_STEP) * SINCE_STEP))
+
+
+def _moved(part: Note, since: int) -> Note:
+    """The same if the key was already on for another while when it starts."""
+    changes = tuple(change._replace(after=change.after - part.since + since) for change in part.changes)
+    return replace(part, since=since, changes=changes)
+
+
+def _sounds_like(part: Note, original: Note) -> bool:
+    """Whether a part of a note starts like another one. If it gets loud slowly, all of it has to be the same."""
+    length = part.end - part.start
+    end = part.start + round(length if part.patch.crawls else min(length, STEADY))
+    return _most_apart(*(alone(replace(one, end=end)).without("tremolo") for one in (part, original))) < SAME_START
 
 
 def _with_volumes(notes: list[Note]) -> dict[Note, Note]:
