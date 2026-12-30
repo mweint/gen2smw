@@ -76,6 +76,7 @@ class SongFacts:
         self.intro_paragraphs, self.loop_paragraphs = paragraphs(score, 0, loop), paragraphs(score, loop, score.end)
 
         self._ticks = [score.tick_of(number) for number in range(len(instruments))]  # in seconds
+        self._waits = [*map(Instrument.wait, instruments, self._ticks)]  # until its vibrato starts, in ticks
         self._bent = {event.instrument for event in self.events
                       if event.slides and not event.slides_far and not event.vibrato}
         self.have_vibrato = {event.instrument for event in self.events
@@ -139,7 +140,7 @@ class SongFacts:
         """The commands for the changes of its vibrato within a note, and for the same one in another tempo."""
         tick, vibrato = self._ticks[event.instrument], event.vibrato or self.instruments[event.instrument].vibrato
         # AddmusicK counts how long a vibrato waits only once for each note. With another number, it waits again.
-        wait = event.vibrato.at if event.vibrato else self.instruments[event.instrument].wait(tick)
+        wait = event.vibrato.at if event.vibrato else self._waits[event.instrument]
         if self.preset_of(event).vibrato in (VIBRATO_OFF, VIBRATO_STILL):
             vibrato = None
         changes = {change.at: change for change in event.vibrato_changes}
@@ -174,7 +175,7 @@ class SongFacts:
         """The command that turns an instrument's vibrato on, or off if it has none."""
         instrument, tick = self.instruments[number], self._ticks[number]
         if instrument.vibrato:
-            return vibrato_command(instrument.vibrato, instrument.wait(tick), tick)
+            return vibrato_command(instrument.vibrato, self._waits[number], tick)
         return VIBRATO_STILL if number in self._bent else VIBRATO_OFF
 
     def intro_and_loop(self, parts: Parts) -> tuple[Parts, Parts]:
