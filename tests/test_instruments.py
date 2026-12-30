@@ -11,7 +11,7 @@ from build_vgm import A4, KEY_OFF, KEY_ON, SPEAKERS_ON, fm, vgm_file, wait
 
 from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments import carried, changing, interpolation, listen, record, slid
-from gen2smw.instruments.brr import encode
+from gen2smw.instruments.brr import Brr
 from gen2smw.instruments.changing import split_changes, with_all_changes
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.make import record_song
@@ -52,7 +52,7 @@ def decode(data: bytes) -> np.ndarray:
 def test_an_encoded_sample_sounds_like_the_original() -> None:
     time = np.arange(1600) / SNES_RATE
     wave = 10000 * np.sin(2 * np.pi * 440 * time) + 2000 * np.sin(2 * np.pi * 3000 * time)
-    noise = decode(encode(wave)) - wave
+    noise = decode(bytes(Brr(wave))) - wave
     assert np.std(noise) < 0.02 * np.std(wave)
 
 
@@ -61,7 +61,7 @@ def test_the_model_of_the_s_dsp_mixes_samples_as_it_does() -> None:
 
 
 def test_a_loop_is_marked_in_the_sample() -> None:
-    data = encode(np.zeros(64), loop=32)
+    data = bytes(Brr(np.zeros(64), loop=32))
     assert int.from_bytes(data[:2], "little") == 2 * 9  # the block it goes back to, in bytes
     assert [header & 3 for header in data[2::9]] == [2, 2, 2, 3]
 

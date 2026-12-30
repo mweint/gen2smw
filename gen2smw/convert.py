@@ -18,6 +18,7 @@ from pyodide.ffi import JsBuffer
 
 from gen2smw import emulator
 from gen2smw.emulator import SNES_RATE
+from gen2smw.instruments.brr import Brr
 from gen2smw.instruments.instrument import Instrument, Played, sample_names
 from gen2smw.instruments.make import RecordedSong, record_song
 from gen2smw.instruments.sample import TooLoudError
@@ -78,7 +79,7 @@ def make_port(log: Log, folder: str, names: list[str] | None = None) -> Port:
         score, shared, full_names = split_by_tempo(score, shared, full_names)
         loops = find_loops(score)
         text = write_song_file(log.tags, folder, score, loops, shared, full_names)
-        samples = dict(zip(sample_names(shared, full_names), (made.sample.data for made in shared)))
+        samples = dict(zip(sample_names(shared, full_names), (bytes(made.sample.data) for made in shared)))
         room = room_for_samples(text, len(samples))
         if sum(map(len, samples.values())) <= room:
             return Port(text, samples, song, score, played, instruments, [full_names[number] for number in numbers])
@@ -131,7 +132,7 @@ def _names(words: list[str], instruments: list[Instrument], given: list[str] | N
 
 def _names_by_sample(words: dict[Instrument, str]) -> list[str]:
     """Names for instruments with these words."""
-    samples: dict[str, list[bytes]] = {}
+    samples: dict[str, list[Brr]] = {}
     for instrument, word in words.items():
         if instrument.sample.data not in samples.setdefault(word, []):
             samples[word].append(instrument.sample.data)

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from gen2smw.emulator import SNES_RATE
+from gen2smw.instruments.brr import Brr
 from gen2smw.instruments.envelope import let_go_shares, shares
 from gen2smw.instruments.sample import (
     HIGHEST_VOLUME,
@@ -166,5 +167,5 @@ Played = dict[int, PlayedSounds]  # by Genesis voice, or by SNES channel after `
 
 def sample_names(instruments: list[Instrument], names: list[str]) -> list[str]:
     """The name of each instrument's sample. If several share one, it has the name of the first."""
-    by_sample: dict[bytes, str] = {}
+    by_sample: dict[Brr, str] = {}
     return [by_sample.setdefault(instrument.sample.data, name) for instrument, name in zip(instruments, names)]

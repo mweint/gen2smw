@@ -11,6 +11,7 @@ import numpy as np
 
 BLOCK = 16  # samples per block
 BLOCK_BYTES = 9
+HEADER = 2  # bytes
 LAST_SAMPLES = 64  # to remember
 PEAK = 14500  # the SNES distorts samples much louder than this
 # What the decoder's filters guess the next sample to be, with their rounding: so many times the last one, less some
@@ -30,23 +31,39 @@ class _Block(NamedTuple):
     before_last: int
 
 
-def encode(wave: np.ndarray, loop: int | None = None) -> bytes:
-    """Encode a sample. `loop` is where it loops back to, on a block edge.
+class Brr:
+    """A sample in this format. Its size is known at once, and only `bytes` encodes it, because that takes long."""
 
-    The samples before `loop` should match the end, because the decoder carries over the last two.
-    """
-    if len(wave) % BLOCK or (loop or 0) % BLOCK:
-        raise ValueError(f"{len(wave)} samples looping at {loop}: both must be multiples of {BLOCK}")
-    if (peak := np.abs(wave).max()) > PEAK:
-        raise ValueError(f"the wave peaks at {peak:.0f}, over {PEAK}")
-    return _encoded(tuple(np.round(wave).astype(int).tolist()), loop)
+    def __init__(self, wave: np.ndarray, loop: int | None = None) -> None:
+        """`loop` is where it loops back to, on a block edge.
+
+        The samples before `loop` should match the end, because the decoder carries over the last two.
+        """
+        if len(wave) % BLOCK or (loop or 0) % BLOCK:
+            raise ValueError(f"{len(wave)} samples looping at {loop}: both must be multiples of {BLOCK}")
+        if (peak := np.abs(wave).max()) > PEAK:
+            raise ValueError(f"the wave peaks at {peak:.0f}, over {PEAK}")
+        self._sound = tuple(np.round(wave).astype(int).tolist()), loop
+
+    def __len__(self) -> int:
+        return HEADER + len(self._sound[0]) // BLOCK * BLOCK_BYTES
+
+    def __bytes__(self) -> bytes:
+        return _encoded(*self._sound)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Brr) and len(self) == len(other) and (
+            self._sound == other._sound or bytes(self) == bytes(other))
+
+    def __hash__(self) -> int:
+        return hash(len(self))
 
 
-@lru_cache(LAST_SAMPLES)  # because the same instrument is often made again for fewer notes
+@lru_cache(LAST_SAMPLES)
 def _encoded(wave: tuple[int, ...], loop: int | None) -> bytes:
     loop_bytes = (loop or 0) // BLOCK * BLOCK_BYTES
     blocks = _best_blocks(wave)
-    encoded = bytearray(loop_bytes.to_bytes(2, "little"))
+    encoded = bytearray(loop_bytes.to_bytes(HEADER, "little"))
     for block in blocks:
         encoded.append(block.shift << 4 | block.filter << 2 | (loop is not None) << 1 | (block is blocks[-1]))
         for high, low in zip(block.steps[::2], block.steps[1::2]):

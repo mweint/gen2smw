@@ -12,7 +12,7 @@ import scipy.signal as ss
 
 from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments import interpolation
-from gen2smw.instruments.brr import BLOCK, PEAK, encode
+from gen2smw.instruments.brr import BLOCK, PEAK, Brr
 from gen2smw.instruments.envelope import FASTEST, INSTANT, NO_FALL, RATE_STEPS, Envelope, curves, times_in
 from gen2smw.instruments.volume import GONE, STEP, band_power, levels
 
@@ -71,7 +71,7 @@ WHOLE = Loop(math.inf, averages=True)  # the same, also for a sound that is long
 
 @dataclass(frozen=True)
 class Sample:
-    data: bytes
+    data: Brr
     rate: float  # Hz
     volume: int  # AddmusicK's v, but it goes on up to LOUDEST
     sustain_rate: int  # of the S-DSP: how fast it fades while it loops, or 0
@@ -135,7 +135,7 @@ def shared(wave: np.ndarray, rate: float, loop: int | None, gains: list[float]) 
     volumes = range(1, LOUDEST + 1)
     loudest = max((volume for volume in volumes if peak * _full_scale(volume) >= FAINTEST_PEAK), default=1)
     full_scale = max(gains) * _full_scale(loudest)
-    data, power = encode(wave * full_scale, loop), float((wave ** 2).mean())
+    data, power = Brr(wave * full_scale, loop), float((wave ** 2).mean())
     return [Sample(data, rate, _nearest_volume(full_scale / gain), 0, power * gain ** 2,
                    samples=wave * full_scale, loop=loop) for gain in gains]
 
@@ -216,13 +216,13 @@ def amplification(volume: float) -> int:
 
 
 def _stored(wave: np.ndarray, rate: float, loop: int | None = None, envelope: Envelope = NO_FADE) -> Sample:
-    """Encode it as loud as it fits, and pick the volume that turns it back down. Raises TooLoudError."""
+    """Make it as loud as it fits, and pick the volume that turns it back down. Raises TooLoudError."""
     peak = abs(wave).max()
     if peak * _full_scale(LOUDEST) > PEAK:
         raise TooLoudError(peak * _full_scale(LOUDEST) / PEAK)
     volume = next(volume for volume in range(1, LOUDEST + 1) if peak * _full_scale(volume) <= PEAK)
     samples, power = wave * _full_scale(volume), float((wave ** 2).mean())
-    return Sample(encode(samples, loop), rate, volume, envelope.sustain_rate, power, envelope.attack, envelope.decay,
+    return Sample(Brr(samples, loop), rate, volume, envelope.sustain_rate, power, envelope.attack, envelope.decay,
                   envelope.sustain_level, samples, loop)
 
 
