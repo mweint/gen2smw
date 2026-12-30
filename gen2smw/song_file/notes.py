@@ -42,7 +42,7 @@ class NoteWriter:
         self.left_bent: int | None = None  # what $EE a note left for the next one, if it isn't what is normal
         lengths = [length for step in steps_in(parts) if step.event
                    for length in _lengths(self._places(step.event, self._commands(step)), 0, step.ticks)]
-        self.default_length = best_default(lengths)
+        self.default_length = best_default(lengths, song.has_triplets)
 
     def note(self, step: Step, after: Step | None = None, is_last: bool = False) -> str:
         """A note with its bends, and what has to be set before it. `after` is the note right after it, if there is one.
@@ -152,7 +152,7 @@ class NoteWriter:
         # An $EE or another command counts right away, so then the $DD can't wait.
         slide_waits = (event.slides_far and event.slides[0].at == lengths[0] and sum(lengths[:2]) <= LONGEST_NOTE
                        and pitches[0].fraction == pitches[1].fraction and event.slides[0].at not in commands)
-        first_length = single_length(sum(lengths[:2])) if slide_waits else self._length(lengths[0])
+        first_length = single_length(sum(lengths[:2]), self.song.has_triplets) if slide_waits else self._length(lengths[0])
         before = self._normal_fraction(event) if self.left_bent is None else self.left_bent
         self.left_bent = None
         if step.bend:
@@ -207,7 +207,7 @@ class NoteWriter:
         """The part of a note from this slide on. If the slide `waits`, the length of that is already written."""
         delay = slide.at if waits else 0
         command = SLIDE_NOWHERE if slide.early else f"$DD${delay:02X}${slide.ticks:02X}"
-        words = [] if waits else [f"^{single_length(min(length, LONGEST_NOTE))}"]
+        words = [] if waits else [f"^{single_length(min(length, LONGEST_NOTE), self.song.has_triplets)}"]
         words.append(command + letter)
         if length > LONGEST_NOTE:
             words.append(f"^{self._length(length - LONGEST_NOTE)}")
@@ -222,7 +222,7 @@ class NoteWriter:
         return _octave_steps(pitch.octave - before) + pitch.letter
 
     def _length(self, ticks: int) -> str:
-        return "" if ticks == self.default_length else tied_length(ticks)
+        return "" if ticks == self.default_length else tied_length(ticks, self.song.has_triplets)
 
 
 def move_channel(semitones: int) -> str:

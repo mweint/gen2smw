@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from collections import Counter
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from typing import NamedTuple
 
 from gen2smw.instruments.instrument import Instrument, sample_names
-from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, split_at
+from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, split_at, steps_in
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import Speakers
 from gen2smw.score.notation import LONGEST_WAIT, Event, Score, VibratoChange, tick_seconds
 from gen2smw.song_file.codes import instrument_codes, pan, slide_command
 from gen2smw.song_file.labels import number_phrases
+from gen2smw.song_file.note_lengths import has_triplet
 from gen2smw.song_file.paragraphs import paragraphs
 from gen2smw.song_file.pitches import WrittenPitch, written_pitches
 
@@ -66,6 +67,7 @@ class SongFacts:
         self.instrument_lines = [*dict.fromkeys(lines)]
         self.line_numbers = [self.instrument_lines.index(line) for line in lines]  # by instrument
         self.events = [event for parts in channels for event in events_in(parts)]
+        self.has_triplets = any(has_triplet(_starts(parts)) for parts in channels)
         # The ones whose name sets their side, because their channel also has notes on another
         self.pans = {number for parts in channels if len(self._sides(parts)) > 1 for number in instruments_in(parts)}
         self.names = self._names_with_sides(names)
@@ -251,6 +253,13 @@ class SongFacts:
                     self._follow(part.body, *each_turn)
             preset, volume, vibrato = after
         return vibrato
+
+
+def _starts(parts: Parts) -> list[int]:
+    """The ticks where a channel's notes start."""
+    steps = steps_in(parts)
+    ends = accumulate(step.ticks for step in steps)
+    return [end - step.ticks for step, end in zip(steps, ends) if step.event]
 
 
 def _instrument_lines(instruments: list[Instrument], samples: list[str]) -> list[str]:

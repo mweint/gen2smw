@@ -17,6 +17,12 @@ MOST_DOTS = 3
 MOST_SIGNS = 4  # lengths and dots in a note that are easy to read, without its whole notes
 
 
+def has_triplet(starts: list[int]) -> bool:
+    """Whether any three notes of a channel, which start at these ticks, are a triplet."""
+    return any(second - first == third - second in TRIPLETS
+               for first, second, third in zip(starts, starts[1:], starts[2:]))
+
+
 def _plain_lengths() -> dict[int, str]:
     """Ticks to lengths, longest first. Each dot adds half of what came before it, so 4.. is 4.^16."""
     lengths = {}
@@ -32,19 +38,20 @@ def _plain_lengths() -> dict[int, str]:
 PLAIN_LENGTHS = _plain_lengths()
 
 
-def single_length(ticks: int) -> str:
+def single_length(ticks: int, has_triplets: bool) -> str:
     """A length without ties."""
-    return PLAIN_LENGTHS.get(ticks) or TRIPLETS.get(ticks) or f"={ticks}"
+    return PLAIN_LENGTHS.get(ticks) or has_triplets and TRIPLETS.get(ticks) or f"={ticks}"
 
 
-def tied_length(ticks: int) -> str:
+def tied_length(ticks: int, has_triplets: bool) -> str:
     """A length as notes that are tied together, or in ticks if it's off the beat or takes too many of them."""
-    if ticks in TRIPLETS:
+    if has_triplets and ticks in TRIPLETS:
         return TRIPLETS[ticks]
-    if ticks % THIRTY_SECOND and ticks % SHORTEST_TRIPLET:
-        return f"={ticks}"
     ways = [[PLAIN_LENGTHS[length] for length in _tied_notes(ticks - triplet)] + ([TRIPLETS[triplet]] if triplet else [])
-            for triplet in (0, *TIED_TRIPLETS) if triplet <= ticks and (ticks - triplet) % THIRTY_SECOND == 0]
+            for triplet in (0, *(TIED_TRIPLETS if has_triplets else ()))
+            if triplet <= ticks and (ticks - triplet) % THIRTY_SECOND == 0]
+    if not ways:
+        return f"={ticks}"
     notes = min(ways, key=_signs)
     return "^".join(notes) if _signs(notes) <= MOST_SIGNS else f"={ticks}"
 
@@ -63,12 +70,12 @@ def _tied_notes(ticks: int) -> tuple[int, ...]:
     return min(ways, key=lambda notes: (sum(len(PLAIN_LENGTHS[note].strip("0123456789")) + 1 for note in notes), len(notes)))
 
 
-def best_default(lengths: list[int]) -> int:
+def best_default(lengths: list[int], has_triplets: bool) -> int:
     """The ticks that l should stand for in a channel with these lengths.
 
     It's the most common one. A length that often starts another, like 4 in 4^16, has to be written there anyway.
     """
     times = Counter(lengths)
-    texts = [tied_length(ticks) for ticks in lengths]
+    texts = [tied_length(ticks, has_triplets) for ticks in lengths]
     times_tied = Counter(text.split("^")[0] for text in texts if "^" in text)
     return max(DEFAULTS, key=lambda ticks: times[ticks] - times_tied[PLAIN_LENGTHS[ticks]])

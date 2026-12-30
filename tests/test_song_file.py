@@ -199,11 +199,15 @@ def test_a_slide_waits_until_it_starts() -> None:
     assert channel((96, 0, 60, Bend(48, 12, 62)), (96, 0, 60)) == ["c2 $DD$30$0Cd c2"]
 
 
-@pytest.mark.parametrize(("ticks", "text"), [(84, "4.."), (180, "2..."), (108, "2^16"), (64, "3"), (186, "=186"),
+@pytest.mark.parametrize(("ticks", "text"), [(84, "4.."), (180, "2..."), (108, "2^16"), (64, "=64"), (186, "=186"),
                                              (372, "1...^16"), (384, "1^1")])
 def test_a_length_has_as_few_ties_and_dots_as_it_can(ticks: int, text: str) -> None:
     lines = channel((ticks, 0, 60), (2 * BAR - ticks or BAR, 0, 62), (192, 0, 64))
     assert lines[0].split(" ")[0] == f"c{text}"
+
+
+def test_three_notes_in_a_row_make_a_triplet() -> None:
+    assert channel(*((16, 0, pitch) for pitch in (60, 62, 64)), (144, 0, 60)) == ["c12 d12 e12 c2."]
 
 
 def test_a_double_loop_of_a_phrase_can_go_over_a_bar_line() -> None:
