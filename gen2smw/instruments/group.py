@@ -103,12 +103,17 @@ def as_loud(maker: Callable[..., Instrument | None], notes: list[Note], tuning: 
             **settings: Loop) -> Instrument | None:
     """What a maker makes of the notes, on average as loud as they are in the game, if the SNES can play that."""
     instrument = _with_best_release(maker(notes, tuning, gain, top, **settings), notes, tuning, gain)
-    off = too_loud(instrument, notes, tuning, gain) if instrument else 0.0
+    return balanced(instrument, notes, tuning, gain) if instrument else None
+
+
+def balanced(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> Instrument:
+    """The same, on average as loud as these notes are in the game, if the SNES can play that."""
+    off = too_loud(instrument, notes, tuning, gain)
     if abs(off) <= HARDLY_HEARD:
         return instrument
     louder = math.copysign(abs(off) - HARDLY_HEARD, off)
-    balanced = replace(instrument, sample=quieter(instrument.sample, louder))
-    return balanced if balanced.loudest <= LOUDEST else instrument
+    other = replace(instrument, sample=quieter(instrument.sample, louder))
+    return other if other.loudest <= LOUDEST else instrument
 
 
 def _with_best_release(instrument: Instrument | None, notes: list[Note], tuning: float,

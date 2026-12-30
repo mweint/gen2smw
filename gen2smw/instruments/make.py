@@ -10,7 +10,7 @@ from itertools import chain
 
 from gen2smw.instruments.carried import carry_over
 from gen2smw.instruments.changing import split_changes, with_all_changes
-from gen2smw.instruments.group import Group
+from gen2smw.instruments.group import Group, balanced
 from gen2smw.instruments.instrument import Instrument, Played
 from gen2smw.instruments.listen import share_off
 from gen2smw.instruments.record import buzzes, drum_instrument, fades_out, pitch_ranges, semitone
@@ -74,7 +74,7 @@ class RecordedSong:
         instruments: dict[Sound, Instrument] = {**self.squares}
         for recording in fit(self.recordings, room - square_bytes, self.tuning, self.gain):
             for sounds, instrument in played_by(recording, self.tuning):
-                instruments |= {sound: _for_sound(instrument, sound, recording.attenuation) for sound in sounds}
+                instruments |= self._for_sounds(instrument, sounds, recording.attenuation)
         instruments = _not_amplified(instruments)
         every_sound = sorted((sound for sounds in self.voices.values() for sound in sounds),
                              key=lambda sound: sound.start)
@@ -83,6 +83,21 @@ class RecordedSong:
         played = {voice: [(sound, number[instruments[sound]]) for sound in sounds]
                   for voice, sounds in self.voices.items()}
         return different, played
+
+    def _for_sounds(self, instrument: Instrument, sounds: list[Sound], attenuation: int) -> dict[Sound, Instrument]:
+        """The instrument for each of its sounds. The softer ones are balanced too, because they can be the high ones."""
+        by_attenuation: dict[int, list[Sound]] = {}
+        for sound in sounds:
+            by_attenuation.setdefault(sound.attenuation if isinstance(sound, Note) else 0, []).append(sound)
+        instruments = {}
+        for same in by_attenuation.values():
+            if len(by_attenuation) > 1:
+                as_recorded = [replace(note, attenuation=attenuation) for note in same]
+                as_loud = balanced(instrument, as_recorded, self.tuning, self.gain)
+            else:
+                as_loud = instrument
+            instruments |= {sound: _for_sound(as_loud, sound, attenuation) for sound in same}
+        return instruments
 
 
 def _not_amplified(instruments: dict[Sound, Instrument]) -> dict[Sound, Instrument]:

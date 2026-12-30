@@ -277,6 +277,17 @@ def test_an_instrument_is_as_loud_as_most_of_its_notes(monkeypatch: pytest.Monke
     assert listen.too_loud(group.instrument, high, tuning=0.0, gain=1.0) == pytest.approx(0, abs=0.7)
 
 
+def test_soft_high_notes_are_as_loud_as_in_the_game_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The low ones come more often, so the instrument that they share is as loud as those."""
+    play(monkeypatch, lambda time, note: np.full(len(time), 1 if note.hz < 300 else 0.77))
+    low = [replace(NOTE, start=n * RATE, end=(n + 1) * RATE, pitches=((n * RATE, 220.0),)) for n in range(9)]
+    high = replace(NOTE, start=9 * RATE, end=10 * RATE, pitches=((9 * RATE, 440.0),), attenuation=8)
+    [usual, soft], played = record_song(Song(10.0, {0: [*low, high]}, ()), gain=1.0).instruments()
+    assert usual.sample.data == soft.sample.data and [number for _, number in played[0]] == [0] * 9 + [1]
+    # AddmusicK squares v. One is 8 steps of 0.75 dB softer, and what it plays is as well.
+    assert 40 * np.log10(soft.volume / usual.volume) == pytest.approx(-8 * 0.75 + 20 * np.log10(0.77), abs=0.8)
+
+
 def test_the_notes_of_a_sound_that_changes_too_often_for_slides_correct_its_volume(
         monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0.1))
