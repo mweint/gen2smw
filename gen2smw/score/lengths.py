@@ -20,6 +20,7 @@ THIRDS = 4, 8  # ticks after a sixteenth; only notes of a triplet start there
 # Seconds. AddmusicK reads all notes of a tick before it starts them, so each other one makes a note this much later,
 # and shorter (measured).
 START_DELAY = 0.0014
+INSTRUMENT_DELAY = 0.001  # the same for each one that sets another instrument
 FAINT = 1 / 3  # how much it counts that a note's ring ends too early, compared with when the note is let go
 CLOSE = 0.2  # of a note's length; if a short one is further off than that, it's too loud or too soft
 FILL = 0  # stands for as long as there is room: up to the next note or the end of a bar
@@ -135,14 +136,26 @@ def _group(notes: list[PlacedNote], bar: int) -> list[_Group]:
 
     A frame more or less would otherwise hide the repeats.
     """
-    together = Counter(note.start for note in notes)
-    fits = [_fitting_options(note, bar, START_DELAY * (together[note.start] - 1)) for note in notes]
+    delays = _start_delays(notes)
+    fits = [_fitting_options(note, bar, delays[note.start]) for note in notes]
     groups = []
     for bars in _same_bars(notes, bar):
         while bars:
             merged, bars = _merge(bars, fits)
             groups += merged
     return groups
+
+
+def _start_delays(notes: list[PlacedNote]) -> dict[int, float]:
+    """How many seconds later than usual the notes on each tick start."""
+    delays: dict[int, float] = {}
+    instruments: dict[int, int] = {}  # by channel
+    for note in sorted(notes, key=lambda note: note.start):
+        is_other = instruments.get(note.channel) != note.instrument
+        later = delays[note.start] + START_DELAY if note.start in delays else 0.0
+        delays[note.start] = later + INSTRUMENT_DELAY * is_other
+        instruments[note.channel] = note.instrument
+    return delays
 
 
 def _same_bars(notes: list[PlacedNote], bar: int) -> list[list[_Bar]]:
@@ -180,13 +193,16 @@ def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Fit:
     If there are none because a bar line cuts off its ring, the rest after it goes on past that. `delay` is how many
     seconds later than usual the note starts.
     """
-    frame, wanted = note.frame / note.tick, min(note.wanted, note.lasts)
-    room, rings = _room(note, max(wanted, note.rings) - frame + delay / note.tick, bar), min(note.rings, note.room)
+    frame, late = note.frame / note.tick, delay / note.tick
+    room = _room(note, max(min(note.wanted, note.lasts), note.rings) - frame + late, bar)
+    # Being late only makes a note shorter if that's so much that it doesn't get lost in the rounding.
+    late = late if late > frame / 2 else 0.0
+    wanted, lasts, rings = min(note.wanted, note.lasts) + late, note.lasts + late, min(note.rings, note.room)
     grids = TRIPLET_GRIDS if _is_in_triplet(note) else GRIDS
     for goes_on, grid in product((False, True) if note.rings else (False,), grids):
         options = _options_ending_on(grid, note, room)
         tied = {ticks: _tied(note, ticks) for ticks in {*options.values()}}
-        errors = {option: max(abs(min(tied[ticks] + key_off(ticks - tied[ticks], option.gate), note.lasts) - wanted),
+        errors = {option: max(abs(min(tied[ticks] + key_off(ticks - tied[ticks], option.gate), lasts) - wanted),
                               FAINT * (rings - _ringing_until(note, ticks, option.gate, bar, goes_on)))
                   for option, ticks in options.items()}
         closest = min(errors.values())
