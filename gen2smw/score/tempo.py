@@ -37,7 +37,7 @@ class Count(NamedTuple):
 
 
 def count_sixteenths(starts: np.ndarray, length: float) -> Count:
-    """How many sixteenths a loop of so many frames has. If no tempo is clearly the best, whole bars are better.
+    """How many sixteenths a loop of so many frames has. If no tempo is clearly the best, it's whole bars.
 
     `starts` is when each note starts, in order.
     """
@@ -46,20 +46,23 @@ def count_sixteenths(starts: np.ndarray, length: float) -> Count:
     *_, second, best = sorted([0.0, 0.0, *likelihoods.values()])  # 0 is for notes that can be anywhere
     if best >= min(second + CLEARLY, WELL * len(starts)):
         return Count(max(counts, key=likelihoods.get), is_clear=True)
-    return Count(max(counts, key=lambda count: likelihoods[count] + CLEARLY * (count % USUAL_BAR == 0)), is_clear=False)
+    return Count(max(counts, key=lambda count: (count % USUAL_BAR == 0, likelihoods[count])), is_clear=False)
 
 
-def time_sixteenths(starts: np.ndarray) -> float:
-    """How long a sixteenth is in a song that ends. If several tempos fit a few notes, any of them will do.
+def time_sixteenths(starts: np.ndarray) -> tuple[float, bool]:
+    """How long a sixteenth is in a song that ends, and whether the notes fit that better than if they were anywhere.
 
+    If several tempos fit a few notes, any of them will do.
     There's a whole number of ticks from the first note to the last.
     """
     length = float(np.ptp(starts))
     if length < FASTEST:
-        return FASTEST  # a single chord has no tempo
+        return FASTEST, True  # a single chord fits any tempo
     ticks = range(math.ceil(length / SLOWEST * SIXTEENTH), int(length / FASTEST * SIXTEENTH) + 1)
-    return max((length / count * SIXTEENTH for count in ticks),
-               key=lambda sixteenth: _likelihood_if_late(starts, sixteenth).max())
+    likelihoods = {sixteenth: float(_likelihood_if_late(starts, sixteenth).max())
+                   for sixteenth in (length / count * SIXTEENTH for count in ticks)}
+    best = max(likelihoods, key=likelihoods.get)
+    return best, likelihoods[best] >= min(CLEARLY, WELL * len(starts))
 
 
 def share_in_tempo(starts: np.ndarray, sixteenth: float) -> float:

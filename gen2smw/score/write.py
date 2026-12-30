@@ -13,7 +13,7 @@ from gen2smw.instruments.sample import decibels_per_second
 from gen2smw.reading import vgm
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.song import Song, Sound
-from gen2smw.score.bars import find_meter, find_pickup
+from gen2smw.score.bars import WITHOUT_A_BEAT, find_meter, find_pickup
 from gen2smw.score.beat import place_sounds
 from gen2smw.score.bends import mark_lowered, pitch_and_bend, vibratos, write_bends
 from gen2smw.score.clock import Clock, find_clock
@@ -43,8 +43,10 @@ def write_score(song: Song, played: Played, instruments: list[Instrument]) -> Sc
     clock = find_clock(song, played)
     sounds = _placed_sounds(song, played, clock)
     notes = _placed_notes(sounds, instruments, song.tuning, clock, None)
-    bar, beat = find_meter(0 if clock.changes else clock.looped // SIXTEENTH, notes)
-    pickup = find_pickup([note for note in notes if note.start < min(clock.changes, default=math.inf)], bar)
+    (bar, beat), pickup = WITHOUT_A_BEAT, 0
+    if clock.has_beat:
+        bar, beat = find_meter(0 if clock.changes else clock.looped // SIXTEENTH, notes)
+        pickup = find_pickup([note for note in notes if note.start < min(clock.changes, default=math.inf)], bar)
     skips = _skips(clock, math.inf if clock.looped else max(note.start for note in notes), bar, pickup)
     for looped_sounds, loop in _ways_to_loop(sounds, song, clock.looped, bar, skips):
         notes = _placed_notes(looped_sounds, instruments, song.tuning, clock, loop)
@@ -115,7 +117,8 @@ def _ticks(played: Played, clock: Clock, frame: int, limits: dict[int, float]) -
         since_begin = {channel: [(replace(sound, start=sound.start - begin), number) for sound, number in same_channel]
                        for channel, same_channel in sounds.items()}
         limits_here = {channel: limit - stretch.start for channel, limit in limits.items()}
-        for channel, placed in place_sounds(since_begin, stretch.tick / clock.frame, frame, limits_here).items():
+        by_channel = place_sounds(since_begin, stretch.tick / clock.frame, frame, limits_here, stretch.has_beat)
+        for channel, placed in by_channel.items():
             ticks[channel] = [*(stretch.start + tick for tick in placed), *ticks[channel]]
             if placed:
                 limits[channel] = ticks[channel][0]

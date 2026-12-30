@@ -45,14 +45,15 @@ class _Beat(NamedTuple):
     in_tempo: np.ndarray  # when those start that are in the tempo
 
 
-def place_sounds(played: Played, tick: float, frame: int, limits: dict[int, float]) -> dict[int, list[int]]:
+def place_sounds(played: Played, tick: float, frame: int, limits: dict[int, float],
+                 has_beat: bool = True) -> dict[int, list[int]]:
     """The ticks that the sounds of each channel start on. A frame is so many log steps.
 
-    `limits` has the tick that a channel's sounds have to come before, if there's anything after them.
+    Only a beat shows how late the notes and each drum usually are, so without one they stay where they are. `limits` has the tick that a channel's sounds have to come before, if there's anything after them.
     """
     sounds = [sound for same_channel in played.values() for sound, _ in same_channel if is_struck(sound)]
     fits = _are_in_tempo(sounds, tick, frame)
-    in_tempo = [sound for sound, is_in_tempo in zip(sounds, fits) if is_in_tempo]
+    in_tempo = [sound for sound, is_in_tempo in zip(sounds, fits) if is_in_tempo and has_beat]
     grid = _grid(_starts(in_tempo, frame), tick)
     delays = _usual_delays(in_tempo, grid, frame)
 

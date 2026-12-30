@@ -20,6 +20,9 @@ class Meter(NamedTuple):
     beat: int
 
 
+WITHOUT_A_BEAT = Meter(4 * QUARTER, QUARTER)  # what a song repeats doesn't show its bars then
+
+
 def find_meter(sixteenths: int, notes: list[PlacedNote]) -> Meter:
     """The bar is what the song repeats most. A bar of six quarters is two bars of 3/4.
 

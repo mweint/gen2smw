@@ -1,4 +1,6 @@
+import random
 from dataclasses import replace
+from itertools import accumulate
 
 import pytest
 
@@ -14,6 +16,7 @@ from gen2smw.score.arrange import arrange
 from gen2smw.score.clock import find_clock
 from gen2smw.score.lengths import Length, choose_lengths
 from gen2smw.score.notation import (
+    QUARTER,
     SIXTEENTH,
     Event,
     Score,
@@ -122,6 +125,21 @@ def test_a_song_without_a_beat_still_has_every_note_within_a_frame(loop: float |
     written = write_score(song, played, [Instrument(Sample(b"", 32000, 255, 0), 0x0400, 0)])
     seconds = [clock.seconds(0, written.ticks_between(0, event.start) + 1)[-1] for event in written.channels[0]]
     assert seconds == pytest.approx([sound.start / RATE for sound in sounds], abs=FRAME / RATE)
+
+
+@pytest.mark.parametrize("loop", [None, 0.0])
+def test_drums_stay_within_a_frame_without_a_beat(loop: float | None) -> None:
+    """The hits come at random, so nothing shows how late each drum usually is."""
+    dice = random.Random(1)
+    times = [*accumulate((dice.randrange(4, 20) * FRAME for _ in range(89)), initial=0)]
+    sounds = [Hit(time, time + FRAME, number % 3) for number, time in enumerate(times)]
+    song = Song(sounds[-1].end / RATE + 0.1, {0: sounds}, (), loop)
+    played = {0: [(sound, 0) for sound in sounds]}
+    clock = find_clock(song, played)
+    written = write_score(song, played, [Instrument(Sample(b"", 32000, 255, 0), 0x0400, 0)])
+    assert (written.bar, written.beat, written.skips, written.tempo_changes) == (4 * QUARTER, QUARTER, (), ())
+    seconds = [clock.seconds(0, written.ticks_between(0, event.start) + 1)[-1] for event in written.channels[0]]
+    assert seconds == pytest.approx([time / RATE for time in times], abs=FRAME / RATE)
 
 
 def test_two_notes_in_a_channel_are_never_on_the_same_tick() -> None:
