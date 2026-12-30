@@ -158,8 +158,8 @@ def test_a_release_starts_after_the_first_fall_of_the_envelope() -> None:
     """The S-DSP goes on falling to the sustain level at the first speed when the other one changes."""
     sample = Sample(b"", 32000, 200, 0, decay=0, sustain_level=3)  # it's there after about 0.3 s
     instrument = Instrument(sample, 0x0400, 0, release=20)
-    seconds = np.array([0.1, 0.2, 0.4, 0.5])
-    let_go, held = (instrument.envelope(seconds, let_go=let_go) for let_go in (0.1, 1))
+    samples = [3200, 6400, 12800, 16000]
+    let_go, held = (instrument.envelope(16001, let_go=let_go)[samples] for let_go in (0.1, 1))
     assert (let_go[:2] == held[:2]).all() and (let_go[2:] < held[2:]).all()
 
 

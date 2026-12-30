@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from gen2smw.emulator import SNES_RATE
-from gen2smw.instruments.envelope import curves, let_go_curve
+from gen2smw.instruments.envelope import let_go_shares, shares
 from gen2smw.instruments.sample import (
     HIGHEST_VOLUME,
     Sample,
@@ -119,13 +119,13 @@ class Instrument:
         silent = min(sound.end, sound.start + self.stops * RATE) + self.ring * RATE
         return silent if self.release or self.ring <= SHORT_RING else min(silent, sound.cut)
 
-    def envelope(self, seconds: np.ndarray, let_go: float) -> np.ndarray:
-        """How far the S-DSP turns a note down at some times, if it's let go after so many seconds."""
-        envelope = self.sample.envelope
+    def envelope(self, count: int, let_go: float) -> np.ndarray:
+        """How far the S-DSP turns down each of the first samples of a note, if it's let go after so many seconds."""
+        envelope, seconds = self.sample.envelope, np.arange(count) / SNES_RATE
         if self.release:
-            share = 10 ** (let_go_curve(envelope, seconds, let_go, self.release) / 20)
+            share = let_go_shares(envelope, count, let_go, self.release)
         else:
-            share = 10 ** (curves([envelope], seconds)[0] / 20) * (seconds <= let_go)
+            share = shares(envelope, count) * (seconds <= let_go)
         if self.slides:
             share *= volume(self.slides, seconds)
         if self.correction:

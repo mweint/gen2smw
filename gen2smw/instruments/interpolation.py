@@ -20,13 +20,14 @@ def _shares() -> np.ndarray:
 
 
 SHARES = _shares()
+OF_EACH_SAMPLE = np.ascontiguousarray(SHARES.T)
 
 
 def play(samples: np.ndarray, places: np.ndarray) -> np.ndarray:
     """What it plays at some places in the samples. There has to be one more before them, and two after them."""
     before = places.astype(int)
-    shares = SHARES[((places - before) * MOMENTS).astype(int)]
-    return sum(samples[before + sample] * shares[:, sample] for sample in range(MIXED))
+    moments = ((places - before) * MOMENTS).astype(int)
+    return sum(samples[number:][before] * shares[moments] for number, shares in enumerate(OF_EACH_SAMPLE))
 
 
 def dulled(frequencies: np.ndarray) -> np.ndarray:

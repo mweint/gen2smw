@@ -12,7 +12,7 @@ import scipy.signal as ss
 from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments import interpolation
 from gen2smw.instruments.brr import BLOCK, PEAK, encode
-from gen2smw.instruments.envelope import FASTEST, INSTANT, NO_FALL, RATE_STEPS, Envelope, curves
+from gen2smw.instruments.envelope import FASTEST, INSTANT, NO_FALL, RATE_STEPS, Envelope, curves, times_in
 from gen2smw.instruments.volume import GONE, STEP, band_power, levels
 
 RATE_RATIO = 2.5  # sample rate / highest frequency kept
@@ -90,7 +90,10 @@ class Sample:
         end = len(self.samples)
         after_end = np.zeros(interpolation.MIXED)
         if self.loop is not None:
-            places = np.where(places < end, places, self.loop + (places - self.loop) % (end - self.loop))
+            size, is_after = end - self.loop, places >= end
+            since = places[is_after] - self.loop
+            places = places.copy()
+            places[is_after] = self.loop + (since - times_in(since, size) * size)
             after_end = self.samples[self.loop + np.arange(interpolation.MIXED) % (end - self.loop)]
         samples = np.concatenate([np.zeros(1), self.samples, after_end])
         return interpolation.play(samples, np.minimum(places, end + 1)) / _full_scale(self.volume)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import replace
-from functools import cache
+from functools import cache, lru_cache
 from itertools import groupby, product
 
 import numpy as np
@@ -25,6 +25,7 @@ DEPTH = 24  # dB; what is this far below the peak counts as silence
 HEARD_BANDS = 30  # dB; a band this far below the loudest one is hidden by it
 LISTENING = 2.0  # seconds after a note is let go
 MOST_NOTES = 6  # that show how loud an instrument is
+LAST_LEVELS = 256  # to remember
 
 
 def furthest_off(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> float:
@@ -49,8 +50,8 @@ def tone_off(instrument: Instrument, notes: list[Note], tuning: float, gain: flo
     """How many dB the tone of the usual one of these notes is off on average. Louder parts count more."""
     usual = alone(sorted(notes, key=lambda note: note.end - note.start)[len(notes) // 2])
     seconds = usual.end / RATE
-    samples = np.arange(round(seconds * SNES_RATE))
-    return tone_apart(render_note(usual, seconds, seconds) * gain, _played(instrument, usual, tuning, samples))
+    played = _played(instrument, usual, tuning, round(seconds * SNES_RATE))
+    return tone_apart(render_note(usual, seconds, seconds) * gain, played)
 
 
 def share_off(decibels: float) -> float:
@@ -106,18 +107,19 @@ def held_apart(note: Note, other: Note) -> float:
     return _apart(*held)
 
 
+@lru_cache(LAST_LEVELS)
 def our_levels(instrument: Instrument, note: Note, tuning: float) -> np.ndarray:
     """The volume that the S-DSP plays it at."""
-    return levels(_played(instrument, note, tuning, np.arange(round(note.cut / RATE * SNES_RATE))))
+    return levels(_played(instrument, note, tuning, round(note.cut / RATE * SNES_RATE)))
 
 
-def _played(instrument: Instrument, note: Note, tuning: float, samples: np.ndarray) -> np.ndarray:
-    """What the S-DSP makes of a note from `alone` at some samples after it starts."""
+def _played(instrument: Instrument, note: Note, tuning: float, count: int) -> np.ndarray:
+    """What the S-DSP makes of a note from `alone`, for so many samples."""
     starts, speeds = zip(*((time, instrument.speed(midi(hz) - tuning)) for time, hz in note.pitches))
     changes = np.array([*starts, max(note.cut, starts[-1] + 1)]) / RATE * SNES_RATE
     places = np.append(0, np.cumsum(np.diff(changes) * speeds))
-    wave = instrument.sample.at(np.interp(samples, changes, places))
-    return wave * instrument.envelope(samples / SNES_RATE, instrument.let_go(note) / RATE)
+    wave = instrument.sample.at(np.interp(np.arange(count), changes, places))
+    return wave * instrument.envelope(count, instrument.let_go(note) / RATE)
 
 
 def _swing(level: np.ndarray) -> float:

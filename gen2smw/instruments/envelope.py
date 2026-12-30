@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, lru_cache
 from itertools import product
 
 import numpy as np
@@ -44,6 +44,7 @@ LEVELING = 2  # dB that a whole note may be turned up or down to get closer
 PLAINER = 0.3  # dB that a plainer envelope may be further off than the closest
 MOMENTS = 200  # how many moments to compare
 SHORTEST_PART = 4 * FRAME
+MANY, LAST_ENVELOPES = 8000, 64  # samples to work out at once, and how many envelopes to remember them for
 
 
 @dataclass(frozen=True)
@@ -176,20 +177,35 @@ def curves(envelopes: list[Envelope], seconds: np.ndarray) -> np.ndarray:
     samples = seconds * SNES_RATE
     rises_until = np.array([one.rises_until for one in envelopes])[:, None]
     risen = FULL * samples / np.maximum(rises_until, 1)
-    height = np.where(samples < rises_until, risen, _height(_steps_down(envelopes, samples)))
+    height = np.where(samples < rises_until, risen, FALL[_places(_steps_down(envelopes, samples))])
     return _decibels(height)
 
 
-def let_go_curve(envelope: Envelope, seconds: np.ndarray, let_go: float, release: int) -> np.ndarray:
-    """The volume in dB of an envelope whose sustain rate changes to `release` once it's let go.
+def shares(envelope: Envelope, count: int) -> np.ndarray:
+    """How much an envelope leaves of each of the first samples of a note that is held."""
+    return _shares(envelope, math.ceil(count / MANY) * MANY)[:count]
+
+
+@lru_cache(LAST_ENVELOPES)  # because every instrument is tried with many notes
+def _shares(envelope: Envelope, count: int) -> np.ndarray:
+    samples = np.arange(count) / SNES_RATE * SNES_RATE
+    share = FALL_SHARES[_places(_steps_down([envelope], samples)[0])]
+    rising = samples < envelope.rises_until
+    if rising.any():
+        share[rising] = 10 ** (_decibels(FULL * samples[rising] / envelope.rises_until) / 20)
+    share.flags.writeable = False
+    return share
+
+
+def let_go_shares(envelope: Envelope, count: int, let_go: float, release: int) -> np.ndarray:
+    """The same if the sustain rate changes to `release` once the note is let go after so many seconds.
 
     That changes nothing before the envelope's first fall is over.
     """
     changes = max(let_go * SNES_RATE, envelope.fades_from[0])
-    samples = seconds * SNES_RATE
-    held = curves([envelope], np.minimum(samples, changes) / SNES_RATE)[0]
-    steps = _steps_down([envelope], np.array([changes]))[0] + (samples - changes).clip(0) // RATE_STEPS[release]
-    return np.where(samples < changes, held, _decibels(_height(steps)))
+    after = (np.arange(math.ceil(changes), count) / SNES_RATE * SNES_RATE - changes).clip(0)
+    steps = _steps_down([envelope], np.array([changes]))[0] + times_in(after, RATE_STEPS[release])
+    return np.append(shares(envelope, min(math.ceil(changes), count)), FALL_SHARES[_places(steps)])
 
 
 def _steps_down(envelopes: list[Envelope], samples: np.ndarray) -> np.ndarray:
@@ -197,16 +213,27 @@ def _steps_down(envelopes: list[Envelope], samples: np.ndarray) -> np.ndarray:
     rises_until, decay_rate, fade_rate = (np.array(column)[:, None] for column in zip(*(
         (one.rises_until, one.decay_rate, RATE_STEPS[one.sustain_rate]) for one in envelopes)))
     fades_from, first = (column[:, None] for column in np.array([one.fades_from for one in envelopes]).T)
-    decay_steps = np.minimum((samples - rises_until).clip(0) // decay_rate, first)
-    return decay_steps + (samples - fades_from).clip(0) // fade_rate
+    decay_steps = np.minimum(times_in((samples - rises_until).clip(0), decay_rate), first)
+    return decay_steps + times_in((samples - fades_from).clip(0), fade_rate)
 
 
-def _height(steps: np.ndarray) -> np.ndarray:
-    return FALL[steps.clip(0, len(FALL) - 1).astype(int)]
+def _places(steps: np.ndarray) -> np.ndarray:
+    """The places in FALL after so many steps down."""
+    return np.minimum(steps, len(FALL) - 1).astype(int)
+
+
+def times_in(samples: np.ndarray, size: np.ndarray | float) -> np.ndarray:
+    """How many times a whole number of samples goes into others. It's what // gives, but that takes much longer."""
+    with np.errstate(invalid="ignore"):  # the size can be infinite
+        times = np.floor(samples / size)
+        return times - (times * size > samples)  # if it was rounded up
 
 
 def _decibels(height: np.ndarray) -> np.ndarray:
     return 20 * np.log10(np.maximum(height / FULL, 10 ** (SILENCE / 20)))
+
+
+FALL_SHARES = 10 ** (_decibels(FALL) / 20)
 
 
 def _levels(shape: Shape, times: np.ndarray) -> np.ndarray:
