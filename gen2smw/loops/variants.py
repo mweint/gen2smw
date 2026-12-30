@@ -31,7 +31,7 @@ class _Bars(NamedTuple):
 
 
 def find_variants(song: SongSteps) -> Iterator[Variant]:
-    """Everything that is longer than a bar, but starts or ends inside one."""
+    """Everything that is longer than a bar but ends inside one, or longer than two but starts inside one."""
     after, before = _bars_after(song), _bars_before(song)
     for direction, bars in ((1, after), (-1, before)):
         for one, other in pairwise(sorted(bars)):
@@ -39,7 +39,7 @@ def find_variants(song: SongSteps) -> Iterator[Variant]:
             starts = [bar.line if direction > 0 else bar.line - size for bar in (one, other)]
             phrase = song.ids[starts[0]:starts[0] + size]
             ticks = song.length(phrase, starts[0])
-            fits = direction > 0 or all(_follows_one_note(start, song) for start in starts)
+            fits = direction > 0 or ticks > 2 * song.bar and all(_follows_one_note(start, song) for start in starts)
             if ticks > song.bar and ticks % song.bar and abs(starts[0] - starts[1]) >= size and fits:
                 yield Variant(phrase, (min(starts), max(starts)), ticks)
 
