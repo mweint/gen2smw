@@ -3,6 +3,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -29,8 +30,10 @@ from gen2smw.reading.song import Song, moved, read_song
 from gen2smw.reading.vgm import RATE
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import LFO_SPEEDS, Patch
-from gen2smw.score.notation import SIXTEENTH
+from gen2smw.score.bends import pitch_and_bend
+from gen2smw.score.notation import FULL_GATE, SIXTEENTH, Event
 from gen2smw.score.tempo import FASTEST
+from gen2smw.song_file.pitches import written_pitches
 
 
 def decode(data: bytes) -> np.ndarray:
@@ -88,11 +91,19 @@ def test_an_instrument_is_in_tune(lowest: int) -> None:
         assert abs(cents_off(pitch + raised, multiplier, rate)) < 10
 
 
-def test_an_instrument_is_in_tune_with_notes_that_the_chip_plays_too_high() -> None:
-    """The Genesis can only play a few pitches between two very low semitones."""
-    notes = [replace(NOTE, pitches=((0, frequency(pitch + 0.12)),)) for pitch in (57, 69)]
-    multiplier, raised, _, _ = record.tune_to_notes(notes, 0.0, 440.0, 32000)
-    assert abs(cents_off(69 + raised, multiplier, 32000 * frequency(69.12) / 440)) < 5
+@pytest.mark.parametrize("pitches", [
+    [57.12, 69.12],  # the Genesis can only play a few pitches between two very low semitones
+    [61, 62, 63, 64, 66, 68, 61.61, 61.61, 66.7, 66.7, 68.8, 68.8],  # some have a vibrato that isn't around the note
+])
+def test_notes_between_two_semitones_and_those_on_one_are_both_in_tune(pitches: list[float]) -> None:
+    notes = [replace(NOTE, pitches=((0, frequency(pitch)),)) for pitch in pitches]
+    multiplier, raised, has_one_pitch, keys = record.tune_to_notes(notes, 0.0, 440.0, 32000)
+    instrument = Instrument(Sample(b"", 32000, 200, 0), multiplier, raised, has_one_pitch, keys=keys)
+    for note, pitch in zip(notes, pitches):
+        heard, _ = pitch_and_bend(note, instrument, 0.0, SimpleNamespace(frame=1 / 60), 0, 48)
+        [written] = written_pitches(Event(0, 48, FULL_GATE, 0, heard), instrument)
+        rate = dsp_pitch(written.key, multiplier, written.fraction) / RECORDED_PITCH * SNES_RATE
+        assert 1200 * math.log2(rate / (32000 * frequency(pitch) / 440)) == pytest.approx(0, abs=8)
 
 
 def test_a_vibrato_that_would_be_rounded_away_is_written_an_octave_higher() -> None:

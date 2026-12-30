@@ -40,7 +40,15 @@ from gen2smw.instruments.sample import (
     whole,
 )
 from gen2smw.instruments.tremolo import Tremolo
-from gen2smw.instruments.tuning import HIGHEST_MULTIPLIER, HIT_PITCH, REACH, hit_pitch, tune, tune_one_pitch
+from gen2smw.instruments.tuning import (
+    HIGHEST_MULTIPLIER,
+    HIT_PITCH,
+    PITCH_TOLERANCE,
+    REACH,
+    hit_pitch,
+    tune,
+    tune_one_pitch,
+)
 from gen2smw.instruments.volume import GONE, STEP, last_above, levels
 from gen2smw.reading import vgm
 from gen2smw.reading.drums import Drum, Hit
@@ -413,8 +421,13 @@ def tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: fl
 
 
 def _true_hz(pitch: int, notes: list[Note], tuning: float) -> float:
-    """How high the notes on a semitone are. The chip can't play them exactly in tune."""
-    return frequency(float(np.median([midi(note.hz) for note in notes if semitone(note, tuning) == pitch])))
+    """How high the notes on a semitone are. The chip can't play them exactly in tune.
+
+    Those further from it, as for a vibrato that isn't around its note, are written as bends from notes in tune.
+    """
+    pitches = [midi(note.hz) for note in notes if semitone(note, tuning) == pitch]
+    close = [own for own in pitches if abs(own - tuning - pitch) <= PITCH_TOLERANCE]
+    return frequency(float(np.median(close)) if close else pitch + tuning)
 
 
 def _record(note: Note, held: float) -> np.ndarray:
