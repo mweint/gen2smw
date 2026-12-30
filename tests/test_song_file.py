@@ -383,3 +383,27 @@ def test_a_sound_that_v_cannot_make_loud_enough_is_amplified() -> None:
     loud = replace(ONE, sample=replace(ONE.sample, volume=306))
     text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", loud), ("two", TWO)))
     assert '"one = @30 v255 $FA$03$71"\n"two = @31 v200 $FA$03$00"\n' in text
+
+
+def song_of_six(tempo: int, change: int) -> str:
+    """A song whose six channels all play another instrument every so many ticks."""
+    channels = {number: [Event(start, change, FULL_GATE, start // change % 2, 60 + number)
+                         for start in range(0, 2 * BAR, change)] for number in range(6)}
+    score = Score(BAR, BAR // 4, 2, tempo, channels)
+    return write_song_file(Tags(), "folder", score, find_loops(score), [replace(ONE, release=17), TWO], ["one", "two"])
+
+
+def test_half_of_the_channels_are_late_if_addmusick_cannot_start_all_notes_at_once() -> None:
+    late = "/ r=1 ; a tick late, so that AddmusicK has time to start all notes\n"
+    assert song_of_six(tempo=61, change=48).count(late) == 3
+    assert late not in song_of_six(tempo=30, change=48)
+
+
+def test_a_channel_that_holds_a_note_where_the_song_loops_is_not_late() -> None:
+    held = {number: [Event(BAR, BAR + 96, FULL_GATE, 0, 60)] for number in range(2)}
+    busy = {number: [Event(start, 12, FULL_GATE, start // 12 % 2, 60) for start in range(0, 2 * BAR, 12)]
+            for number in range(2, 7)}
+    score = Score(BAR, BAR // 4, 2, 61, held | busy)
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE, TWO], ["one", "two"])
+    late = [line for line in text.splitlines() if "r=1 ;" in line]
+    assert late and not any(line.startswith(("#0", "#1")) for line in late)
