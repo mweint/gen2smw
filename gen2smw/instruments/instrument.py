@@ -8,12 +8,11 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from gen2smw.emulator import SNES_RATE
-from gen2smw.instruments.envelope import curves
+from gen2smw.instruments.envelope import curves, let_go_curve
 from gen2smw.instruments.sample import (
     HIGHEST_VOLUME,
     Sample,
     amplification,
-    decibels_per_second,
     volume_in_one_speaker,
 )
 from gen2smw.instruments.slides import Slide, volume
@@ -111,18 +110,15 @@ class Instrument:
     def envelope(self, seconds: np.ndarray, let_go: float) -> np.ndarray:
         """How far the S-DSP turns a note down at some times, if it's let go after so many seconds."""
         envelope = self.sample.envelope
-        # A release only sets the speed after the envelope's first fall
-        fades_from = max(let_go, envelope.fades_from[0] / SNES_RATE) if self.release else let_go
-        decibels = curves([envelope], np.minimum(seconds, fades_from))[0]
-        share = 10 ** (decibels / 20)
+        if self.release:
+            share = 10 ** (let_go_curve(envelope, seconds, let_go, self.release) / 20)
+        else:
+            share = 10 ** (curves([envelope], seconds)[0] / 20) * (seconds <= let_go)
         if self.slides:
             share *= volume(self.slides, seconds)
         if self.tremolo:
             share *= strength(self.tremolo, seconds)
-        ringing = seconds > fades_from
-        if not self.release:
-            return share * ~ringing
-        return share * 10 ** (decibels_per_second(self.release) * (seconds - fades_from) * ringing / 20)
+        return share
 
     def vibrato_speed(self, tick: float) -> int:
         """AddmusicK's speed for its vibrato: 256ths of a turn on each tick."""

@@ -168,14 +168,38 @@ def average_powers(notes: list[Note], envelope: Envelope) -> tuple[float, float]
 def curves(envelopes: list[Envelope], seconds: np.ndarray) -> np.ndarray:
     """The volume in dB of each envelope (rows) at some times (columns)."""
     samples = seconds * SNES_RATE
+    rises_until = np.array([one.rises_until for one in envelopes])[:, None]
+    risen = FULL * samples / np.maximum(rises_until, 1)
+    height = np.where(samples < rises_until, risen, _height(_steps_down(envelopes, samples)))
+    return _decibels(height)
+
+
+def let_go_curve(envelope: Envelope, seconds: np.ndarray, let_go: float, release: int) -> np.ndarray:
+    """The volume in dB of an envelope whose sustain rate changes to `release` once it's let go.
+
+    That changes nothing before the envelope's first fall is over.
+    """
+    changes = max(let_go * SNES_RATE, envelope.fades_from[0])
+    samples = seconds * SNES_RATE
+    held = curves([envelope], np.minimum(samples, changes) / SNES_RATE)[0]
+    steps = _steps_down([envelope], np.array([changes]))[0] + (samples - changes).clip(0) // RATE_STEPS[release]
+    return np.where(samples < changes, held, _decibels(_height(steps)))
+
+
+def _steps_down(envelopes: list[Envelope], samples: np.ndarray) -> np.ndarray:
+    """How many places in FALL each envelope (rows) has gone down at some samples (columns)."""
     rises_until, decay_rate, fade_rate = (np.array(column)[:, None] for column in zip(*(
         (one.rises_until, one.decay_rate, RATE_STEPS[one.sustain_rate]) for one in envelopes)))
     fades_from, first = (column[:, None] for column in np.array([one.fades_from for one in envelopes]).T)
     decay_steps = np.minimum((samples - rises_until).clip(0) // decay_rate, first)
-    fade_steps = (samples - fades_from).clip(0) // fade_rate
-    fallen = FALL[(decay_steps + fade_steps).clip(0, len(FALL) - 1).astype(int)]
-    risen = FULL * samples / np.maximum(rises_until, 1)
-    height = np.where(samples < rises_until, risen, fallen)
+    return decay_steps + (samples - fades_from).clip(0) // fade_rate
+
+
+def _height(steps: np.ndarray) -> np.ndarray:
+    return FALL[steps.clip(0, len(FALL) - 1).astype(int)]
+
+
+def _decibels(height: np.ndarray) -> np.ndarray:
     return 20 * np.log10(np.maximum(height / FULL, 10 ** (SILENCE / 20)))
 
 
