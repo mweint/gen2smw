@@ -17,7 +17,7 @@ from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.make import record_song
 from gen2smw.instruments.record import pitch_ranges
 from gen2smw.instruments.room import Recording, fit
-from gen2smw.instruments.sample import Sample, decibels_per_second, looped
+from gen2smw.instruments.sample import Sample, TooLoudError, decibels_per_second, looped
 from gen2smw.instruments.slides import fit as fit_slides
 from gen2smw.instruments.split import split
 from gen2smw.instruments.strikes import split_strikes
@@ -630,6 +630,20 @@ def test_samples_that_dont_fit_lose_highs_or_give_way_to_another() -> None:
     assert len(shared.borrowers) == 1
     with pytest.raises(ValueError, match="don't fit"):
         fit(recordings, 9, tuning=0.0, gain=1.0)
+
+
+def test_a_sample_that_would_be_too_loud_without_some_highs_loses_more_of_them() -> None:
+    usual = partial(record.fm_instrument, [NOTE], 0.0, 1.0)
+
+    def make(top: float) -> Instrument:
+        if top == 9000:
+            raise TooLoudError(1.1)
+        sample = usual(9600).sample
+        return replace(usual(9600), sample=replace(sample, data=Brr(sample.samples[16 * (top < 9600):])))
+
+    size = len(make(9600).sample.data)
+    [duller] = fit([Recording([NOTE], make(9600), make)], size - 1, tuning=0.0, gain=1.0)
+    assert duller.top == 8400
 
 
 def test_recordings_with_the_same_sample_only_take_up_room_once() -> None:

@@ -10,12 +10,13 @@ import itertools
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from functools import cache
+from typing import TypeVar
 
 from gen2smw.instruments.group import CLOSE, Group, Grouper
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.listen import furthest_off, lacks_tremolo, share_off, tone_off
 from gen2smw.instruments.record import borrowed
-from gen2smw.instruments.sample import power_above
+from gen2smw.instruments.sample import TooLoudError, power_above
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.song import Sound
 from gen2smw.reading.vgm import RATE
@@ -24,6 +25,8 @@ from gen2smw.reading.ym2612 import Patch
 TOPS = range(9600, 3000, -600)  # Hz; the highest frequencies to keep, from the best down
 LONGEST_HEARD = 1.0  # seconds; what a note does later matters less
 HEARING = 0.3  # twice the power is 2 ** HEARING times as loud
+
+_Made = TypeVar("_Made")
 
 
 @dataclass(frozen=True, eq=False)
@@ -95,12 +98,20 @@ def _duller(recording: Recording, tuning: float) -> _Way | None:
     """Leave out the highest frequencies that it still has."""
     sample = recording.instrument.sample
     for top in TOPS[TOPS.index(recording.top) + 1:]:
-        instrument = recording.make(top)
+        instrument = _if_not_too_loud(recording.make, top)
         duller = replace(recording, instrument=instrument, top=top)
         if instrument and len(instrument.sample.data) < len(sample.data) and _suits_borrowers(duller, tuning):
             missed = _heard(recording) * power_above(sample, top)
             return _Way(len(sample.data) - len(instrument.sample.data), missed, (recording,), duller)
     return None
+
+
+def _if_not_too_loud(make: Callable[..., _Made], *settings: object) -> _Made | None:
+    """What `make` returns, or None if the SNES can't play it loud enough. A sound can peak higher without its highs."""
+    try:
+        return make(*settings)
+    except TooLoudError:
+        return None
 
 
 @cache
@@ -121,8 +132,8 @@ def _looped(recording: Recording, tuning: float, gain: float) -> _Way | None:
     if recording.instrument.sample.loop is not None or recording.smaller or not isinstance(recording.sounds[0], Note):
         return None
     notes = _as_loud(recording.sounds, recording.attenuation)
-    group = _with_a_loop(tuple(notes), tuning, gain)
-    instrument = group.make(recording.top) if group.off <= CLOSE else None
+    group = _if_not_too_loud(_with_a_loop, tuple(notes), tuning, gain)
+    instrument = _if_not_too_loud(group.make, recording.top) if group and group.off <= CLOSE else None
     if not instrument or lacks_tremolo(instrument, notes, tuning):
         return None
     looped = replace(recording, instrument=instrument, make=group.make)
