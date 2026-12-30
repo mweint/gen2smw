@@ -219,12 +219,14 @@ def _trade_times(sounds: PlayedSounds, others: PlayedSounds, number: int, instru
         busy += [(start + len(loop), until + len(loop)) for start, until in looped]
         busy += [(max(start - len(loop), loop.start), until - len(loop)) for start, until in looped]
     starts = [sound.start for sound, _ in sounds]
+    first_again = next((other for sound, other in sounds if loop and sound.start >= loop.start), None)
+    followed_by = [*(other for _, other in sounds[1:]), first_again]
     times: list[float] = []
-    for (sound, other), after in zip(sounds, [*starts[1:], starts_again(starts, loop)]):
+    for (sound, other), after, next_one in zip(sounds, [*starts[1:], starts_again(starts, loop)], followed_by):
+        stop = instruments[other].silent_from(sound)
+        if number in (other, next_one) and stop > after and instruments[other].release:
+            return []  # only its voice's next sound can cut it off
         if other == number:
-            stop = instruments[number].silent_from(sound)
-            if stop > after and instruments[number].release:
-                return []  # only its voice's next sound can cut it off
             stop = min(stop, after)
             if any(start < stop and sound.start < until for start, until in busy):
                 return []

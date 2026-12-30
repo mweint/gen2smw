@@ -3,11 +3,14 @@ import pytest
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.sample import Sample
 from gen2smw.reading.drums import Hit
+from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.song import Song
+from gen2smw.reading.ym2612 import Patch
 from gen2smw.score.arrange import arrange
 from gen2smw.score.sort_notes import sort_notes
 
 SONG = Song(1.0, {}, (), 0.0)
+PATCH = Patch(0, 0, 0, 0, ())
 
 
 @pytest.mark.parametrize(("powers", "order"), [
@@ -60,6 +63,17 @@ def test_notes_that_are_on_any_free_voice_are_sorted_by_instrument() -> None:
     channels = sort_notes(played, instruments, range(90000))
     assert sorted({number for _, number in sounds} for sounds in channels.values()) == [{0}, {1}, {2}]
     assert all(len(sounds) == 9 for sounds in channels.values())
+
+
+@pytest.mark.parametrize(("release", "channels"), [(None, 2), (20, 1)])
+def test_a_melody_stays_where_it_cuts_off_notes_with_a_release(release: int | None, channels: int) -> None:
+    """Without one, the other notes are let go when the melody starts."""
+    ringing = Instrument(Sample(b"", 32000, 255, 0, 1), 0x0400, 0, ring=1.0, release=release)
+    melody = Instrument(Sample(b"", 32000, 255, 0, 2), 0x0400, 0)
+    pitches = [(220.0, 0), (440.0, 1), (220.0, 0), (550.0, 1), (220.0, 0), (660.0, 1)] * 4
+    sounds = [(Note(0, start, start + 5000, ((start, hz),), 4, PATCH, 0, 0, cut=start + 10000), number)
+              for start, (hz, number) in zip(range(0, 240000, 10000), pitches)]
+    assert len(arrange({0: sounds}, [ringing, melody], Song(6.0, {}, (), None))) == channels
 
 
 def test_a_sorted_note_with_a_release_is_still_cut_off_when_it_was() -> None:
