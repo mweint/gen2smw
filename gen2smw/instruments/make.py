@@ -11,7 +11,7 @@ from gen2smw.instruments.carried import carry_over
 from gen2smw.instruments.changing import split_changes, with_all_changes
 from gen2smw.instruments.instrument import Instrument, Played
 from gen2smw.instruments.listen import share_off
-from gen2smw.instruments.record import drum_instrument, fades_out, pitch_ranges, semitone
+from gen2smw.instruments.record import buzzes, drum_instrument, fades_out, pitch_ranges, semitone
 from gen2smw.instruments.room import TOPS, Recording, fit, played_by
 from gen2smw.instruments.sample import quieter
 from gen2smw.instruments.split import Group, split
@@ -183,9 +183,11 @@ def _ranges(notes: list[Note], all_changes: dict[Note, tuple[Change, ...]], tuni
     for same in notes_by_sound.values():
         pitches = {semitone(note, tuning) for note in same}
         if any(note.last_change for note in same):
-            spread = CHANGING_SPREAD
+            starts = range_starts(pitches, CHANGING_SPREAD)
+        elif len(pitches) > 1 and buzzes(same):
+            starts = sorted(pitches)
         else:
             fades_too_fast = max(pitches) - min(pitches) > SPREAD and fades_out(same)
-            spread = SPREAD if fades_too_fast else WIDEST
-        ranges |= pitch_ranges(same, range_starts(pitches, spread), tuning)
+            starts = range_starts(pitches, SPREAD if fades_too_fast else WIDEST)
+        ranges |= pitch_ranges(same, starts, tuning)
     return ranges

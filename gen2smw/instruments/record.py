@@ -64,6 +64,10 @@ RELEASED = 12  # below where the note was let go: it no longer counts as soundin
 SOFTER = 8  # the same for a short ring, which is played by holding the note: longer is too loud, shorter ends too soon
 
 SMOOTHED = 2  # STEPs before and after each, for commands that follow a volume
+BUZZ = 0.25  # seconds of a note to find out how often it repeats
+REPEATS = 0.95  # how much alike two parts of a wave have to be
+HIGHEST_BUZZ = 5000  # Hz
+SAME_TURN = 0.01  # share that the speed of a wave may be off, because it's measured
 AFTER_CHANGE = 0.03  # seconds after the last change of a note's tone when a loop can start
 
 DRUM_LEVEL = 0.45  # volume of a full-scale drum in the emulator (measured)
@@ -120,7 +124,7 @@ def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
     is_heard = level[:round(LOOP_STARTS[-1] / STEP)].max() > level.max() - SILENT
     if not is_heard or not _can_loop(recorded, min(longest, stops), loop):
         return None
-    sample = looped(wave, recorded.hz, min(longest, stops), gain, top, envelope, loop)
+    sample = looped(wave, _turns(recorded, wave), min(longest, stops), gain, top, envelope, loop)
     if not sample:
         return None
     vibrato = _vibrato(notes)
@@ -286,6 +290,29 @@ def fades_out(notes: list[Note]) -> bool:
     return not _needs_loop(middle, levels(_record(middle, max(HELD, longest))), longest, BEST_LOOP)
 
 
+def buzzes(notes: list[Note]) -> bool:
+    """Whether an envelope restarts these notes, which share a patch, so fast that it makes the pitch and not the key."""
+    middle = _middle(notes).where_it_stays()
+    return middle.patch.repeats and abs(_turns(middle, _record(middle, HELD)) / middle.hz - 1) > SAME_TURN
+
+
+def _turns(note: Note, wave: np.ndarray) -> float:
+    """How often the wave repeats, in Hz. It's the note's pitch, unless an envelope restarts it at another speed."""
+    if not note.patch.repeats:
+        return note.hz
+    piece = wave[-round((RELEASE + BUZZ) * SNES_RATE):-round(RELEASE * SNES_RATE)]
+    alike = np.fft.irfft(abs(np.fft.rfft(piece, 2 * len(piece))) ** 2)[:len(piece) // 2]
+    alike /= alike[0] * (1 - np.arange(len(alike)) / len(piece)) + 1e-12  # 1 if it's the same so many samples later
+    if alike[round(SNES_RATE / note.hz)] > REPEATS:
+        return note.hz
+    lags = np.flatnonzero((alike[1:-1] > REPEATS) & (alike[1:-1] >= alike[:-2]) & (alike[1:-1] >= alike[2:])) + 1
+    lags = lags[lags >= SNES_RATE / HIGHEST_BUZZ]
+    if not len(lags):
+        return note.hz
+    turns = np.round(lags / lags[0])
+    return SNES_RATE * float(turns @ turns) / float(lags @ turns)
+
+
 def semitone(note: Note, tuning: float) -> int:
     """The nearest MIDI note in the song's tuning."""
     return round(midi(note.hz) - tuning)
@@ -323,7 +350,7 @@ def _fm_sample(note: Note, wave: np.ndarray, longest: float, ring: float, speedu
         climb = _climb(level[round(note.last_change / vgm.RATE / STEP):], longest)
         if climb > LARGEST_CLIMB or not _can_loop(note, min(longest, stops), loop):
             return None
-        sample = looped(wave, note.hz, min(longest, stops), gain, top, loop=loop)
+        sample = looped(wave, _turns(note, wave), min(longest, stops), gain, top, loop=loop)
         return (sample, math.inf, stops) if sample else None
     changes = note.last_change and not _can_loop(note, longest, loop)
     never_loops = note.operator_pitches or changes or loop == WHOLE

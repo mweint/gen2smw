@@ -363,6 +363,27 @@ def test_an_envelope_that_stays_loud_after_its_first_strike_goes_on(monkeypatch:
     assert not first.since and after.since / RATE == pytest.approx(0.4, abs=0.1)
 
 
+def test_an_envelope_that_restarts_the_wave_makes_the_pitch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every key plays the same pitch then, with another tone."""
+    def buzz(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        return 0.1 * np.sin(2 * np.pi * note.hz * (time % (1 / 610))) * (time < held)
+
+    for module in (record, listen):
+        monkeypatch.setattr(module, "render_note", buzz)
+    listen.game_levels.cache_clear()
+    patch = replace(PATCH, operators=((0,) * 6 + (8,),) * 4)
+    notes = [replace(NOTE, patch=patch, start=start, end=start + 2 * RATE, pitches=((start, hz),))
+             for start, hz in ((0, 440.0), (3 * RATE, 550.0))]
+    assert record.buzzes(notes) and not record.buzzes([NOTE])
+    instruments, _ = record_song(Song(6.0, {0: notes}, ()), gain=1.0).instruments()
+    assert len(instruments) == 2
+    for instrument in instruments:
+        loop = len(instrument.sample.samples) - instrument.sample.loop
+        turns = loop / instrument.sample.rate * 610
+        assert turns == pytest.approx(round(turns), abs=0.02)
+
+
 def test_a_tremolo_that_a_loop_would_lose_is_played_by_addmusick(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: 1 - 0.25 * (1 - np.cos(2 * np.pi * 3.98 * time)) * bool(note.patch.tremolo))
     [group] = split([replace(NOTE, lfo=8, patch=replace(PATCH, tremolo=2))], tuning=0.0, gain=1.0, top=9600)
