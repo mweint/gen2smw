@@ -13,6 +13,7 @@ from gen2smw.reading import sn76489, ym2612
 RATE = 44100  # VGM time steps per second
 FRAME = 735  # 1/60 s; the game only updates the music once per frame
 PAL_FRAME = 882  # 1/50 s
+PAL_SPEED = 7600489 / ym2612.CLOCK  # how fast a PAL console's chips run
 UNHEARD = 220  # 5 ms: anything replaced or paused this briefly can't be heard
 
 # These stand in for the port number, which is 0 or 1 for the FM chip
@@ -64,6 +65,7 @@ class Log:
     loop: int | None = None  # where the end jumps back to
     runs: tuple[Run, ...] = ()
     tags: Tags = Tags()
+    speed: float = 1.0  # how fast the chips run, compared with those of an NTSC console
 
 
 class _Header(IntEnum):
@@ -125,11 +127,11 @@ def read(data: bytes) -> Log:
         data = gzip.decompress(data)
     if not data.startswith(b"Vgm "):
         raise ValueError("this is not a VGM file")
-    _check_clock(data)
+    speed = _speed(data)
     reader = _Reader(data)
     reader.read()
     return _with_key_offs_at_end(
-        Log(tuple(reader.commands), reader.time, reader.loop, tuple(reader.runs), _tags(data)))
+        Log(tuple(reader.commands), reader.time, reader.loop, tuple(reader.runs), _tags(data), speed))
 
 
 def _with_key_offs_at_end(log: Log) -> Log:
@@ -171,18 +173,18 @@ def write(log: Log) -> bytes:
             body += bytes((_Code.FM_PORT_0 + port, register, value))
     body += _wait(log.length - time)
     body.append(_Code.END)
-    return _header(len(body), log.length) + body
+    return _header(len(body), log) + body
 
 
-def _header(body_size: int, length: int) -> bytes:
+def _header(body_size: int, log: Log) -> bytes:
     header = bytearray(HEADER_SIZE)
     header[:4] = b"Vgm "
     fields = {
         _Header.END_OFFSET: HEADER_SIZE + body_size - _Header.END_OFFSET,
         _Header.VERSION: 0x150,
-        _Header.SQUARE_CLOCK: sn76489.CLOCK,
-        _Header.LENGTH: length,
-        _Header.FM_CLOCK: ym2612.CLOCK,
+        _Header.SQUARE_CLOCK: round(sn76489.CLOCK * log.speed),
+        _Header.LENGTH: log.length,
+        _Header.FM_CLOCK: round(ym2612.CLOCK * log.speed),
         _Header.COMMANDS_OFFSET: HEADER_SIZE - _Header.COMMANDS_OFFSET,
     }
     for field, value in fields.items():
@@ -199,11 +201,14 @@ def _wait(steps: int) -> bytes:
     return commands
 
 
-def _check_clock(data: bytes) -> None:
+def _speed(data: bytes) -> float:
+    """How fast the chips run: as in an NTSC console or in a PAL one."""
     field = _Header.FM_CLOCK if _uint32(data, _Header.VERSION) >= 0x110 else _Header.OLD_FM_CLOCK
     clock = _uint32(data, field)
-    if abs(clock / ym2612.CLOCK - 1) > 1e-4:
-        raise ValueError(f"the FM chip runs at {clock} Hz, not {ym2612.CLOCK}: only NTSC songs are supported")
+    for speed in (1.0, PAL_SPEED):
+        if abs(clock / ym2612.CLOCK / speed - 1) < 1e-3:
+            return speed
+    raise ValueError(f"the FM chip runs at {clock} Hz, so it isn't a Genesis's")
 
 
 def _tags(data: bytes) -> Tags:

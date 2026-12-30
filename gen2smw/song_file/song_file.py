@@ -17,7 +17,7 @@ def write_song_file(tags: Tags, folder: str, score: Score, channels: list[Parts]
                     names: list[str]) -> str:
     """The whole song file. `folder` holds the samples, and `names` are for the instruments."""
     song = SongFacts(score, channels, instruments, names)
-    channel_lines, manners = write_channels(song)
+    channel_lines, settings = write_channels(song)
     channel_sections = [line for number, lines in enumerate(channel_lines)
                         for line in [*_banner(f"Channel {number}"), *lines]]
     text = [
@@ -33,7 +33,7 @@ def write_song_file(tags: Tags, folder: str, score: Score, channels: list[Parts]
         "$F4$02 ; let go of notes 1 tick early, not 2",  # it toggles, so it stays out of the song's loop
         *(["", *write_codes(song.codes)] if any(song.codes) else []),
         *_banner("Instruments"),
-        *write_macros(song, manners),
+        *write_macros(song, settings),
         *channel_sections,
     ]
     return "\n".join(text) + "\n"

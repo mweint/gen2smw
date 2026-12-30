@@ -11,7 +11,7 @@ from itertools import pairwise
 
 import numpy as np
 
-from gen2smw.reading.vgm import FRAME, UNHEARD, Run
+from gen2smw.reading.vgm import FRAME, PAL_FRAME, UNHEARD, Run
 
 HEAD = 64  # how much of a drum's start is enough to recognize it, in samples; the same goes for the end
 UNHEARD_SAMPLES = UNHEARD // 5  # a sample takes about five log steps
@@ -39,8 +39,9 @@ def steps_per_sample(run: Run) -> float:
 
 def _on_frames(runs: list[Run]) -> bool:
     """Whether the game only starts drums at the same moment of a frame. Then every jump there is a new hit."""
-    turns = np.exp(2j * np.pi * np.array([run.start for run in runs]) / FRAME)
-    return bool(runs) and abs(turns.mean()) > ON_FRAMES
+    starts = np.array([run.start for run in runs])
+    return bool(runs) and any(abs(np.exp(2j * np.pi * starts / frame).mean()) > ON_FRAMES
+                              for frame in (FRAME, PAL_FRAME))
 
 
 def _is_right_behind(run: Run, before: Run) -> bool:

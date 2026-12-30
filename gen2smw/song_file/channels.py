@@ -4,54 +4,59 @@ from __future__ import annotations
 
 from dataclasses import replace
 from itertools import takewhile
+from typing import NamedTuple
 
 from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, loops_in, steps_in, ticks_in
 from gen2smw.score.notation import FULL_GATE, THIRTY_SECOND, Event
 from gen2smw.song_file.channel_state import ChannelState
 from gen2smw.song_file.lines import Lines, put_in_brackets
-from gen2smw.song_file.macros import common_manners
+from gen2smw.song_file.macros import common_settings
 from gen2smw.song_file.note_lengths import PLAIN_LENGTHS
-from gen2smw.song_file.notes import BEND, LEGATO, NoteWriter
-from gen2smw.song_file.song_facts import Manner, Preset, SongFacts
+from gen2smw.song_file.notes import BEND, LEGATO, NoteWriter, move_channel
+from gen2smw.song_file.song_facts import Manner, NamedSettings, Preset, SongFacts
 
 
-def write_channels(song: SongFacts) -> tuple[list[list[str]], list[Manner]]:
-    """The lines of every channel, and the octave and q that each instrument's name sets.
+def write_channels(song: SongFacts) -> tuple[list[list[str]], list[NamedSettings]]:
+    """The lines of every channel, and what each instrument's name sets.
 
     Everything is written twice. The first time only shows which notes come right after an instrument's name. What
     most of those need goes into the name the second time.
     """
-    any_manner = Manner(4, FULL_GATE)
-    _, named = _write_all(song, [any_manner] * len(song.instruments))
-    manners = common_manners(song, named)
-    channels, _ = _write_all(song, manners)
-    return channels, manners
+    anything = NamedSettings(Manner(4, FULL_GATE), None)
+    _, after_name = _write_all(song, [anything] * len(song.instruments))
+    settings = common_settings(song, after_name)
+    channels, _ = _write_all(song, settings)
+    return channels, settings
 
 
-def _write_all(song: SongFacts, manners: list[Manner]) -> tuple[list[list[str]], list[Event]]:
+def _write_all(song: SongFacts, settings: list[NamedSettings]) -> tuple[list[list[str]], list[Event]]:
     """The lines of every channel, and the notes that come right after an instrument's name."""
-    written_labels: dict[str, Preset | None] = {}
-    writers = [_ChannelWriter(song, manners, written_labels, number) for number in range(len(song.channels))]
+    written_labels: dict[str, _Needed] = {}
+    writers = [_ChannelWriter(song, settings, written_labels, number) for number in range(len(song.channels))]
     channels = [writer.write() for writer in writers]
     return channels, [event for writer in writers for event in writer.notes.named]
 
 
+class _Needed(NamedTuple):
+    """What has to be set before a phrase is played by its number. None is for what it sets itself."""
+
+    preset: Preset | None
+    volume: int | None
+
+
 class _ChannelWriter:
-    """Writes one channel.
+    """Writes one channel. `written_labels` is for all channels. It has the phrases that are written so far."""
 
-    `written_labels` is for all channels. It has the phrases that are written so far, each with the preset that has to
-    be set before it's played by its number, or None if the phrase sets that itself.
-    """
-
-    def __init__(self, song: SongFacts, manners: list[Manner], written_labels: dict[str, Preset | None],
+    def __init__(self, song: SongFacts, settings: list[NamedSettings], written_labels: dict[str, _Needed],
                  number: int) -> None:
         self.song = song
-        self.manners = manners
+        self.settings = settings
         self.written_labels = written_labels
         self.number = number
         self.parts = song.channels[number]
         self.state = ChannelState(song, self.parts)
-        self.notes = NoteWriter(song, manners, self.state, self.parts)
+        self.notes = NoteWriter(song, settings, self.state, self.parts)
+        self.moved = 0  # how many semitones higher the channel plays right now than it's written
 
     def write(self) -> list[str]:
         """The / is where the song loops to: on its own after an intro, or else at the end of the opening line."""
@@ -61,7 +66,8 @@ class _ChannelWriter:
         if intro:
             lines += self._lines(intro, 0)
         if loop:
-            slash = " ".join([*([LEGATO] if _turns_on_legato(intro, loop) else []), "/", *self._undo_last_bend(loop)])
+            slash = " ".join([*([LEGATO] if _turns_on_legato(intro, loop) else []), "/", *self._undo_last_bend(loop),
+                              *([move_channel(0)] if _ends_moved(loop) else [])])
             if intro:
                 lines += ["", slash, ""]
             else:
@@ -87,7 +93,7 @@ class _ChannelWriter:
         if self.song.opening_preset(self.parts):
             words.append(self.notes.set_preset(events[0]))
         if events[0].instrument in self.song.set_by_channel:
-            manner = self.manners[events[0].instrument]
+            manner = self.settings[events[0].instrument].manner
             self.state.set_manner(manner)
             words.append(str(manner))
         if all(event.lowered for event in events):
@@ -110,7 +116,12 @@ class _ChannelWriter:
             if lines.start_part(part, start, self._is_numbered_bars(part, start, end)):
                 self.state.end_line()
             if isinstance(part, Loop):
-                lines.add_loop(self._loop(part, start), start, end, part.is_double)
+                if before := self._set_before_loop(part):
+                    lines.add_note(before, start, start, silence_after=0)
+                after = parts[index + 1:index + 2]
+                goes_on = after and isinstance(after[0], Loop) and after[0].moved
+                move_back = not goes_on and not (is_end and index == len(parts) - 1)
+                lines.add_loop(self._loop(part, start, move_back), start, end, part.is_double)
             elif part.event:
                 if index and not lines.words and len(instruments_in((parts[index - 1],))) > 1:
                     self.state.forget_preset()  # after a loop with several, say which of them it is
@@ -165,39 +176,76 @@ class _ChannelWriter:
         room = beat if part.times == 1 else 1
         return end - start >= bar - beat and start % bar < room and end % bar < room
 
-    def _loop(self, loop: Loop, start: int) -> list[str]:
-        """A loop, or only its number if it's a phrase that is already written."""
+    def _set_before_loop(self, loop: Loop) -> str:
+        """What every turn of a short loop starts with and also ends with. That is written only once, before it."""
+        events = events_in(loop.body)
+        first_sounds = next((part for part in loop.body if events_in((part,))), None)
+        has_label = not loop.is_double and loop.body in self.song.labels
+        if has_label or not isinstance(first_sounds, Step) or ticks_in(loop.body) > self.song.bar:
+            return ""
+        first, last = events[0], events[-1]
+        words = []
+        is_only = len(instruments_in(loop.body)) == 1 and self.song.preset_of(first) == self.song.preset_after(last)
+        if is_only and self.notes.needs_preset(first):
+            words.append(self.notes.set_preset(first))
+        if self.state.preset == self.song.preset_of(first) and first.volume == last.volume:
+            words += self.notes.volume(first)
+        if first.gate == last.gate:
+            words += self.notes.gate(first)
+        return " ".join(words)
+
+    def _loop(self, loop: Loop, start: int, move_back: bool) -> list[str]:
+        """A loop, or only its number if it's a phrase that is already written.
+
+        That can be higher or lower. `move_back` is whether the channel goes back to normal after it.
+        """
         label = None if loop.is_double else self.song.labels.get(loop.body)
         times = str(loop.times) if loop.times > 1 else ""
         if label in self.written_labels:
-            text = f"{self._preset_before(loop, label)}({label}){times}"
-            self.state.end_loop(loop.body, has_label=True, is_written_out=False)
-            return [text]
+            words = [*self._move(loop.moved), f"{self._preset_before(loop, label)}({label}){times}"]
+            self.state.end_loop(loop.body, is_written_out=False)
+            return [" ".join([*words, *(self._move(0) if move_back else [])])]
 
         self.state.start_loop(loop.body, has_label=label is not None)
-        needed, named = self.state.preset, len(self.notes.named)
+        needed, named = _Needed(self.state.preset, self.state.volume), len(self.notes.named)
         lines = self._lines(loop.body, start)
         if label:
             names_first = self.notes.named[named:named + 1] == events_in(loop.body)[:1]
-            self.written_labels[label] = None if names_first else needed
-        self.state.end_loop(loop.body, has_label=label is not None, is_written_out=True)
+            self.written_labels[label] = _Needed(None, None) if names_first else needed
+        self.state.end_loop(loop.body, is_written_out=True)
         if len(lines) > 1:
             self.state.end_line()
         if loop.is_double:
             return put_in_brackets(lines, "[[", "]]" + times)
         return put_in_brackets(lines, f"({label})[" if label else "[", "]" + times)
 
+    def _move(self, semitones: int) -> list[str]:
+        """The command that plays the channel so much higher than it's written, if it doesn't already."""
+        if semitones == self.moved:
+            return []
+        self.moved = semitones
+        return [move_channel(semitones)]
+
     def _preset_before(self, loop: Loop, label: str) -> str:
-        """What has to be written before the number of a phrase, if it needs another preset than the one that is set."""
-        needed = self.written_labels[label]
-        if needed in (None, self.state.preset):
-            return ""
-        return self.notes.set_preset(events_in(loop.body)[0]) + " "
+        """What has to be written before the number of a phrase, if it needs something else than what is set."""
+        needed, first = self.written_labels[label], events_in(loop.body)[:1]
+        words = []
+        if needed.preset not in (None, self.state.preset):
+            words.append(self.notes.set_preset(first[0]))
+        if needed.volume not in (None, self.state.volume):
+            words += self.notes.volume(first[0])
+        return "".join(word + " " for word in words)
 
 
 def _silence(parts: Parts) -> int:
     """How many ticks it's silent before anything else comes."""
     return sum(part.ticks for part in takewhile(lambda part: isinstance(part, Step) and not part.event, parts))
+
+
+def _ends_moved(parts: Parts) -> bool:
+    """Whether the last phrase is played higher or lower, with nothing after it."""
+    last = parts[-1]
+    return isinstance(last, Loop) and (last.moved != 0 or _ends_moved(last.body))
 
 
 def _turns_on_legato(intro: Parts, loop: Parts) -> bool:

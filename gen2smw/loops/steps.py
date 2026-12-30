@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from gen2smw.score.notation import Event
 
@@ -39,12 +39,25 @@ class Step:
     tempo: int | None = None
     hold: Hold | None = None
 
+    @property
+    def can_move(self) -> bool:
+        """Whether AddmusicK's $FA$02 can play it higher or lower. That doesn't change where slides go.
+
+        Notes that can bend down use $FA$02 themselves.
+        """
+        return not self.hold and (not self.event or not self.event.slides and not self.event.lowered)
+
+    def moved(self, semitones: float) -> Step:
+        """The same note, so much higher. A rest stays as it is."""
+        return replace(self, event=replace(self.event, pitch=self.event.pitch + semitones)) if self.event else self
+
 
 @dataclass(frozen=True)
 class Loop:
     body: Parts
     times: int
     is_double: bool  # [[ ]]
+    moved: int = 0  # how many semitones higher a phrase is played than it's written
     # Whether the search chose it as a phrase. labels.py decides which loops get a number.
     is_phrase: bool = field(default=False, compare=False)
 
@@ -56,8 +69,16 @@ def steps_in(parts: Parts) -> list[Step]:
     """All steps, in the order they play."""
     steps: list[Step] = []
     for part in parts:
-        steps += steps_in(part.body) * part.times if isinstance(part, Loop) else [part]
+        steps += steps_in(move(part.body, part.moved)) * part.times if isinstance(part, Loop) else [part]
     return steps
+
+
+def move(parts: Parts, semitones: float) -> Parts:
+    """The same parts, so much higher."""
+    if not semitones:
+        return parts
+    return tuple(replace(part, body=move(part.body, semitones)) if isinstance(part, Loop) else part.moved(semitones)
+                 for part in parts)
 
 
 def events_in(parts: Parts) -> list[Event]:

@@ -1,5 +1,7 @@
 """Find the phrases that a song repeats.
 
+A phrase that starts with a bar can also be played higher or lower, by $FA$02, if it's about a bar or more.
+
 A phrase is one to four whole bars, a whole section, or at least half of one bar. A part of a bar needs four notes
 or more, a whole bar three, and several bars two. If a phrase is itself something that repeats, like abab, only that
 counts: ab.
@@ -11,10 +13,11 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import product
+from typing import NamedTuple
 
 import numpy as np
 
-from gen2smw.loops.song_steps import Channel, Phrase, SongSteps
+from gen2smw.loops.song_steps import Channel, Phrase, Shape, SongSteps
 from gen2smw.loops.steps import PHRASE_NOTES, Step, common_start, ticks_in
 from gen2smw.score.notation import PHRASE_BARS
 
@@ -36,17 +39,29 @@ class Phrases:
 
 
 def find_phrases(song: SongSteps) -> Phrases:
-    """The phrases that come more than once, and where they can be played."""
+    """The phrases that come more than once, and where they can be played, higher or lower too."""
     phrases = Phrases()
     for channel in song.channels:
         _add_possible(phrases, channel, song)
         _add_tunes(phrases, channel, song)
-    phrases.places = {phrase: starts for phrase, starts in phrases.places.items() if len(starts) > 1}
+    others = _moved_places(phrases, song)
+    phrases.places = {phrase: starts for phrase, starts in phrases.places.items()
+                      if len(starts) > 1 or phrase in others.only_moved}
     _shorten_to_units(phrases, song)
     phrases.places = _all_places(phrases.places, song)
     phrases.only_if_often |= {phrase for phrase, starts in phrases.places.items()
                               if phrase in phrases.missing and _is_rest_of_rhythm(phrase, starts, song)}
+    for phrase, starts in others.places.items():
+        if phrase in phrases.places:
+            phrases.places[phrase] = sorted({*phrases.places[phrase], *starts})
     return phrases
+
+
+class _Moved(NamedTuple):
+    """Where phrases are played higher or lower."""
+
+    places: Places
+    only_moved: set[Phrase]  # the ones that never come again as they are
 
 
 def could_be_phrase(start: np.ndarray, end: np.ndarray, song: SongSteps, anywhere: bool = False) -> np.ndarray:
@@ -96,6 +111,27 @@ def _possible_phrases(channel: Channel, song: SongSteps) -> Iterator[tuple[int, 
                     & could_be_phrase(channel.snapped[start], channel.snapped, song, anywhere=True))
             for end in np.flatnonzero(ends).tolist():
                 yield start, end
+
+
+def _moved_places(phrases: Phrases, song: SongSteps) -> _Moved:
+    """Where each phrase of about a bar or more is also played with a bar, but higher or lower.
+
+    If something never comes again as it is, the first one of all that only differ in that stands for them.
+    """
+    alike: dict[Shape, list[Phrase]] = defaultdict(list)
+    for phrase, starts in phrases.places.items():
+        starts_bar = all(song.snapped[start] % song.bar == 0 for start in starts)
+        if starts_bar and phrase not in phrases.only_if_often and (shape := song.shape(starts[0], len(phrase))):
+            alike[shape].append(phrase)
+    moved = _Moved({}, set())
+    for same in alike.values():
+        repeated = [phrase for phrase in same if len(phrases.places[phrase]) > 1]
+        if not repeated and len(same) > 1:
+            repeated = [min(same, key=phrases.places.get)]
+            moved.only_moved.update(repeated)
+        for phrase in repeated:
+            moved.places[phrase] = [start for other in same if other != phrase for start in phrases.places[other]]
+    return moved
 
 
 def _add_tunes(phrases: Phrases, channel: Channel, song: SongSteps) -> None:

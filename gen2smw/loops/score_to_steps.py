@@ -89,10 +89,11 @@ def _section_steps(section: _Section, score: Score) -> list[Step]:
 
 
 def _cost(event: Event, before: list[Event]) -> int:
-    """How much there is to read. The instrument and gate are only written if one of the notes `before` has another."""
+    """How much there is to read. What one of the notes `before` has too isn't written again."""
     new_instrument = any(event.instrument != other.instrument for other in before)
     new_gate = any(event.gate != other.gate for other in before)
-    return 1 + new_instrument + new_gate + len(event.slides) + len(event.vibrato_changes)
+    new_volume = any(event.instrument == other.instrument and event.volume != other.volume for other in before)
+    return 1 + new_instrument + new_gate + new_volume + len(event.slides) + len(event.vibrato_changes)
 
 
 def _silence(start: int, end: int, score: Score) -> Iterator[Step]:

@@ -22,6 +22,7 @@ from gen2smw.loops.steps import Loop, Parts, Step
 # What it costs to read something, compared with a note
 BRACKETS = 1  # of a loop
 NUMBER = 0.5  # playing a phrase again
+MOVE = 3  # and how much more that is if it's higher or lower
 PART = 1  # and how much more that is for a part of a bar, times how much of the bar is missing
 
 
@@ -46,6 +47,7 @@ class _LoopChoice(NamedTuple):
     is_double: bool  # [[ ]]
     body: _Folded
     phrase: Phrase | None = None  # which one it plays, if it's labeled
+    moved: int = 0  # semitones
 
     @property
     def steps(self) -> int:
@@ -152,15 +154,20 @@ class LabeledSong:
             yield _unlabeled(repeat, body, is_double=False)
 
     def _labeled_loops(self, place: int, end: int) -> Iterator[_LoopChoice]:
+        song = self._bodies.song
         for phrase in self._labeled_at.get(place, ()):
-            body = self._bodies.folded(place, place + len(phrase), allow_double=phrase not in self._flat)
-            cost = self._number_costs[phrase]
+            moved = song.moved(phrase, place)
+            written = next(start for start in self.places[phrase] if not song.moved(phrase, start)) if moved else place
+            body = self._bodies.folded(written, written + len(phrase), allow_double=phrase not in self._flat)
+            cost = self._number_costs[phrase] + (MOVE if moved else 0)
             for times in range(1, self._times_in_a_row(phrase, place, end) + 1):
-                yield _LoopChoice(cost, len(phrase), times, is_double=False, body=body, phrase=phrase)
+                yield _LoopChoice(cost, len(phrase), times, is_double=False, body=body, phrase=phrase, moved=moved)
 
     def _times_in_a_row(self, phrase: Phrase, place: int, end: int) -> int:
-        times = 0
-        while place + len(phrase) <= end and phrase in self._labeled_at.get(place, ()):
+        """How many times a phrase is played right away, each time as high as the first."""
+        first, times = place, 0
+        while place + len(phrase) <= end and self._bodies.song.ids[place:place + len(phrase)] == \
+                self._bodies.song.ids[first:first + len(phrase)] and phrase in self._labeled_at.get(place, ()):
             times += 1
             place += len(phrase)
         return times
@@ -189,8 +196,9 @@ def _fold(steps: tuple[Step, ...], start: int, end: int,
             place += 1
             loop = after_step.loops.get(place)
         else:
-            parts.append(Loop(loop.body.parts, loop.times, loop.is_double, is_phrase=loop.phrase is not None))
-            if loop.phrase is not None:
+            is_phrase = loop.phrase is not None
+            parts.append(Loop(loop.body.parts, loop.times, loop.is_double, loop.moved, is_phrase))
+            if is_phrase:
                 played.append(loop.phrase)
             played += loop.body.played
             played_in_double += loop.body.played  # only a [[ ]] can have labeled phrases in it

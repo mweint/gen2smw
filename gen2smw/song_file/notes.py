@@ -9,11 +9,12 @@ from gen2smw.score.notation import LONGEST_NOTE, Event, Slide
 from gen2smw.song_file.channel_state import ChannelState
 from gen2smw.song_file.note_lengths import best_default, single_length, tied_length
 from gen2smw.song_file.pitches import WrittenPitch
-from gen2smw.song_file.song_facts import Manner, SongFacts
+from gen2smw.song_file.song_facts import NamedSettings, SongFacts, stop_slide
 
 # $EE only goes up. A semitone down and all the way up again leaves room to go down. These words stand for that.
 BEND, UNBEND = "bend", "unbend"
 ALL_THE_WAY_UP = 255  # for $EE
+MOVE = "$FA$02"  # what plays a channel higher or lower than it's written
 LEGATO = "legato"  # on before a note that is held over the loop point, and off again after that
 SLIDE_NOWHERE = "$DD$00$01"  # to the same note, for an $EE that comes before the vibrato has started
 
@@ -21,9 +22,9 @@ SLIDE_NOWHERE = "$DD$00$01"  # to the same note, for an $EE that comes before th
 class NoteWriter:
     """Writes the notes of one channel. The instrument, octave, length and q are only written when they change."""
 
-    def __init__(self, song: SongFacts, manners: list[Manner], state: ChannelState, parts: Parts) -> None:
+    def __init__(self, song: SongFacts, named: list[NamedSettings], state: ChannelState, parts: Parts) -> None:
         self.song = song
-        self.manners = manners  # the octave and q that each instrument's name sets
+        self.set_by_name = named
         self.state = state
         self.named: list[Event] = []  # the notes that come right after an instrument's name
         lengths = [length for event in events_in(parts) for length in _lengths_between_commands(event)]
@@ -36,12 +37,12 @@ class NoteWriter:
         words = []
         if self.needs_preset(event):
             words.append(self.set_preset(event))
+        words += self.volume(event)
         if step.hold and step.hold.has_legato:
             words.append(LEGATO)
         if step.bend:
             words.append(BEND)
-        if event.gate != self.state.gate:
-            words.append(f"q{event.gate}f")
+        words += self.gate(event)
         words += self._pitch_and_slides(event, pitches)
         if not is_last and not step.hold:
             words += self.undo_bend(event, step.unbend)
@@ -79,11 +80,31 @@ class NoteWriter:
         if before and before.instrument == preset.instrument and before.vibrato != preset.vibrato:
             self.state.set_vibrato(preset)
             return preset.vibrato
+        settings = self.set_by_name[preset.instrument]
         is_set_by_name = preset.instrument not in self.song.set_by_channel
-        self.state.set_instrument(preset, self.manners[preset.instrument] if is_set_by_name else None)
+        self.state.set_instrument(preset, settings.manner if is_set_by_name else None, settings.volume)
         self.named.append(event)
-        name = self.song.names[preset.instrument]
-        return name if preset.vibrato == self.song.vibratos[preset.instrument] else f"{name} {preset.vibrato}"
+        words = [self.song.names[preset.instrument]]
+        if event.volume != settings.volume and self.song.stops_slides(preset.instrument):
+            words.append(stop_slide(event.volume))
+            self.state.set_volume(event.volume)
+        if preset.vibrato != self.song.vibratos[preset.instrument]:
+            words.append(preset.vibrato)
+        return " ".join(words)
+
+    def volume(self, event: Event) -> list[str]:
+        """The volume of a note, if it changes."""
+        if event.volume == self.state.volume:
+            return []
+        self.state.set_volume(event.volume)
+        return [f"v{event.volume}"]
+
+    def gate(self, event: Event) -> list[str]:
+        """The q of a note, if it changes."""
+        if event.gate == self.state.gate:
+            return []
+        self.state.set_gate(event.gate)
+        return [f"q{event.gate}f"]
 
     def needs_preset(self, event: Event) -> bool:
         """Whether the instrument or its vibrato has to be written.
@@ -134,13 +155,17 @@ class NoteWriter:
     def _letter(self, pitch: WrittenPitch) -> str:
         """The note's name, after its octave if that changes."""
         before = self.state.octave
-        most_steps = 0 if self.state.after_phrase else 1
-        if before is None or abs(pitch.octave - before) > most_steps:
+        if before is None or abs(pitch.octave - before) > 1:
             return f"o{pitch.octave} {pitch.letter}"
         return _octave_steps(pitch.octave - before) + pitch.letter
 
     def _length(self, ticks: int) -> str:
         return "" if ticks == self.default_length else tied_length(ticks)
+
+
+def move_channel(semitones: int) -> str:
+    """The command that plays a channel so many semitones higher than it's written."""
+    return f"{MOVE}${semitones % 256:02X}"
 
 
 def _commands_at(event: Event) -> list[int]:

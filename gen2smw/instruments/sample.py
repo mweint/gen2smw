@@ -22,7 +22,8 @@ FADE_OUT = 0.005  # seconds
 UPSAMPLING = 8
 FILTERED = 3200  # samples of the recording that can still change the ones before them
 SONG_VOLUME = 255  # AddmusicK's w
-LOUDEST = 255  # AddmusicK's v
+HIGHEST_VOLUME = 255  # AddmusicK's v
+LOUDEST = 327  # as if v went on: $FA$03 makes a sound louder than that, up to the most that the S-DSP can do
 VELOCITY = 0xFC  # what AddmusicK makes of a q that ends in f, as all of ours do
 PAN_CENTER, PAN_SIDE = 0x51, 0x7F  # from AddmusicK's pan table: the middle, and a speaker that gets everything
 SUSTAIN_STEPS = RATE_STEPS[:20]  # faster ones are no use here
@@ -45,6 +46,14 @@ class Loop:
     averages: bool = False  # hold the average tone from then on, and not the one it starts with
 
 
+class TooLoudError(ValueError):
+    """The SNES can't play a sound this loud."""
+
+    def __init__(self, times: float) -> None:
+        super().__init__(f"a sound is {times:.2f} times as loud as the SNES can play it")
+        self.times = times
+
+
 BEST_LOOP = Loop()
 UNLOOPED = Loop(math.inf)
 
@@ -53,7 +62,7 @@ UNLOOPED = Loop(math.inf)
 class Sample:
     data: bytes
     rate: float  # Hz
-    volume: int  # AddmusicK's v
+    volume: int  # AddmusicK's v, but it goes on up to LOUDEST
     sustain_rate: int  # of the S-DSP: how fast it fades while it loops, or 0
     power: float = 0.0  # its average, at the volume it plays
     attack: int = INSTANT
@@ -164,10 +173,17 @@ def volume_in_one_speaker(volume: int) -> int:
     return _nearest_volume(_full_scale(volume), PAN_SIDE)
 
 
+def amplification(volume: float) -> int:
+    """How much $FA$03 has to add, in 256ths, for a volume above AddmusicK's highest v. AddmusicK squares v."""
+    return max(round(256 * ((volume / HIGHEST_VOLUME) ** 2 - 1)), 0)
+
+
 def _stored(wave: np.ndarray, rate: float, loop: int | None = None, sustain_rate: int = 0) -> Sample:
-    """Encode it as loud as it fits, and pick the volume that turns it back down."""
+    """Encode it as loud as it fits, and pick the volume that turns it back down. Raises TooLoudError."""
     peak = abs(wave).max()
-    volume = next((volume for volume in range(1, LOUDEST + 1) if peak * _full_scale(volume) <= PEAK), LOUDEST)
+    if peak * _full_scale(LOUDEST) > PEAK:
+        raise TooLoudError(peak * _full_scale(LOUDEST) / PEAK)
+    volume = next(volume for volume in range(1, LOUDEST + 1) if peak * _full_scale(volume) <= PEAK)
     samples, power = wave * _full_scale(volume), float((wave ** 2).mean())
     return Sample(encode(samples, loop), rate, volume, sustain_rate, power, samples=samples, loop=loop)
 
@@ -178,8 +194,9 @@ def _nearest_volume(full_scale: float, pan: int = PAN_CENTER) -> int:
 
 def _full_scale(volume: int, pan: int = PAN_CENTER) -> float:
     """The sample value that plays at full scale, with the driver's rounding."""
-    level = (VELOCITY * volume >> 8) * SONG_VOLUME >> 8
+    level = (VELOCITY * min(volume, HIGHEST_VOLUME) >> 8) * SONG_VOLUME >> 8
     register = (level * level >> 8) * pan >> 8
+    register += register * amplification(volume) >> 8
     return 2 ** 28 / (127 * register) if register else math.inf
 
 

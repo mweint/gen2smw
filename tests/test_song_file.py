@@ -1,5 +1,5 @@
 from dataclasses import replace
-from itertools import zip_longest
+from itertools import accumulate, zip_longest
 
 import pytest
 
@@ -14,6 +14,7 @@ from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import Speakers
 from gen2smw.score.notation import FULL_GATE, Event, Score, TempoChange, VibratoChange
 from gen2smw.score.notation import Slide as Bend
+from gen2smw.score.volumes import share_instruments
 from gen2smw.song_file.lines import put_in_brackets
 from gen2smw.song_file.size import song_bytes
 from gen2smw.song_file.song_file import write_song_file
@@ -42,6 +43,23 @@ def song_file(*notes: tuple, gates: tuple[int, ...] = (), skips: tuple[range, ..
 def channel(*notes: tuple, gates: tuple[int, ...] = (), skips: tuple[range, ...] = ()) -> list[str]:
     """The lines with notes."""
     return song_file(*notes, gates=gates, skips=skips).split(" /\n")[1].split("\n")[1:-1]
+
+
+def with_volumes(*notes: tuple[int, int, int]) -> list[str]:
+    """The lines of a song with one instrument. Each note is its ticks, pitch and volume."""
+    starts = accumulate((ticks for ticks, _, _ in notes), initial=0)
+    events = [Event(start, ticks, FULL_GATE, 0, pitch, volume=volume)
+              for start, (ticks, pitch, volume) in zip(starts, notes)]
+    score = Score(BAR, BAR // 4, sum(ticks for ticks, _, _ in notes) // BAR, 60, {0: events})
+    return write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"]).splitlines()
+
+
+def test_notes_share_an_instrument_that_only_differs_in_volume() -> None:
+    loud, soft = (replace(ONE, sample=replace(ONE.sample, volume=volume)) for volume in (200, 50))
+    score = Score(BAR, BAR // 4, 1, 60, {0: [Event(48 * number, 48, FULL_GATE, number, 60) for number in range(3)]})
+    shared, instruments, numbers = share_instruments(score, [soft, TWO, loud])
+    assert (instruments, numbers) == ([loud, TWO], [0, 1, 0])
+    assert [(event.instrument, event.volume) for event in shared.channels[0]] == [(0, 50), (1, None), (0, 200)]
 
 
 def test_header_names_the_song_and_its_samples() -> None:
@@ -77,7 +95,7 @@ def test_a_shorter_note_gets_its_own_q() -> None:
 
 def test_a_phrase_is_written_once_and_then_played_by_its_number() -> None:
     phrase = [(48, 0, pitch) for pitch in (60, 62, 64, 72)]
-    assert channel(*phrase, (192, 0, 74), *phrase, (192, 0, 48)) == ["(00)[o4 c d e >c]", "o5 d1", "(00)", "o3 c1"]
+    assert channel(*phrase, (192, 0, 74), *phrase, (192, 0, 48)) == ["(00)[o4 c d e >c]", "d1", "(00)", "o3 c1"]
 
 
 def test_a_phrase_says_which_octave_it_starts_in() -> None:
@@ -249,6 +267,26 @@ def test_an_instrument_that_swells_slides_from_a_quieter_start() -> None:
     assert '"one = @30 v200 (!800,-1) (!801,1,=238)"\n"two = @31 v200 $E8$01$C8 (!800,0)"\n' in text
 
 
+def test_an_instrument_only_turns_off_what_the_one_before_it_leaves_on() -> None:
+    swelling, ringing = replace(ONE, slides=(Slide(0, 0, 0.5), Slide(0, 1, 1))), replace(TWO, release=17)
+    plain = Instrument(Sample(b"3", 32000, 200, 0), 0x0400, 0)
+    text = song_file((96, 0, 60), (96, 1, 60), (96, 2, 60), (96, 2, 62), (192, 0, 60),
+                     sounds=(("one", swelling), ("two", ringing), ("three", plain)))
+    assert '"one   = @30 v200 (!800,-1)"\n"two   = @31 v200 $E8$01$C8 (!801,-1) (!802,3)"\n' in text
+    text = song_file((96, 1, 60), (96, 0, 60), (96, 1, 60), (96, 2, 60),
+                     sounds=(("one", swelling), ("two", ringing), ("three", plain)))
+    assert '"one   = @30 v200 (!800,7) (!800,-1)"\n' in text
+    assert '"three = @32 v200 (!800,0)"\n' in text
+
+
+def test_a_phrase_is_moved_with_a_command_and_the_channel_goes_back_after_it() -> None:
+    def tune(start: int) -> list[tuple[int, int, int]]:
+        return [(24, 0, start + pitch) for pitch in (0, 2, 4, 5, 7, 5, 4, 2)]
+
+    text = song_file(*tune(60), (192, 0, 67), *tune(48), (192, 0, 69), loop=0)
+    assert "(00)[" in text and "\n$FA$02$F4 (00) $FA$02$00\n" in text
+
+
 def test_an_instrument_with_tremolo_turns_it_on_and_its_neighbor_off() -> None:
     trembling = replace(ONE, tremolo=Tremolo(4.0, 48, 0.1))
     text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", trembling), ("two", TWO)))
@@ -258,7 +296,7 @@ def test_an_instrument_with_tremolo_turns_it_on_and_its_neighbor_off() -> None:
 def test_an_intro_is_apart_from_the_loop_but_shares_its_phrases() -> None:
     phrase = [(48, 0, pitch) for pitch in (60, 62, 64, 72)]
     text = song_file(*phrase, (192, 0, 74), *phrase, (192, 0, 48), loop=2 * BAR)
-    assert text.endswith("#0 one l4\n\n(00)[o4 c d e >c]\no5 d1\n\n/\n\n(00)\no3 c1\n")
+    assert text.endswith("#0 one l4\n\n(00)[o4 c d e >c]\nd1\n\n/\n\n(00)\no3 c1\n")
 
 
 def test_a_note_that_is_held_into_the_loop_is_tied_there() -> None:
@@ -291,3 +329,36 @@ def test_a_song_counts_as_a_bit_bigger_than_addmusick_makes_it() -> None:
     looped = [*phrase, *phrase, *((48, 1, pitch) for pitch in range(55, 59)), *phrase]
     # AddmusicK makes 85 and 106 bytes of them.
     assert [song_bytes(song_file(*notes)) for notes in (phrase, looped)] == [88, 120]
+
+
+def test_an_instrument_with_several_volumes_sets_the_usual_one_and_the_others_are_in_the_line() -> None:
+    notes = [(48, pitch, volume) for pitch, volume in ((60, 100), (62, 100), (64, 80), (65, 100))]
+    lines = with_volumes(*notes, (192, 67, 80))
+    assert '"one = @30 v100 o4 q7f"' in lines
+    assert lines[-2:] == ["v100 c d v80 e v100 f", "v80 g1"]  # at the start, the song can come from its end
+
+
+def test_a_phrase_only_sets_its_volume_if_it_can_be_another_one_before_it() -> None:
+    phrase = [(48, pitch, 100) for pitch in (60, 62, 64, 72)]
+    same = with_volumes((192, 72, 100), *phrase, (192, 74, 100), *phrase)
+    assert same[-4:] == ["c1", "(00)[o4 c d e >c]", "d1", "(00)"]
+    other = with_volumes((192, 72, 100), *phrase, (192, 74, 80), *phrase)
+    assert other[-4:] == ["c1", "(00)[v100 o4 c d e >c]", "v80 d1", "(00)"]
+
+
+def test_what_a_short_loop_starts_and_ends_with_is_only_set_before_it() -> None:
+    notes = [(192, 1, 60), (192, 0, 60), (192, 1, 62), (192, 0, 62), (192, 1, 64), *[(24, 0, 60)] * 8]
+    lines = channel(*notes, gates=(7, 7, 7, 7, 7, *[3] * 8))
+    assert (lines[1], lines[-1]) == ("one c1", "one q3f [[c]]8")
+
+
+def test_an_odd_command_is_explained_next_to_its_name() -> None:
+    text = song_file((192, 0, 60, Bend(48, 0, 59.5), Bend(96, 0, 60)), (192, 0, 60))
+    assert '"unbend = $FA$02$00 $EE$00" ; back to normal\n' in text
+
+
+def test_a_sound_that_v_cannot_make_loud_enough_is_amplified() -> None:
+    """AddmusicK squares v, so 1.2 times as much is 1.44 times as loud. A neighbor isn't amplified."""
+    loud = replace(ONE, sample=replace(ONE.sample, volume=306))
+    text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", loud), ("two", TWO)))
+    assert '"one = @30 v255 $FA$03$71"\n"two = @31 v200 $FA$03$00"\n' in text

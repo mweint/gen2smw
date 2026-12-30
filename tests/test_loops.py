@@ -2,7 +2,7 @@ import pytest
 
 from gen2smw.loops.folding import fold
 from gen2smw.loops.steps import Loop, Step, steps_in
-from gen2smw.score.notation import FULL_GATE, Event
+from gen2smw.score.notation import FULL_GATE, Event, Slide
 
 BAR = 192  # ticks
 
@@ -12,8 +12,8 @@ def note(pitch: int, ticks: int = 48) -> Step:
 
 
 def bars(letters: str) -> list[Step]:
-    """Each letter is a bar of four notes."""
-    return [note(10 * ord(letter) + beat) for letter in letters for beat in range(4)]
+    """Each letter is a bar of four notes, with other steps between them than in the other ones."""
+    return [note(beat * (ord(letter) - ord("a") + 1)) for letter in letters for beat in range(1, 5)]
 
 
 def loops(steps: list[Step]) -> list[Loop]:
@@ -71,3 +71,31 @@ def test_a_drum_roll_is_only_a_loop_if_all_of_it_is(times: int, looped: int) -> 
     kick, snare = (Step(12, Event(0, 12, FULL_GATE, drum, 60), 2, 2) for drum in range(2))
     steps = [*[kick, snare] * times, note(1, 24 * (8 - times))]
     assert len(loops(steps)) == looped
+
+
+def test_a_phrase_can_be_played_higher_or_lower() -> None:
+    tune = [note(pitch, 24) for pitch in (60, 62, 64, 65, 67, 65, 64, 62)]
+    lower = [step.moved(-12) for step in tune]
+    steps = [*tune, *bars("a"), *lower, *bars("b")]
+    [parts] = fold([steps], BAR, BAR // 4)
+    assert steps_in(parts) == steps
+    assert [(loop.body, loop.moved) for loop in loops(steps)] == [(tuple(tune), 0), (tuple(tune), -12)]
+
+
+def test_a_phrase_is_written_as_high_as_it_is_first() -> None:
+    """Even if it's played more often higher."""
+    tune = [note(pitch, 24) for pitch in (60, 62, 64, 65, 67, 65, 64, 62)]
+    higher = [step.moved(5) for step in tune]
+    steps = [*tune, *bars("a"), *higher, *bars("b"), *higher, *bars("c")]
+    assert [(loop.body, loop.moved) for loop in loops(steps)] == [(tuple(tune), 0), (tuple(tune), 5), (tuple(tune), 5)]
+
+
+def test_a_phrase_that_slides_is_only_played_as_it_is() -> None:
+    """AddmusicK's $FA$02 doesn't change where slides go."""
+    half = [note(pitch, 24) for pitch in (60, 62, 64)]
+
+    def tune(up: int) -> list[Step]:
+        slide = Step(48, Event(0, 48, FULL_GATE, 0, 65 + up, (Slide(24, 6, 67 + up),)), 3, 2)
+        return [*(step.moved(up) for step in half), slide, *(step.moved(up) for step in half)]
+
+    assert not loops([*tune(0), *bars("a"), *tune(5), *bars("b")])

@@ -69,4 +69,4 @@ def vgm_file(log: Log) -> bytes:
     """A VGM file that makes up for libgme's speed."""
     commands = tuple(Command(round(time / SPEED), port, register, value)
                      for time, port, register, value in log.commands)
-    return vgm.write(Log(commands, round(log.length / SPEED)))
+    return vgm.write(Log(commands, round(log.length / SPEED), speed=log.speed))

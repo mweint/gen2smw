@@ -10,19 +10,22 @@ can go inside the other, but not inside its own kind.
 3. For every try, `shortest` writes the whole song with those phrases labeled, and says how much there is to
    read. It can also loop what `repeats` finds: things that are played several times in a row.
 4. At the end, `growing` lets the phrases go on to the first note that isn't the same everywhere.
+
+A phrase can be played higher or lower than it's written. The first time, it isn't.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from itertools import permutations
+from dataclasses import replace
+from itertools import chain, permutations
 
 from gen2smw.loops.growing import grow_phrases
 from gen2smw.loops.phrases import Places, find_phrases
 from gen2smw.loops.score_to_steps import score_to_steps
-from gen2smw.loops.shortest import BRACKETS, LabeledSong, LoopBodies, number_cost
+from gen2smw.loops.shortest import BRACKETS, MOVE, LabeledSong, LoopBodies, number_cost
 from gen2smw.loops.song_steps import Phrase, SongSteps
-from gen2smw.loops.steps import Parts, Step
+from gen2smw.loops.steps import Loop, Parts, Step, loops_in, move
 from gen2smw.score.notation import Score
 
 
@@ -37,7 +40,20 @@ def find_loops(score: Score) -> list[Parts]:
 def fold(channels: list[list[Step]], bar: int, beat: int) -> list[Parts]:
     """Fold channels, or parts of them, that are steps already. `bar` and `beat` are in ticks."""
     song = SongSteps(channels, bar, beat)
-    return grow_phrases(_Search(song).run().parts(), bar)
+    return _written_as_first_played(grow_phrases(_Search(song).run().parts(), bar))
+
+
+def _written_as_first_played(channels: list[Parts]) -> list[Parts]:
+    """Write every phrase as high as it's played the first time."""
+    first: dict[Parts, int] = {}
+    for loop in chain.from_iterable(map(loops_in, channels)):
+        first.setdefault(loop.body, loop.moved)
+
+    def written(parts: Parts) -> Parts:
+        return tuple(replace(part, body=written(move(part.body, first[part.body])), moved=part.moved - first[part.body])
+                     if isinstance(part, Loop) else part for part in parts)
+
+    return [written(parts) for parts in channels]
 
 
 class _Search:
@@ -73,7 +89,9 @@ class _Search:
         """How much less there is to read if a phrase is played by its number."""
         starts = self.phrases.places[phrase]
         written_out = sum(step.later_cost for step in self.song.steps[starts[0]:starts[0] + len(phrase)])
-        return written_out * (len(starts) - 1) - BRACKETS - number_cost(phrase, self.phrases) * len(starts)
+        moves = sum(self.song.moved(phrase, start) != 0 for start in starts)
+        numbers = number_cost(phrase, self.phrases) * len(starts) + MOVE * moves
+        return written_out * (len(starts) - 1) - BRACKETS - numbers
 
     def _try(self, places: Places) -> None:
         """Label these phrases instead, if that leaves less to read and all of them are played often enough."""
@@ -132,7 +150,9 @@ class _Search:
         Up to a bar can be missing before them, where something else leads in.
         """
         starts = self.best.places[first]
-        follow = self.best.places[second] == [start + len(first) for start in starts]
+        follow = (self.best.places[second] == [start + len(first) for start in starts]
+                  and all(self.song.moved(first, start) == self.song.moved(second, start + len(first))
+                          for start in starts))
         return follow and all(self.song.snapped[start] % self.song.four_bars <= self.song.bar for start in starts)
 
     def _differ_in_last_note(self, first: Phrase, second: Phrase) -> bool:

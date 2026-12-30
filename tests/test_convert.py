@@ -2,10 +2,15 @@ import io
 import random
 import zipfile
 
+import numpy as np
+import pytest
 from build_vgm import A4, A5, DRUMS_ON, KEY_OFF, KEY_ON, SPEAKERS_ON, drum_hit, drum_samples, vgm_file, wait
 from pyodide.ffi import JsBuffer
 
-from gen2smw.convert import convert
+from gen2smw import convert as converting
+from gen2smw.convert import convert, record_as_loud
+from gen2smw.instruments.sample import TooLoudError
+from gen2smw.reading.song import Song
 
 
 def test_a_song_becomes_a_zip_with_its_text_and_samples() -> None:
@@ -20,7 +25,21 @@ def test_a_song_becomes_a_zip_with_its_text_and_samples() -> None:
         lines = files.read("my-song.txt").decode().splitlines()
 
     assert '    "tonea.brr" $FF $E0 $B8 $01 $00 ; @30' in lines  # 16 samples per cycle
-    assert '"tonea = @30 v80 o4 q4f"' in lines
+    assert '"tonea = @30 v114 o4 q4f"' in lines
     assert "w255 t48" in lines
     assert "[[a8. r >a8. r <a8. r a8. r]]4" in lines
     assert "[[c]]16" in lines
+
+
+def test_a_song_is_only_as_loud_as_the_snes_can_play_its_sounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    gains = []
+
+    def record(_: Song, gain: float) -> float:
+        gains.append(gain)
+        if gain > gains[0] / 2:
+            raise TooLoudError(gain / gains[0] * 2)
+        return gain
+
+    monkeypatch.setattr(converting, "record_song", record)
+    noise = np.random.default_rng(1).normal(scale=0.05, size=(32000, 2))
+    assert record_as_loud(Song(1, {}, ()), noise) == pytest.approx(gains[0] / 2)

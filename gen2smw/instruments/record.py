@@ -34,7 +34,7 @@ from gen2smw.instruments.sample import (
     whole,
 )
 from gen2smw.instruments.tremolo import Tremolo
-from gen2smw.instruments.tuning import HIGHEST_MULTIPLIER, HIT_PITCH, PITCH_TOLERANCE, hit_pitch, tune, tune_one_pitch
+from gen2smw.instruments.tuning import HIGHEST_MULTIPLIER, HIT_PITCH, hit_pitch, tune, tune_one_pitch
 from gen2smw.instruments.volume import GONE, STEP, last_above, levels
 from gen2smw.reading import vgm
 from gen2smw.reading.drums import Drum, Hit
@@ -56,6 +56,7 @@ ENDING = 10  # STEPs at the end of a note, over which its volume can still go up
 LARGEST_CLIMB = 9  # how much louder a sound may get during its loop, which can only hold or fade
 SHORTEST_SILENCE = 0.05  # seconds of a held note after the sound has stopped
 RELEASED = 12  # below where the note was let go: it no longer counts as sounding
+SOFTER = 8  # the same for a short ring, which is played by holding the note: longer is too loud, shorter ends too soon
 
 DRUM_LEVEL = 0.45  # volume of a full-scale drum in the emulator (measured)
 DRUM_TOP = 0.8  # highest frequency to keep in a drum / its sample rate
@@ -72,12 +73,14 @@ def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
     top = min(top, _highest_top(notes, recorded.hz))
     seconds = _seconds(notes)
     usual, longest = float(np.median(seconds)), max(seconds)
-    ring = _ring(recorded, usual, max(_longest_ring(notes), RELEASE))
+    ringing = _ringing(recorded, usual, max(_longest_ring(notes), RELEASE))
+    ring = _until_below(ringing, RELEASED)
     speedup = max(note.hz for note in notes) / recorded.hz  # the highest note uses up the sample fastest
     if ring >= RELEASE:  # mostly you hear the ring, which can be nothing like the sound while it's held
         wave = render_note(recorded, usual, max(HELD, longest + ring) + RELEASE)
         made = _fm_sample(recorded, wave, longest + ring, 0.0, speedup, gain, top, loop)
     else:
+        ring = _until_below(ringing, SOFTER)
         wave = _record(recorded, max(HELD, longest))
         made = _fm_sample(recorded, wave, longest, ring, speedup, gain, top, loop)
     if not made:
@@ -145,13 +148,8 @@ def sliding_fm_instrument(notes: list[Note], tuning: float, gain: float, top: fl
                                      (replace(instrument, release=None, ring=0.0), 2))]
     sliding = [replace(option, slides=volume_slides.fit(game, our_levels(option, longest, tuning)[:len(game)], count))
                for option, count in dict.fromkeys(options)]
-    return min((instrument for instrument in sliding if _loudest(instrument) <= LOUDEST),
+    return min((instrument for instrument in sliding if instrument.loudest <= LOUDEST),
                key=lambda instrument: furthest_off(instrument, notes, tuning, gain), default=None)
-
-
-def _loudest(instrument: Instrument) -> float:
-    """The highest v that its slides go to."""
-    return max((slide.share for slide in instrument.slides), default=1) * instrument.sample.volume
 
 
 def tremolo_of(notes: list[Note]) -> Tremolo | None:
@@ -303,9 +301,8 @@ def tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: fl
 
 
 def _true_hz(pitch: int, notes: list[Note], tuning: float) -> float:
-    """How high the notes on a semitone are: what the song's tuning says, unless the chip can't play that."""
-    off = float(np.median([midi(note.hz) - tuning - pitch for note in notes if semitone(note, tuning) == pitch]))
-    return frequency(pitch + tuning + (off if abs(off) > PITCH_TOLERANCE else 0))
+    """How high the notes on a semitone are. The chip can't play them exactly in tune."""
+    return frequency(float(np.median([midi(note.hz) for note in notes if semitone(note, tuning) == pitch])))
 
 
 def _record(note: Note, held: float) -> np.ndarray:
@@ -340,15 +337,18 @@ def _samples_until_gone(level: np.ndarray, sample: Sample) -> float:
     return (last_above(level, GONE) + 1) * STEP * sample.rate
 
 
-def _ring(note: Note, held: float, longest: float) -> float:
-    """Seconds until a note that was held this long is RELEASED, up to `longest`."""
+def _ringing(note: Note, held: float, longest: float) -> np.ndarray:
+    """How loud a note that was held this long is after that, compared with then. It's silent if it was before."""
     held = max(held, SHORTEST_RING_HELD)
     level = levels(render_note(note, held, held + longest))
     ringing = level[round(held / STEP) - 1:]
-    fallen = np.flatnonzero(ringing < ringing[0] - RELEASED)
-    if len(fallen):
-        return float(fallen[0]) * STEP
-    return longest if ringing[0] > level.max() - SILENT else 0.0
+    return ringing - ringing[0] if ringing[0] > level.max() - SILENT else np.array([0.0, -math.inf])
+
+
+def _until_below(ringing: np.ndarray, decibels: float) -> float:
+    """Seconds until it's this much softer, or as long as there is."""
+    fallen = np.flatnonzero(ringing < -decibels)
+    return float(fallen[0] if len(fallen) else len(ringing) - 1) * STEP
 
 
 def _middle(notes: list[Note]) -> Note:

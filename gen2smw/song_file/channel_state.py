@@ -8,7 +8,11 @@ from gen2smw.song_file.song_facts import Manner, Preset, SongFacts
 
 
 class ChannelState:
-    """What a note doesn't have to say again. None is for what it does have to say. Only the methods change this."""
+    """What a note doesn't have to say again. None is for what it does have to say. Only the methods change this.
+
+    AddmusicK reads the octave and q from top to bottom, also in loops. So after a phrase that is only played by its
+    number, they're still what they were before that.
+    """
 
     def __init__(self, song: SongFacts, parts: Parts) -> None:
         manners = {song.manner_of(event) for event in events_in(parts)}
@@ -20,14 +24,14 @@ class ChannelState:
         self.preset: Preset | None = None
         self.octave: int | None = None
         self.gate: int | None = FULL_GATE
-        self.after_phrase = False  # which makes > and < hard to follow
+        self.volume: int | None = None  # it also is None if all notes of the instrument have the same
         self.line_instruments: set[int] = set()  # the ones in this line so far
         self.after_several = False  # whether the line or phrase before has several instruments
 
-    def set_instrument(self, preset: Preset, manner: Manner | None) -> None:
+    def set_instrument(self, preset: Preset, manner: Manner | None, volume: int | None) -> None:
         """After an instrument's name. That sets a manner too, unless the channel does."""
         self.preset = preset
-        self.after_phrase = False
+        self.volume = volume
         self.after_several = False
         if manner:
             self.set_manner(manner)
@@ -39,6 +43,12 @@ class ChannelState:
     def set_manner(self, manner: Manner) -> None:
         self.octave, self.gate = manner
 
+    def set_gate(self, gate: int) -> None:
+        self.gate = gate
+
+    def set_volume(self, volume: int) -> None:
+        self.volume = volume
+
     def forget_preset(self) -> None:
         self.preset = None
 
@@ -47,7 +57,6 @@ class ChannelState:
         self.preset = preset
         self.gate = gate
         self.octave = octave
-        self.after_phrase = False
         self.line_instruments.add(preset.instrument)
         self.after_several = False
 
@@ -59,10 +68,13 @@ class ChannelState:
         """Forget what isn't the same when the song comes back to the / in a channel with these parts."""
         self.end_line()
         self.preset = self.song.preset_at_loop(parts)
+        last = events_in(parts)[-1]
         if self.song.loop and self.has_several_octaves:
             self.octave = None
-        if self.gate != events_in(parts)[-1].gate:
+        if self.gate != last.gate:
             self.gate = None
+        if self.volume != last.volume:
+            self.volume = None
 
     def start_loop(self, body: Parts, has_label: bool) -> None:
         """Forget what can be different when the loop is played again. With a label, that can be elsewhere."""
@@ -77,6 +89,11 @@ class ChannelState:
                 self.gate = None
         if events[0].gate != events[-1].gate:
             self.gate = None
+        if self.song.manner_of(events[0]).octave != self.song.pitches_of(events[-1])[-1].octave:
+            self.octave = None
+        volumes = self.song.volumes_before[body] if has_label else {events[-1].volume}
+        if volumes != {self.volume}:
+            self.volume = None
 
         presets = self.song.presets_before[body]
         # A phrase that starts with the preset that is set now doesn't name it. It's set before the phrase elsewhere,
@@ -85,30 +102,24 @@ class ChannelState:
         needs_preset = has_label and is_right and body not in self.song.preset_changers
         if len(presets) == 1:
             self.preset = next(iter(presets))
-        elif not needs_preset:
+        elif not needs_preset and self.preset != self.song.preset_after(events[-1]):
             self.preset = None
 
-    def end_loop(self, body: Parts, has_label: bool, is_written_out: bool) -> None:
+    def end_loop(self, body: Parts, is_written_out: bool) -> None:
         """After the notes of a loop, or after the number of a phrase."""
         events = events_in(body)
         instruments = instruments_in(body)
         if events:
             self.preset = self.song.preset_after(events[-1])
+            self.volume = events[-1].volume
         if is_written_out:
             self.after_several = False
             self.line_instruments = instruments
-        else:
-            self.after_several = len(instruments) > 1
-            self.line_instruments |= instruments
-        if has_label:
-            self._end_phrase(body)
-
-    def _end_phrase(self, body: Parts) -> None:
-        """Forget what isn't as in the phrase's last note. After a melody, that's also the octave, to be clear."""
-        events = events_in(body)
-        is_melody = self.has_several_octaves and len({event.pitch for event in events}) > 1
-        if is_melody or self.octave != self.song.pitches_of(events[-1])[-1].octave:
+            return
+        self.after_several = len(instruments) > 1
+        self.line_instruments |= instruments
+        # What the phrase ends with isn't set here, but it's easy to think that it is.
+        if self.octave != self.song.pitches_of(events[-1])[-1].octave:
             self.octave = None
         if self.gate != events[-1].gate:
             self.gate = None
-        self.after_phrase = True

@@ -60,10 +60,10 @@ def _steps_beside(play: _Play, room: int, forward: bool) -> tuple[Step, ...]:
     if play.loop.times > 1:
         return ()
     for part in play.after if forward else reversed(play.before):
-        if isinstance(part, Loop) or part.ticks > room:
+        if isinstance(part, Loop) or part.ticks > room or play.loop.moved and not part.can_move:
             break
         room -= part.ticks
-        steps.append(part)
+        steps.append(part.moved(-play.loop.moved))
     return tuple(steps)
 
 

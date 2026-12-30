@@ -30,6 +30,7 @@ FOLLOW = 3  # the speed for the pitch of the third square wave
 PERIODS = 16, 32, 64  # of the square waves that are as fast as the other speeds
 NOISE_BITS = 16  # how many bits it takes for a buzz to come back
 
+NEAR = 0.01  # share; a PAL console's chip is this much slower
 HIGHEST = 13000  # Hz; games go above this to silence a square wave
 
 
@@ -89,7 +90,7 @@ def read_sound(registers: Sequence[int], voice: int) -> tuple[Waveform, float]:
 
 def is_melodic(waveform: Waveform, hz: float) -> bool:
     """Whether a sound has a pitch that the composer chose. A buzz at one of the chip's own speeds is more of a drum."""
-    is_own_speed = hz in [_frequency(waveform, period) for period in PERIODS]
+    is_own_speed = any(abs(hz / _frequency(waveform, period) - 1) < NEAR for period in PERIODS)
     return waveform == Waveform.SQUARE or waveform == Waveform.BUZZ and not is_own_speed
 
 

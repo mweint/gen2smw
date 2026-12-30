@@ -43,6 +43,13 @@ class Manner(NamedTuple):
         return f"o{self.octave} q{self.gate}f"
 
 
+class NamedSettings(NamedTuple):
+    """What an instrument's name sets for the notes after it."""
+
+    manner: Manner
+    volume: int | None  # None if all its notes have the same
+
+
 class SongFacts:
     """The song, and what there is to know about all of it. None of this changes while it's written."""
 
@@ -69,25 +76,24 @@ class SongFacts:
                              if {VIBRATO_OFF} != {self.vibratos[event.instrument], self.preset_of(event).vibrato,
                                                   *self.vibrato_changes(event)}}
         self.fractions = self._usual_fractions()  # that the instruments' names set
-        self.set_fraction = self._instruments_that_set_fraction()
-        self.codes = [instrument_codes(instrument, score.tick, self._is_near_release(number))
-                      for number, instrument in enumerate(instruments)]
+        self.instruments_before = self._instruments_before()  # what one of those sets stays until another sets its own
+        self.set_fraction = {number for number, before in enumerate(self.instruments_before)
+                             if any(self.fractions[other] for other in (number, *before))}
+        self.codes = [instrument_codes(instrument, score.tick) for instrument in instruments]
         self.tremolos = [_tremolo_command(instrument, score.tick) for instrument in instruments]
         self.set_by_channel = self._instruments_set_by_channel()
         self.presets_before: dict[Parts, set[Preset | None]] = {}  # what can be set when a loop with this body starts
+        self.volumes_before: dict[Parts, set[int | None]] = {}
         self.preset_changers: set[Parts] = set()  # what is looped but ends with another preset than it starts with
         for parts in channels:
             intro, loop = self.intro_and_loop(parts)
-            self._follow_presets(intro, self.opening_preset(parts))
-            self._follow_presets(loop, self.preset_at_loop(parts))
+            self._follow(intro, self.opening_preset(parts), None)
+            self._follow(loop, self.preset_at_loop(parts), None)
 
-    def in_same_channels(self, number: int) -> set[int]:
-        """This instrument and all others in its channels. What one sets there stays until another sets its own."""
-        return set().union(*(channel for channel in self.channel_instruments if number in channel))
-
-    def _is_near_release(self, number: int) -> bool:
-        """Whether an instrument with a release is in the same channels."""
-        return any(self.instruments[neighbor].release for neighbor in self.in_same_channels(number))
+    def stops_slides(self, number: int) -> bool:
+        """Whether an instrument has to stop the volume slides of the one before it, which v doesn't."""
+        slide_before = any(self.instruments[other].slides for other in self.instruments_before[number])
+        return slide_before and not self.instruments[number].slides
 
     def pitches_of(self, event: Event) -> list[WrittenPitch]:
         return written_pitches(event, self.instruments[event.instrument])
@@ -179,15 +185,14 @@ class SongFacts:
         return [fractions.most_common(1)[0][0] if instrument.fraction and fractions else 0
                 for instrument, fractions in zip(self.instruments, used)]
 
-    def _instruments_that_set_fraction(self) -> set[int]:
-        """The instruments with an $EE of their own, and those that come right after one of them."""
-        tuned = {number for number, fraction in enumerate(self.fractions) if fraction}
-        after = set(tuned)
+    def _instruments_before(self) -> list[set[int]]:
+        """The other instruments that come right before each one, also where the song loops."""
+        before: list[set[int]] = [set() for _ in self.instruments]
         for parts in self.channels:
             events, looped = events_in(parts), events_in(self.intro_and_loop(parts)[1])
-            after |= {event.instrument for before, event in pairwise([*events, *looped[:1]])
-                      if before.instrument in tuned}
-        return after
+            for event, after in pairwise([*events, *looped[:1]]):
+                before[after.instrument].add(event.instrument)
+        return [others - {number} for number, others in enumerate(before)]
 
     def _instruments_set_by_channel(self) -> set[int]:
         """The instruments whose octave and q are set at the start of the channel, not by their name.
@@ -204,18 +209,25 @@ class SongFacts:
                 by_name |= instruments
         return by_channel - by_name
 
-    def _follow_presets(self, parts: Parts, preset: Preset | None) -> None:
-        """Fill in `presets_before`. `preset` is what is set before these parts."""
+    def _follow(self, parts: Parts, preset: Preset | None, volume: int | None) -> None:
+        """Fill in `presets_before` and `volumes_before`. `preset` and `volume` are set before these parts."""
         for part in parts:
             events = events_in((part,))
-            after = self.preset_after(events[-1]) if events else preset
+            before = preset, volume
+            after = (self.preset_after(events[-1]), events[-1].volume) if events else before
             if isinstance(part, Loop):
-                if part.times > 1 and events and after != self.preset_of(events[0]):
+                if part.times > 1 and events and after[0] != self.preset_of(events[0]):
                     self.preset_changers.add(part.body)
-                for before in [preset, after][:part.times]:
-                    self.presets_before.setdefault(part.body, set()).add(before)
-                    self._follow_presets(part.body, before)
-            preset = after
+                for each_turn in [before, after][:part.times]:
+                    self.presets_before.setdefault(part.body, set()).add(each_turn[0])
+                    self.volumes_before.setdefault(part.body, set()).add(each_turn[1])
+                    self._follow(part.body, *each_turn)
+            preset, volume = after
+
+
+def stop_slide(volume: int) -> str:
+    """The command that stops a slide of the volume, and sets that."""
+    return f"$E8$01${volume:02X}"
 
 
 def _instrument_lines(instruments: list[Instrument], samples: list[str]) -> list[str]:

@@ -4,7 +4,7 @@ import pytest
 from build_vgm import A4, A5, DRUMS_ON, KEY_OFF, KEY_ON, SPEAKERS_ON, drum_hit, drum_samples, fm, vgm_file, wait
 
 from gen2smw.instruments.tuning import HIT_PITCH, hit_pitch
-from gen2smw.reading import drums, fm_notes, vgm
+from gen2smw.reading import drums, fm_notes, vgm, ym2612
 from gen2smw.reading.song import read_song
 from gen2smw.reading.vgm import Command, Log
 from gen2smw.reading.ym2612 import Speakers
@@ -12,7 +12,7 @@ from gen2smw.reading.ym2612 import Speakers
 
 @pytest.mark.parametrize(("file", "reason"), [
     (b"RIFF", "not a VGM file"),
-    (vgm_file(b"", clock=7600489), "only NTSC"),
+    (vgm_file(b"", clock=8053975), "isn't a Genesis's"),
     (vgm_file(b"\xb2\x00\x00"), "32X"),
     (vgm_file(b"\x90" + bytes(4)), "streamed"),
 ])
@@ -39,6 +39,13 @@ def test_a_note_has_its_length_and_pitches() -> None:
     [note] = fm_notes.read(log)
     assert (note.voice, note.start, note.end) == (0, 0, 2 * vgm.RATE)
     assert [(time, round(fm_notes.midi(hz))) for time, hz in note.pitches] == [(0, 69), (vgm.RATE, 81)]
+
+
+def test_a_pal_console_plays_a_little_lower() -> None:
+    ntsc, pal = (vgm.read(vgm_file(SPEAKERS_ON + A4 + KEY_ON + wait(1), clock)) for clock in (ym2612.CLOCK, 7600489))
+    [in_tune], [lower] = fm_notes.read(ntsc), fm_notes.read(pal)
+    assert fm_notes.midi(in_tune.hz) - fm_notes.midi(lower.hz) == pytest.approx(0.16, abs=0.01)
+    assert vgm.read(vgm.write(pal)).speed == pal.speed
 
 
 def test_a_note_knows_what_cuts_it_off() -> None:

@@ -95,7 +95,8 @@ def _states(log: Log) -> dict[int, list[_State]]:
         changed, kind = sn76489.voice_and_kind(register)
         noise_too = (changed, kind) == (THIRD_SQUARE, PITCH) and sn76489.noise_follows(registers)
         for voice in (changed, NOISE_VOICE) if noise_too else (changed,):
-            waveform, hz = sn76489.read_sound(registers, voice)
+            waveform, ntsc_hz = sn76489.read_sound(registers, voice)
+            hz = ntsc_hz * log.speed
             volume = SILENT if hz > sn76489.HIGHEST else registers[sn76489.register_of(voice, VOLUME)]
             pitch_set = time if kind == PITCH else states[voice][-1].pitch_set
             states[voice].append(_State(time, waveform, hz, volume, pitch_set))

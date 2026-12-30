@@ -95,6 +95,7 @@ class Event:
     vibrato: VibratoChange | None = None  # one that it waits for, instead of its instrument's
     vibrato_changes: tuple[VibratoChange, ...] = ()  # after its first vibrato has started
     tempo: int | None = None  # that it's played in, if it has vibrato and the song changes its tempo
+    volume: int | None = None  # AddmusicK's v, if not all notes of its instrument have the same
 
     @property
     def pitches(self) -> list[float]:

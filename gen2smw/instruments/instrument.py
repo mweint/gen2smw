@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments.envelope import curves
-from gen2smw.instruments.sample import Sample, decibels_per_second, volume_in_one_speaker
+from gen2smw.instruments.sample import (
+    HIGHEST_VOLUME,
+    Sample,
+    amplification,
+    decibels_per_second,
+    volume_in_one_speaker,
+)
 from gen2smw.instruments.slides import Slide, volume
 from gen2smw.instruments.tremolo import Tremolo, strength
 from gen2smw.instruments.tuning import HIT_PITCH, RECORDED_PITCH, WEAKEST, dsp_pitch, vibrato_strength
@@ -43,8 +49,27 @@ class Instrument:
 
     @property
     def volume(self) -> int:
-        """AddmusicK's v."""
+        """Its volume without slides, as in its sample. That's AddmusicK's v if it doesn't have to be amplified."""
         return self.sample.volume if self.speakers == Speakers.BOTH else volume_in_one_speaker(self.sample.volume)
+
+    @property
+    def loudest(self) -> float:
+        """The highest volume it gets to."""
+        return self.volume * max((slide.share for slide in self.slides), default=1)
+
+    @property
+    def without_volume(self) -> Instrument:
+        """What it has in common with those that only differ in volume. Slides have the volume in them, so none do."""
+        return self if self.slides else replace(self, sample=replace(self.sample, volume=0, power=0.0))
+
+    @property
+    def amplification(self) -> int:
+        """What $FA$03 adds to its volume, in 256ths, if v can't make it loud enough."""
+        return amplification(self.loudest)
+
+    def written_volume(self, volume: float) -> int:
+        """AddmusicK's v for a volume, if $FA$03 makes the loudest one possible."""
+        return min(round(volume * min(HIGHEST_VOLUME / self.loudest, 1)), HIGHEST_VOLUME)
 
     @property
     def power(self) -> float:

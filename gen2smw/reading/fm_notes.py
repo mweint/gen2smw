@@ -105,7 +105,7 @@ def frequency(midi_note: float) -> float:
 
 def read(log: Log) -> list[Note]:
     """All notes that you can hear: they aren't cut off right away, and they're in a speaker."""
-    chip = _Chip()
+    chip = _Chip(log.speed)
     for command in log.commands:
         chip.run(command)
     chip.stop(log.length)
@@ -123,8 +123,9 @@ def read(log: Log) -> list[Note]:
 class _Chip:
     """Follows the chip's registers and collects the notes it plays."""
 
-    def __init__(self) -> None:
+    def __init__(self, speed: float) -> None:
         self.notes: list[Note] = []
+        self._speed = speed  # of the chip, compared with an NTSC console's
         self._registers = [0] * 256, [0] * 256  # one list per port
         for registers in self._registers:
             registers[ym2612.PANNING:ym2612.PANNING + 3] = [Speakers.BOTH] * 3  # how the chip starts
@@ -173,11 +174,15 @@ class _Chip:
         changed = registers[register] != value
         registers[register] = value
         if register == ym2612.PITCH_LOW + place:
-            self._set_pitch(time, voice, *ym2612.read_pitch(registers, place))
+            self._set_pitch(time, voice, *self._read_pitch(port, place))
         elif port == 0 and register - ym2612.PITCH_LOW in ym2612.OPERATOR_PLACES:
             self._set_operator_pitch(time, register - ym2612.PITCH_LOW)
         elif changed and register not in ym2612.PITCH_REGISTERS and voice in self._held:
             self._changed.setdefault(voice, time)
+
+    def _read_pitch(self, port: int, place: int) -> Pitch:
+        octave, hz = ym2612.read_pitch(self._registers[port], place)
+        return octave, hz * self._speed
 
     def _set_pitch(self, time: int, voice: int, octave: int, hz: float) -> None:
         before = self._own_pitches()
@@ -197,7 +202,7 @@ class _Chip:
     def _set_operator_pitch(self, time: int, place: int) -> None:
         before = self._own_pitches()
         operator = ym2612.OPERATOR_PLACES.index(place)
-        self._operator_pitches[operator] = ym2612.read_pitch(self._registers[0], place)
+        self._operator_pitches[operator] = self._read_pitch(0, place)
         self._check_operator_pitches(time, before)
 
     def _own_pitches(self) -> tuple[Pitch, ...]:

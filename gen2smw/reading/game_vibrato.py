@@ -11,7 +11,7 @@ import numpy as np
 from gen2smw.reading import vibrato
 from gen2smw.reading.fm_notes import Note, Pitches
 from gen2smw.reading.sn76489 import SquarePatch
-from gen2smw.reading.vgm import FRAME, RATE
+from gen2smw.reading.vgm import FRAME, PAL_FRAME, RATE
 from gen2smw.reading.vibrato import ROUNDING, Swing, Vibrato, Wave
 from gen2smw.reading.ym2612 import Patch
 
@@ -68,7 +68,7 @@ def _frame_length(moving: list[Pitches]) -> float:
     """How often the game changes a pitch, in log steps. Not every game does that as often as the screen's frames."""
     times = [np.array([time for time, _ in pitches[1:]], float) for pitches in moving]
     gaps = np.concatenate([np.diff(changes) for changes in times])
-    usual = [gap for gap in gaps if abs(gap / FRAME - 1) < FRAME_SPREAD]
+    usual = [gap for gap in gaps if FRAME * (1 - FRAME_SPREAD) < gap < PAL_FRAME * (1 + FRAME_SPREAD)]
     about = float(np.median(usual)) if usual else FRAME
     long = sorted((changes for changes in times if len(changes) >= LONG_PATH), key=len, reverse=True)[:MOST_LONG_PATHS]
     if not long:

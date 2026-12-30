@@ -9,7 +9,8 @@ from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.slides import Slide
 
 FIRST_CODE = 800
-AT_KEY_ON, LATER, AT_KEY_OFF, NEVER = -1, 1, 3, 0  # when to run a code
+AT_KEY_ON, LATER, AT_KEY_OFF = -1, 1, 3  # when to run a code
+NO_LATER, NO_KEY_ON, NONE = 7, 8, 0  # what turns off the codes for later or key off, the ones for key on, or both
 OWN_ENVELOPE = "$F4$09"  # the command for it
 LONGEST_SLIDE = 255  # ticks
 
@@ -20,12 +21,12 @@ class Code(NamedTuple):
     when: str
 
 
-def instrument_codes(instrument: Instrument, tick: float, others_release: bool) -> list[Code]:
-    """What to run for an instrument. `others_release` is whether its channels have instruments with a release."""
+def instrument_codes(instrument: Instrument, tick: float) -> list[Code]:
+    """What to run for an instrument."""
     codes = []
     if instrument.slides:
         start, first, *later = instrument.slides
-        restore = f"{OWN_ENVELOPE} " if instrument.release or others_release else ""
+        restore = f"{OWN_ENVELOPE} " if instrument.release else ""
         codes.append(Code("when a note starts: its volume, and where that slides to",
                           f"{restore}v{_volume(instrument, start)} {_slide(instrument, first, tick)}", str(AT_KEY_ON)))
         codes += [Code("later in a note: where the volume slides to then", _slide(instrument, slide, tick),
@@ -59,9 +60,19 @@ def write_codes(codes: list[list[Code]]) -> list[str]:
     return lines
 
 
-def run_codes(codes: list[Code], numbers: dict[str, int]) -> list[str]:
-    """The commands that turn an instrument's codes on, or off if it has none."""
-    return [f"(!{numbers[code.commands]},{code.when})" for code in codes] or [f"(!{FIRST_CODE},{NEVER})"]
+def run_codes(codes: list[Code], numbers: dict[str, int], codes_before: list[list[Code]]) -> list[str]:
+    """The commands that turn an instrument's codes on, and off what the instruments before it leave on.
+
+    AddmusicK keeps one code for when a note starts, and one for later.
+    """
+    left_on = {_is_at_key_on(code) for each in codes_before for code in each} - {*map(_is_at_key_on, codes)}
+    turn_off = {(True, False): NONE, (True,): NO_KEY_ON, (False,): NO_LATER}.get(tuple(sorted(left_on, reverse=True)))
+    return [*([] if turn_off is None else [f"(!{FIRST_CODE},{turn_off})"]),
+            *(f"(!{numbers[code.commands]},{code.when})" for code in codes)]
+
+
+def _is_at_key_on(code: Code) -> bool:
+    return code.when == str(AT_KEY_ON)
 
 
 def _slide(instrument: Instrument, slide: Slide, tick: float) -> str:
@@ -72,4 +83,4 @@ def _slide(instrument: Instrument, slide: Slide, tick: float) -> str:
 
 
 def _volume(instrument: Instrument, slide: Slide) -> int:
-    return round(instrument.volume * slide.share)
+    return instrument.written_volume(instrument.volume * slide.share)
