@@ -14,33 +14,36 @@ import numpy as np
 
 from gen2smw.loops.steps import Parts, steps_in
 from gen2smw.score.notation import Score, tick_seconds
+from gen2smw.song_file.codes import AT_KEY_ON
 from gen2smw.song_file.song_facts import VIBRATO_OFF, SongFacts
 
 # Milliseconds that AddmusicK needs for these on one tick, as measured in ports
-EACH_TICK = 3.5  # whatever is played
+EACH_TICK, CHANNEL = 0.8, 0.35  # whatever is played
 NOTE = 0.9
-OTHER_INSTRUMENT, OTHER_VIBRATO = 1.7, 0.5
-CODE = 0.8  # that runs when a note starts
 VIBRATO, TREMOLO = 0.4, 0.35  # on every tick of a note
+CODE = 0.15  # to run one, whatever is in it
+COMMANDS = {"@": 0.7, "v": 0.15, "y": 0.15, "$DE": 0.2, "$DF": 0.1, "$E5": 0.2, "$FD": 0.1, "$E8": 0.4, "$ED": 0.9,
+            "$EE": 0.15, "$F4": 0.9, "$FA": 0.2, "(!": 0.25}  # by how they start; o and q take no time
 LATEST = 2  # ticks
 SELDOM = 4.0  # seconds; if it's longer than that until AddmusicK leaves out the next tick, you don't hear it
 
 
-def late_channels(song: SongFacts, score: Score) -> list[int]:
+def late_channels(song: SongFacts, score: Score, words: dict[str, str]) -> list[int]:
     """How many ticks each channel has to be late, which is 0 for all of them if AddmusicK can keep up without that.
 
     They're late in the loop of the song, or in all of a song that ends. One is always on time, so the loop doesn't get
-    longer.
+    longer. `words` has the commands that the instruments' names stand for.
     """
     tick = 1000 * tick_seconds(max([score.tempo, *(change.tempo for change in score.tempo_changes)]))
     channels = [loop or intro for intro, loop in map(song.intro_and_loop, song.channels)]
-    work = [_work(song, parts) for parts in channels]
+    work = [_work(song, parts, words) for parts in channels]
+    each = EACH_TICK + CHANNEL * len(channels)
     late = [0] * len(channels)
-    if not _is_uneven(EACH_TICK + sum(work), tick):
+    if not _is_uneven(each + sum(work), tick):
         return late
 
     def behind(late: list[int]) -> float:
-        return _behind(EACH_TICK + sum(map(np.roll, work, late)), tick)
+        return _behind(each + sum(map(np.roll, work, late)), tick)
 
     able = [number for number, parts in enumerate(channels) if _can_be_late(song, parts)]
     while True:  # as long as it helps to change one more channel
@@ -52,7 +55,7 @@ def late_channels(song: SongFacts, score: Score) -> list[int]:
         late = best
 
 
-def _work(song: SongFacts, parts: Parts) -> np.ndarray:
+def _work(song: SongFacts, parts: Parts, words: dict[str, str]) -> np.ndarray:
     """What a channel needs on each tick, in ms."""
     steps = [step for step in steps_in(parts) if not step.is_skip]
     work, start, before = np.zeros(sum(step.ticks for step in steps)), 0, None
@@ -60,15 +63,24 @@ def _work(song: SongFacts, parts: Parts) -> np.ndarray:
         end = start + step.ticks
         if step.event:
             number, vibrato, _ = song.preset_of(step.event)
-            work[start] += NOTE + CODE * bool(song.codes[number])
-            if before is None or number != before.instrument:
-                work[start] += OTHER_INSTRUMENT
-            elif vibrato != before.vibrato:
-                work[start] += OTHER_VIBRATO
+            name = words[song.names[number]] if before is None or number != before.instrument else ""
+            work[start] += NOTE + _time(name) + _codes_at_key_on(song, number)
+            if vibrato not in name and (before is None or vibrato != before.vibrato):
+                work[start] += _time(vibrato)
             work[start:end] += VIBRATO * (vibrato != VIBRATO_OFF) + TREMOLO * bool(song.instruments[number].tremolo)
             before = song.preset_after(step.event)
         start = end
     return work
+
+
+def _codes_at_key_on(song: SongFacts, number: int) -> float:
+    """What AddmusicK needs for the codes that it runs when a note of an instrument starts, in ms."""
+    return sum(CODE + _time(code.commands) for code in song.codes[number] if code.when == str(AT_KEY_ON))
+
+
+def _time(commands: str) -> float:
+    """What AddmusicK needs for these commands, in ms."""
+    return sum(time for command in commands.split() for start, time in COMMANDS.items() if command.startswith(start))
 
 
 def _behind(work: np.ndarray, tick: float) -> float:

@@ -550,18 +550,23 @@ def test_a_sound_that_v_cannot_make_loud_enough_is_amplified() -> None:
     assert '"one = @30 v255 $FA$03$71"\n"two = @31 v200 $FA$03$00"\n' in text
 
 
-def song_of_six(tempo: int, change: int) -> str:
+def song_of_six(tempo: int, change: int, release: int | None = 17) -> str:
     """A song whose six channels all play another instrument every so many ticks."""
     channels = {number: [Event(start, change, FULL_GATE, start // change % 2, 60 + number)
                          for start in range(0, 2 * BAR, change)] for number in range(6)}
     score = Score(BAR, BAR // 4, 2, tempo, channels)
-    return write_song_file(Tags(), "folder", score, find_loops(score), [replace(ONE, release=17), TWO], ["one", "two"])
+    return write_song_file(Tags(), "folder", score, find_loops(score), [replace(ONE, release=release), TWO],
+                           ["one", "two"])
 
 
 def test_some_channels_are_late_if_addmusick_cannot_start_all_notes_at_once() -> None:
     fast, slow = (re.findall("/ r=(.) ; a bit late, so that AddmusicK has time to start all notes\n", text)
                   for text in (song_of_six(tempo=61, change=48), song_of_six(tempo=30, change=48)))
-    assert (sorted(fast), slow) == (["1", "1", "2"], [])
+    assert (sorted(fast), slow) == (["1", "2"], [])
+
+
+def test_all_channels_are_on_time_if_addmusick_needs_little_for_their_instruments() -> None:
+    assert "a bit late" not in song_of_six(tempo=61, change=48, release=None)
 
 
 def test_a_channel_that_holds_a_note_where_the_song_loops_is_not_late() -> None:
@@ -569,6 +574,6 @@ def test_a_channel_that_holds_a_note_where_the_song_loops_is_not_late() -> None:
     busy = {number: [Event(start, 12, FULL_GATE, start // 12 % 2, 60) for start in range(0, 2 * BAR, 12)]
             for number in range(2, 8)}
     score = Score(BAR, BAR // 4, 2, 61, held | busy)
-    text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE, TWO], ["one", "two"])
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [replace(ONE, release=17), TWO], ["one", "two"])
     late = [line for line in text.splitlines() if "a bit late" in line]
     assert late and not any(line.startswith(("#0", "#1")) for line in late)

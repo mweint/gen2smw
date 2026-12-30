@@ -9,7 +9,6 @@ from gen2smw.reading.vgm import Tags
 from gen2smw.score.notation import Score
 from gen2smw.song_file.channels import write_channels
 from gen2smw.song_file.codes import write_codes
-from gen2smw.song_file.late_channels import late_channels
 from gen2smw.song_file.macros import FIRST_INSTRUMENT, write_macros
 from gen2smw.song_file.song_facts import SongFacts
 
@@ -18,7 +17,7 @@ def write_song_file(tags: Tags, folder: str, score: Score, channels: list[Parts]
                     names: list[str]) -> str:
     """The whole song file. `folder` holds the samples, and `names` are for the instruments."""
     song = SongFacts(score, channels, instruments, names)
-    channel_lines, words = write_channels(song, late_channels(song, score))
+    channel_lines, words = write_channels(song, score)
     macros, comments = write_macros(song, words)
     channel_sections = [line for number, lines in enumerate(channel_lines)
                         for line in [*_banner(f"Channel {number}"), *lines]]

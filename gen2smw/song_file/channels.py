@@ -10,9 +10,10 @@ from typing import NamedTuple
 
 from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, loops_in, steps_in, ticks_in
 from gen2smw.reading.ym2612 import Speakers
-from gen2smw.score.notation import SIXTEENTH, THIRTY_SECOND
+from gen2smw.score.notation import SIXTEENTH, THIRTY_SECOND, Score
 from gen2smw.song_file.channel_state import ChannelState
 from gen2smw.song_file.codes import pan
+from gen2smw.song_file.late_channels import late_channels
 from gen2smw.song_file.lines import Lines, put_in_brackets
 from gen2smw.song_file.macros import common_settings, definitions, needs_words
 from gen2smw.song_file.note_lengths import PLAIN_LENGTHS
@@ -23,20 +24,20 @@ SPELLED_OUT = 1  # times that an instrument without a name can be set
 IS_LATE = "r={} ; a bit late, so that AddmusicK has time to start all notes"
 
 
-def write_channels(song: SongFacts, late: list[int]) -> tuple[list[list[str]], dict[str, str]]:
-    """The lines of every channel, and what the words in them stand for. Some channels start a few ticks `late`.
+def write_channels(song: SongFacts, score: Score) -> tuple[list[list[str]], dict[str, str]]:
+    """The lines of every channel, and what the words in them stand for.
 
     If every instrument is only set once, its commands are right there, without a name.
 
     Everything is written twice. The first time only shows which notes come right after an instrument's name. What
     most of those need goes into the name the second time.
     """
-    _, after_name = _write_all(song, [NamedSettings()] * len(song.instruments), late)
+    _, after_name = _write_all(song, [NamedSettings()] * len(song.instruments), [0] * len(song.channels))
     has_names = needs_words(song) or any(times > SPELLED_OUT for times in Counter(
         named.event.instrument for named in after_name).values())
     settings = common_settings(song, after_name)
-    channels, _ = _write_all(song, settings, late)
     words = definitions(song, settings)
+    channels, _ = _write_all(song, settings, late_channels(song, score, words))
     if has_names:
         return channels, words
     names = re.compile(rf"\b(?:{'|'.join(words)})\b")  # one can come right after a bracket
@@ -44,7 +45,10 @@ def write_channels(song: SongFacts, late: list[int]) -> tuple[list[list[str]], d
 
 
 def _write_all(song: SongFacts, settings: list[NamedSettings], late: list[int]) -> tuple[list[list[str]], list[Named]]:
-    """The lines of every channel, and the notes that come right after an instrument's name."""
+    """The lines of every channel, and the notes that come right after an instrument's name.
+
+    `late` is how many ticks each channel starts late.
+    """
     written_labels: dict[str, _Needed] = {}
     writers = [_ChannelWriter(song, settings, written_labels, number, late[number])
                for number in range(len(song.channels))]
