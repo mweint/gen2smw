@@ -4,32 +4,105 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import replace
+from itertools import accumulate
+from typing import NamedTuple
 
-from gen2smw.loops.steps import Step
-from gen2smw.score.notation import SIXTEENTH, Event, Score
+from gen2smw.loops.steps import Hold, Step
+from gen2smw.score.notation import SIXTEENTH, Event, Score, TempoChange
+
+
+class _Section(NamedTuple):
+    """A channel's intro or its loop, or all of it if the song ends."""
+
+    ticks: range
+    seam: int  # the tick where a note that is longer goes on at the loop's start
+    events: list[Event]
+    before: list[Event]  # what the channel can have played last when it starts
+    after: Event | None  # what it plays next
+    is_tuned: bool  # whether the tuning can be the normal one when it starts
+    hold: Hold | None = None  # whether a note is held into the loop
+    held: int = 0  # for how many ticks, if this is the loop
 
 
 def score_to_steps(score: Score) -> list[list[Step]]:
-    """The notes and rests of every channel."""
-    return [_channel_steps(events, score.bar, score.bars) for events in score.channels.values()]
+    """The notes and rests of every channel. If there's an intro, it's apart from the loop, so no phrase is in both."""
+    channels = [_section_steps(section, score) for events in score.channels.values()
+                for section in _sections(score, events)]
+    return _with_tempos(channels, score.tempo_changes) if score.tempo_changes else channels
 
 
-def _channel_steps(events: list[Event], bar: int, bars: int) -> list[Step]:
-    """A channel's notes, with rests between them. The song repeats, so the last note comes before the first."""
-    steps: list[Step] = []
-    tick = 0
-    for before, event, after in zip([events[-1], *events], events, [*events[1:], events[0]]):
-        steps += _rests(tick, event.start, bar)
-        steps.append(_note(before, event, after))
-        tick = event.start + event.length
-    return [*steps, *_rests(tick, bar * bars, bar)]
+def _with_tempos(channels: list[list[Step]], changes: tuple[TempoChange, ...]) -> list[list[Step]]:
+    """The channels of a song without an intro, with its changes of the tempo.
+
+    Each comes before a note or a rest, in the first channel that has one there. If one channel can have all of them, it
+    does.
+    """
+    starts = [[*accumulate((step.ticks for step in steps), initial=0)][:-1] for steps in channels]
+    able = [{number for number, in_channel in enumerate(starts) if change.tick in in_channel} for change in changes]
+    able_to_all = set.intersection(*able)
+    out = [list(steps) for steps in channels]
+    for change, numbers in zip(reversed(changes), reversed(able)):
+        if not numbers:
+            raise ValueError("the tempo changes while every channel holds a note, which isn't supported")
+        number = min(able_to_all or numbers)
+        out[number].insert(starts[number].index(change.tick), Step(0, None, 1, 1, tempo=change.tempo))
+    return out
 
 
-def _note(before: Event, event: Event, after: Event) -> Step:
-    cost = 1 + (event.instrument != before.instrument) + (event.gate != before.gate) + len(event.slides)
-    anywhere = replace(event, start=0)  # so that the same note is equal wherever it is in the song
-    return Step(event.length, anywhere, cost, cost,
-                bend=event.lowered and not before.lowered, unbend=event.lowered and not after.lowered)
+def _sections(score: Score, events: list[Event]) -> list[_Section]:
+    end = score.bar * score.bars
+    # If all notes bend down, the channel changes the tuning before the first one.
+    is_tuned = not all(event.lowered for event in events)
+    if score.loop is None:
+        return [_Section(range(end), end, events, [], None, is_tuned)]
+    intro = [event for event in events if event.start < score.loop]
+    looped = events[len(intro):]
+    first = looped[0] if looped else None
+    from_intro = max((event.start + event.length - score.loop for event in intro[-1:]), default=0)
+    from_end = max((event.start + event.length - score.end for event in looped[-1:]), default=0)
+    held = max(from_intro, from_end, 0)
+    hold = Hold(from_end > 0, looped[-1] if from_end > 0 else intro[-1]) if held else None
+    loop = _Section(range(score.loop, end), score.end, looped, [*intro[-1:], *looped[-1:]], first, is_tuned, hold, held)
+    return [_Section(range(score.loop), score.loop, intro, [], first, is_tuned, hold), loop] if score.loop else [loop]
+
+
+def _section_steps(section: _Section, score: Score) -> list[Step]:
+    """The notes, with rests between them."""
+    first = next((skip.stop for skip in score.skips if skip.start == section.ticks.start), section.ticks.start)
+    steps = [*_silence(section.ticks.start, first, score)]
+    if section.held:
+        unbend = section.hold.event.lowered and section.after is not None and not section.after.lowered
+        steps.append(Step(section.held, None, first_cost=1, later_cost=1, unbend=unbend, hold=section.hold))
+    tick, before, is_tuned = first + section.held, section.before, section.is_tuned
+    for event, after in zip(section.events, [*section.events[1:], section.after]):
+        ticks = min(event.length, section.seam - event.start)
+        steps += _silence(tick, event.start, score)
+        cost = _cost(event, before)
+        changes = tuple(change for change in event.vibrato_changes if change.at < ticks)
+        # Without its start, the same note is equal wherever it is in the song.
+        anywhere = replace(event, start=0, length=ticks, vibrato_changes=changes)
+        steps.append(Step(ticks, anywhere, cost, cost, bend=event.lowered and is_tuned,
+                          unbend=event.lowered and after is not None and not after.lowered,
+                          hold=section.hold if ticks < event.length else None))
+        tick, before, is_tuned = event.start + ticks, [event], not event.lowered
+    return [*steps, *_silence(tick, section.ticks.stop, score)]
+
+
+def _cost(event: Event, before: list[Event]) -> int:
+    """How much there is to read. The instrument and gate are only written if one of the notes `before` has another."""
+    new_instrument = any(event.instrument != other.instrument for other in before)
+    new_gate = any(event.gate != other.gate for other in before)
+    return 1 + new_instrument + new_gate + len(event.slides) + len(event.vibrato_changes)
+
+
+def _silence(start: int, end: int, score: Score) -> Iterator[Step]:
+    """Rests, and the skips between them. A note that is held over a skip comes before it."""
+    for skip in score.skips:
+        if start < skip.stop <= end:
+            yield from _rests(start, skip.start, score.bar)
+            yield Step(len(skip), None, first_cost=0, later_cost=0, is_skip=True)
+            start = max(start, skip.start) + len(skip)
+    yield from _rests(start, end, score.bar)
 
 
 def _rests(start: int, end: int, bar: int) -> Iterator[Step]:

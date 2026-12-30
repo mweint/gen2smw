@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
 
-from gen2smw.score.notation import Slide
-
-PITCH_TOLERANCE = 0.07  # semitones a note may be off
+from gen2smw.reading.song import Sound
+from gen2smw.score.notation import Slide, VibratoChange
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,16 @@ class Bend:
 
 
 @dataclass(frozen=True)
+class PlacedSound:
+    """A sound of the game, and the tick that it's on."""
+
+    channel: int
+    start: int
+    instrument: int
+    original: Sound
+
+
+@dataclass(frozen=True)
 class PlacedNote:
     """A note that still needs a length. Times are in ticks."""
 
@@ -43,7 +53,12 @@ class PlacedNote:
     instrument: int
     pitch: float
     bend: Bend | None
-    room: int  # until the next note
+    room: float  # until the next note, if there is one
     wanted: float  # how long it should sound
     lasts: float  # until it has faded away
+    tick: float  # how long one is when it starts, in seconds
+    rings: float = 0.0  # until it has faded away or is cut off, if its instrument has a release
     slides: tuple[Slide, ...] = ()
+    vibrato: VibratoChange | None = None  # as in Event
+    vibrato_changes: tuple[VibratoChange, ...] = ()
+    seam: float = math.inf  # until the song gets to where it loops, or to its loop: a longer note is tied there

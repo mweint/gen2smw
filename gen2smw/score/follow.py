@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import heapq
-import itertools
 import math
 from collections.abc import Iterator
 from dataclasses import replace
@@ -11,8 +9,11 @@ from typing import NamedTuple
 
 import numpy as np
 
-from gen2smw.score.notation import SETTLE, SIXTY_FOURTH, THIRTY_SECOND, Slide
-from gen2smw.score.placed_note import PITCH_TOLERANCE, Bend
+from gen2smw.instruments.tuning import PITCH_TOLERANCE
+from gen2smw.score.notation import LONGEST_SLIDE, SETTLE, SIXTY_FOURTH, THIRTY_SECOND, Slide, ticks_late
+from gen2smw.score.placed_note import Bend
+
+PITCH_STEPS = 256  # in a semitone
 
 
 class Written(NamedTuple):
@@ -24,15 +25,29 @@ class Written(NamedTuple):
 
 
 class _Way(NamedTuple):
-    """A way to follow the start of a bend. The best is the smallest, field by field."""
+    """A way to follow a bend up to some tick. The best is the smallest, field by field."""
 
     cost: float
     off: float  # semitones from the bend, added up over all ticks
-    at: int  # the tick it got to
-    done: bool
-    pitch: float  # where it is now
-    start: float
+    start: float  # the pitch
     slides: tuple[Slide, ...]
+    late: int = 0  # how many ticks late AddmusicK reads the last slide
+
+    def late_at(self, tick: int) -> int:
+        """How late it would read one that comes next, at some tick."""
+        return ticks_late(self.slides[-1], self.late, tick) if self.slides else 0
+
+
+_Ways = dict[float, _Way]  # by the pitch where they are
+
+
+class _PossibleSlides(NamedTuple):
+    """Slides that start on the same tick, one after another."""
+
+    ticks: list[int]
+    goals: list[float]
+    until: list[int]  # the ticks until each is too far off, if it stays at its goal
+    off: np.ndarray  # how far each is off, added up until each tick
 
 
 def follow(bend: Bend) -> Written:
@@ -92,56 +107,101 @@ def _slides(bend: Bend) -> Written:
 
 
 def _fewest_slides(bend: Bend) -> Written | None:
-    """Try the cheapest ways first, until one gets to the end."""
-    goals = sorted({goal for pitch in bend.path.tolist() for goal in (pitch, math.floor(pitch), math.ceil(pitch))})
-    ways = [_Way(float(pitch % 1 > 0), abs(pitch - bend.path[0]), 0, False, pitch, pitch, ())
-            for pitch in goals if bend.low[0] <= pitch <= bend.high[0]]
-    heapq.heapify(ways)
-    known = set()
-    while ways:
-        way = heapq.heappop(ways)
-        if way.done:
-            return Written(way.cost, way.start, way.slides)
-        if (way.at, way.pitch) not in known:
-            known.add((way.at, way.pitch))
-            for longer in _longer_ways(way, bend, goals):
-                heapq.heappush(ways, longer)
-    return None
-
-
-def _longer_ways(way: _Way, bend: Bend, goals: list[float]) -> Iterator[_Way]:
-    """Stay on the pitch to the end, or slide to another semitone before it's too far off."""
+    """Go through the ticks once, and keep only the best way to each pitch."""
     end = len(bend.path)
-    until = bend.first_miss(np.full(end, way.pitch), way.at)
-    if until == end:
-        off = abs(bend.path - way.pitch)[way.at:].sum()
-        yield way._replace(cost=way.cost + (way.pitch % 1 > 0), off=way.off + off, at=end, done=True)
-    others = [goal for goal in goals if math.floor(goal) != math.floor(way.pitch)]
-    for begin in range(max(way.at, SIXTY_FOURTH), min(until, end - SETTLE) + 1):
-        for goal, ticks in itertools.product(others, (1, *range(SIXTY_FOURTH, end - begin + 1, SIXTY_FOURTH))):
-            longer = _with_slide(way, Slide(begin, ticks, goal), bend)
-            if longer:
-                yield longer
+    pitches = bend.path.tolist()
+    goals = np.array(sorted({goal for pitch in pitches for goal in (pitch, math.floor(pitch), math.ceil(pitch))}))
+    is_near = (bend.low[:, None] <= goals) & (goals <= bend.high[:, None])  # by tick and goal
+    arriving: list[_Ways] = [{} for _ in range(end + 1)]  # by the tick when a slide is over
+    waiting = {pitch: _Way(float(pitch % 1 > 0), 0.0, pitch, ()) for pitch in goals[is_near[0]].tolist()}
+    for tick in range(end):
+        if tick >= SIXTY_FOURTH:
+            by_start: dict[tuple[int, int], list[tuple[float, _Way]]] = {}
+            for pitch, way in (*waiting.items(), *arriving[tick].items()):
+                late = way.late_at(tick)
+                if not late or _stays_close(bend, way, pitch, tick + late):
+                    by_start.setdefault((math.floor(pitch), late), []).append((pitch, way))
+            for (floor, late), ways in by_start.items():
+                if tick + late > end - SETTLE:
+                    continue
+                slides = _possible_slides(bend, tick, late, floor, goals, is_near)
+                for pitch, way in ways:
+                    _add_slides(bend, way, pitch, tick, late, slides, arriving)
+        _keep_best(waiting, arriving[tick])
+        low, high, path = bend.low[tick], bend.high[tick], pitches[tick]
+        waiting = {pitch: way._replace(off=way.off + abs(path - pitch)) for pitch, way in waiting.items()
+                   if low <= pitch <= high}
+    _keep_best(waiting, arriving[end])
+    done = [way._replace(cost=way.cost + (pitch % 1 > 0)) for pitch, way in waiting.items()]
+    return Written(min(done).cost, min(done).start, min(done).slides) if done else None
 
 
-def _with_slide(way: _Way, slide: Slide, bend: Bend) -> _Way | None:
-    """Add a slide, if it's close enough to the bend."""
-    after = slide.at + max(slide.ticks, SETTLE)
-    line = _line(way.pitch, slide, len(bend.path))
-    if bend.first_miss(line, way.at) < after:
-        return None
-    cost = 1 + (slide.pitch % 1 != way.pitch % 1) + _off_grid(slide.at)
-    off = abs(bend.path - line)[way.at:after].sum()
-    return way._replace(cost=way.cost + cost, off=way.off + off, at=after, pitch=slide.pitch,
-                        slides=(*way.slides, slide))
+def _keep_best(ways: _Ways, others: _Ways) -> None:
+    for pitch, way in others.items():
+        ways[pitch] = min(ways.get(pitch, way), way)
 
 
-def _line(pitch: float, slide: Slide, length: int) -> np.ndarray:
-    """The pitch on every tick, with one slide."""
-    time = np.arange(length)
-    semitones = math.floor(pitch) - math.floor(slide.pitch)
-    to_go = (1 - (time - slide.at + 1) / slide.ticks).clip(0)
-    return np.where(time < slide.at, pitch, slide.pitch + semitones * to_go)
+def _stays_close(bend: Bend, way: _Way, pitch: float, until: int) -> bool:
+    """Whether a way is close enough until some tick if it stays where it is after its last slide."""
+    over = way.slides[-1].at + way.late + max(way.slides[-1].ticks, SETTLE)
+    return bool(((bend.low[over:until] <= pitch) & (pitch <= bend.high[over:until])).all())
+
+
+def _possible_slides(bend: Bend, begin: int, late: int, floor: int, goals: np.ndarray,
+                     is_near: np.ndarray) -> _PossibleSlides:
+    """The slides that stay close enough to a bend, from a pitch in the semitone above `floor`.
+
+    If they start `late`, the slide before still goes on until then.
+    """
+    longest = min(len(bend.path) - begin - late, LONGEST_SLIDE)
+    options = np.array([1, *range(SIXTY_FOURTH, longest + 1, SIXTY_FOURTH)])
+    # Within a semitone, a slide of one tick is a jump.
+    leaves = np.floor(goals) != floor
+    option, goal = np.nonzero(is_near[begin + late + options - 1] & (leaves | (options[:, None] == 1)))
+    ticks, goal = options[option], goals[goal]
+    # Most of them already miss the bend in one of these places, which is faster to find out than the whole way.
+    for part in (0, 0.5, 0.25, 0.75):
+        time = (ticks * part).astype(int)
+        line = _line(time, ticks, goal, floor)
+        tick = begin + late + time
+        is_close = (bend.low[tick] <= line) & (line <= bend.high[tick])
+        ticks, goal = ticks[is_close], goal[is_close]
+    times = slice(begin, begin + late + max(ticks.max(initial=0), SETTLE))
+    path, low, high = bend.path[times], bend.low[times], bend.high[times]
+    lines = _line(np.arange(len(path)) - late, ticks[:, None], goal[:, None], floor)
+    lines[:, :late] = path[:late]
+    misses = np.append((lines < low) | (lines > high), np.ones((len(lines), 1), bool), axis=1)
+    return _PossibleSlides(ticks.tolist(), goal.tolist(), misses.argmax(axis=1).tolist(),
+                           np.cumsum(abs(path - lines), axis=1))
+
+
+def _line(time: np.ndarray, ticks: np.ndarray, goal: np.ndarray, floor: int) -> np.ndarray:
+    """The pitch at some time after a slide starts from the semitone above `floor`.
+
+    AddmusicK rounds what it adds on each tick down to a 256th of a semitone, and jumps the rest of the way at the end.
+    """
+    far = np.floor(goal) - floor
+    steps = np.sign(far) * (abs(far) * PITCH_STEPS // ticks) / PITCH_STEPS * (time + 1)
+    return goal + np.where(time + 1 < ticks, steps - far, 0)
+
+
+def _add_slides(bend: Bend, way: _Way, pitch: float, begin: int, late: int, possible: _PossibleSlides,
+                arriving: list[_Ways]) -> None:
+    """Go on from a way with each slide that is possible, if that's better than what gets to the same place so far."""
+    off_grid = _off_grid(begin)
+    for index, (ticks, goal, until) in enumerate(zip(possible.ticks, possible.goals, possible.until)):
+        needs = max(ticks, SETTLE + late)
+        is_close = late + max(ticks, SETTLE) <= until
+        if is_close and not (late and _is_bent_too_early(bend, pitch, goal, begin + late - 1)):
+            cost, off = way.cost + 1 + (goal % 1 != pitch % 1) + off_grid, float(possible.off[index, needs - 1])
+            longer = _Way(cost, way.off + off, way.start, (*way.slides, Slide(begin, ticks, goal)), late)
+            ways = arriving[begin + needs]
+            ways[goal] = min(ways.get(goal, longer), longer)
+
+
+def _is_bent_too_early(bend: Bend, pitch: float, goal: float, tick: int) -> bool:
+    """Whether the $EE of a slide that is read late is heard too much. The end of the slide before already plays it."""
+    return not bend.low[tick] <= math.floor(pitch) + goal % 1 <= bend.high[tick] and goal % 1 != pitch % 1
 
 
 def _off_grid(tick: int) -> float:

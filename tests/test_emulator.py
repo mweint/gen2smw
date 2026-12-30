@@ -18,8 +18,8 @@ def test_the_emulator_gets_the_same_note(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(gme, "render", render)
     # Attenuation is second. The loudest operator you hear has 0, because the note's own is taken out.
-    operators = ((1, 20, 2, 3, 4, 5, 6), (7, 0, 8, 9, 10, 11, 12),
-                 (13, 30, 14, 15, 16, 17, 18), (19, 5, 21, 22, 23, 24, 25))
+    operators = ((1, 20, 2, 3, 4, 5, 8), (7, 0, 8, 9, 10, 11, 12),
+                 (13, 30, 14, 15, 16, 17, 10), (19, 5, 21, 22, 23, 24, 15))
     patch = Patch(algorithm=4, feedback=5, vibrato=2, tremolo=1, operators=operators)
     render_note(Note(3, 0, 0, ((0, 440.0),), 4, patch, attenuation=9, lfo=8), held=0.5, seconds=1)
 

@@ -8,14 +8,15 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from gen2smw.instruments.instrument import Instrument
+from gen2smw.instruments.tuning import PITCH_TOLERANCE, hit_pitch
 from gen2smw.reading import vgm
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.fm_notes import Note, midi
 from gen2smw.reading.song import Sound
 from gen2smw.score.beat import FRAME_SECONDS
 from gen2smw.score.follow import Written, follow
-from gen2smw.score.notation import Event, Slide
-from gen2smw.score.placed_note import PITCH_TOLERANCE, Bend, PlacedNote
+from gen2smw.score.notation import LONGEST_WAIT, SETTLE, SIXTY_FOURTH, Event, Slide, VibratoChange
+from gen2smw.score.placed_note import Bend, PlacedNote
 
 
 @dataclass(frozen=True)
@@ -28,10 +29,10 @@ class _SharedBend:
 
 
 def pitch_and_bend(sound: Sound, instrument: Instrument, tuning: float, tick: float,
-                   room: int) -> tuple[float, Bend | None]:
+                   room: float) -> tuple[float, Bend | None]:
     """The pitch a sound starts at, and how it bends in the `room` ticks that it has."""
     if isinstance(sound, Hit):
-        return 0.0, None
+        return _rounded(hit_pitch(sound.speed)), None
     times, pitches = _heard_pitches(sound, instrument, tuning)
     if np.ptp(pitches) <= PITCH_TOLERANCE:
         return min(pitches, key=lambda pitch: abs(pitch - round(pitch))), None
@@ -43,14 +44,48 @@ def pitch_and_bend(sound: Sound, instrument: Instrument, tuning: float, tick: fl
     return pitches[0], Bend(on_time, paths.min(axis=0) - PITCH_TOLERANCE, paths.max(axis=0) + PITCH_TOLERANCE)
 
 
-def _heard_pitches(note: Note, instrument: Instrument, tuning: float) -> tuple[np.ndarray, list[float]]:
-    """When a note goes to each pitch, in seconds after its start, and the pitches in semitones."""
-    # You can't hear a bend after the sound is gone, and the game may set the next note's pitch a frame early.
+def vibratos(sound: Sound, instrument: Instrument, tuning: float,
+             tick: float) -> tuple[VibratoChange | None, tuple[VibratoChange, ...]]:
+    """The vibrato that a sound waits for, if it isn't its instrument's, and those that come after the first."""
+    if isinstance(sound, Hit):
+        return None, ()
+    until = _heard_until(sound, instrument, tuning)
+    ticks = {_on_64th((time - sound.start) / vgm.RATE / tick): vibrato
+             for time, vibrato in sound.later_vibratos if time < until}
+    changes = [VibratoChange(at, vibrato.hz, vibrato.cents) if vibrato else VibratoChange(at, 0, 0)
+               for at, vibrato in ticks.items()]
+    if changes and not instrument.vibrato and changes[0].at <= LONGEST_WAIT:
+        return changes[0], tuple(changes[1:])
+    return None, tuple(changes)
+
+
+def _on_64th(ticks: float) -> int:
+    return round(ticks / SIXTY_FOURTH) * SIXTY_FOURTH
+
+
+def _heard_until(note: Note, instrument: Instrument, tuning: float) -> float:
+    """When a change of a note's pitch isn't heard anymore, in log steps."""
+    # The sound can be gone, and the game may set the next note's pitch a frame early.
     gone = note.start + instrument.lasts(midi(note.hz) - tuning) * vgm.RATE
-    until = min(note.end - vgm.FRAME, gone)
+    return min(note.end - vgm.FRAME, gone)
+
+
+def _heard_pitches(note: Note, instrument: Instrument, tuning: float) -> tuple[np.ndarray, list[float]]:
+    """When a note goes to each pitch, in seconds after its start, and the pitches in semitones.
+
+    With vibrato, that's the middle of it.
+    """
+    center = instrument.vibrato.center / 100 if instrument.vibrato else 0
+    until = _heard_until(note, instrument, tuning)
     heard = [(time, hz) for time, hz in note.pitches if time == note.start or time < until]
     times = (np.array([time for time, _ in heard]) - note.start) / vgm.RATE
-    return times, [_rounded(midi(hz) - tuning) for _, hz in heard]
+    return times, [_middle(midi(hz) - tuning, center) for _, hz in heard]
+
+
+def _middle(pitch: float, center: float) -> float:
+    """The middle of a vibrato, `center` semitones above a pitch. One of the two is on a semitone if it's close."""
+    middle = _rounded(pitch + center)
+    return middle if middle.is_integer() else round(_rounded(pitch) + center, 2)
 
 
 def _rounded(pitch: float) -> float:
@@ -70,9 +105,11 @@ def write_bends(notes: list[PlacedNote], bar: int, waits: list[int]) -> list[Pla
     out = list(notes)
     for (_, instrument), shared_bends in by_place.items():
         for shared in shared_bends:
-            slides = _mark_early(shared.bend, shared.written, waits[instrument])
             for index in shared.indexes:
-                out[index] = replace(notes[index], pitch=shared.written.pitch, slides=slides)
+                note = notes[index]
+                wait = note.vibrato.at if note.vibrato else waits[instrument]
+                slides = _mark_early(shared.bend, shared.written, wait)
+                out[index] = replace(note, pitch=shared.written.pitch, slides=slides)
     return out
 
 
@@ -95,7 +132,7 @@ def _mark_early(bend: Bend, written: Written, wait: int) -> tuple[Slide, ...]:
     ends = [*(slide.at for slide in written.slides[1:]), len(bend.path)]
     for slide, end in zip(written.slides, ends):
         off = (heard < bend.low) | (heard > bend.high)
-        early = slide.ticks == 0 and bool(off[slide.at:min(wait + 1, end)].any())
+        early = slide.ticks == 0 and end - slide.at >= SETTLE and bool(off[slide.at:min(wait + 1, end)].any())
         slides.append(replace(slide, early=early))
         if early or end > wait:
             heard = slide.pitch

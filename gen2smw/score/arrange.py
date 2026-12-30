@@ -1,9 +1,10 @@
 """Turn the Genesis's voices into SNES channels, and keep each instrument in one of them.
 
 The game plays a part on whichever voice is free, so a bass line can move to another voice halfway
-through the song, and a melody can go between the hits of a drum. Every voice starts out as a channel.
-Two channels that are both silent for a moment can trade places from there on. The SNES has two more
-channels than the Genesis has voices, so a melody can also leave the channel of a drum, one note at a time.
+through the song, and a melody can go between the hits of a drum. Every voice starts out as a channel, or
+shares one if there are more than the SNES has. Two channels that are both silent for a moment can trade
+places from there on. If the song leaves a channel free, a melody can also leave the channel of a drum, one
+note at a time.
 
 Sound effects cut into the last two channels, so a song that needs those plays its quietest parts there.
 """
@@ -12,15 +13,18 @@ from __future__ import annotations
 
 import bisect
 import itertools
+from dataclasses import replace
 from typing import NamedTuple
 
 from gen2smw.instruments.instrument import Instrument, Played, PlayedSounds
-from gen2smw.reading import vgm
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.fm_notes import midi
-from gen2smw.reading.song import Sound
+from gen2smw.reading.song import Song, starts_again
+from gen2smw.score.combine import CHANNELS, combine_voices
+from gen2smw.score.crossings import SCRAMBLED, undo_crossings
+from gen2smw.score.sections import trade_sections
+from gen2smw.score.sort_notes import sort_notes
 
-CHANNELS = 8
 EFFECT_CHANNELS = 2  # the last ones, which jumps, coins and other sound effects take over
 NEW_CHANNEL_COST = 10  # changes to or from a melody that a new channel has to save
 MELODY_PITCHES = 3  # an instrument that plays fewer, like a drum, isn't a melody
@@ -29,7 +33,7 @@ MELODY_PITCHES = 3  # an instrument that plays fewer, like a drum, isn't a melod
 class _Trade(NamedTuple):
     """Two channels trade places from some time on."""
 
-    time: int
+    time: float
     one: int
     other: int
 
@@ -43,17 +47,35 @@ class _Move(NamedTuple):
     saved: int  # changes to or from a melody, less the cost of a new channel
 
 
-def arrange(played: Played, instruments: list[Instrument], seconds: float) -> Played:
+def arrange(played: Played, instruments: list[Instrument], song: Song) -> Played:
     """What each SNES channel plays: as few instruments as possible, and melodies apart from the rest.
 
-    The channels come out in order.
+    Instruments that only differ in their vibrato count as one.
     """
-    end = round(seconds * vgm.RATE)
-    played = _collect_instruments(played, instruments, end)
-    while trades := _trades_that_move_a_melody(played, instruments, end):
+    loop = song.loop_steps
+    steady = [replace(instrument, vibrato=None) for instrument in instruments]
+    shared = [steady.index(instrument) for instrument in steady]
+    number_of = {(sound, shared[number]): number for sounds in played.values() for sound, number in sounds}
+    played = {voice: [(sound, shared[number]) for sound, number in sounds] for voice, sounds in played.items()}
+    channels = _keep_together(played, instruments, loop)
+    if _melody_changes(channels) > SCRAMBLED * sum(map(len, played.values())):
+        by_note = sort_notes(played, instruments, loop)
+        by_note = by_note and _keep_together(by_note, instruments, loop)
+        if by_note and _is_tidier(by_note, channels):
+            channels = by_note
+    channels = undo_crossings(channels, loop)
+    return {channel: [(sound, number_of[sound, number]) for sound, number in sounds]
+            for channel, sounds in _quietest_last(channels, instruments).items()}
+
+
+def _keep_together(played: Played, instruments: list[Instrument], loop: range | None) -> Played:
+    """Let channels trade places until each instrument is in as few of them as possible."""
+    played = combine_voices(_collect_instruments(played, instruments, loop), instruments, loop)
+    played = trade_sections(played, instruments, loop)
+    while trades := _trades_that_move_a_melody(played, instruments, loop):
         for trade in trades:
             played = _traded(played, trade)
-    return _quietest_last(played, instruments)
+    return played
 
 
 def _quietest_last(played: Played, instruments: list[Instrument]) -> Played:
@@ -61,23 +83,26 @@ def _quietest_last(played: Played, instruments: list[Instrument]) -> Played:
     safe = CHANNELS - EFFECT_CHANNELS
     by_power = sorted(played, key=lambda channel: _average_power(played[channel], instruments), reverse=True)
     order = sorted(by_power[:safe], key=list(played).index) + by_power[safe:]
-    return {channel: played[channel] for channel in order}
+    return dict(enumerate(played[channel] for channel in order))
 
 
 def _average_power(sounds: PlayedSounds, instruments: list[Instrument]) -> float:
     """How loud a channel is while it plays."""
     lengths = [sound.end - sound.start for sound, _ in sounds]
-    powers = [instruments[number].sample.power for _, number in sounds]
+    powers = [instruments[number].power for _, number in sounds]
     return sum(power * length for power, length in zip(powers, lengths)) / sum(lengths)
 
 
-def _collect_instruments(played: Played, instruments: list[Instrument], end: int) -> Played:
-    """Make the trade that leaves the fewest instruments per channel, for as long as that helps."""
-    while trades := _possible_trades(played, instruments, end):
+def _collect_instruments(played: Played, instruments: list[Instrument], loop: range | None) -> Played:
+    """Make the trade that leaves the fewest instruments per channel, for as long as that helps.
+
+    A channel that has nothing left to play is gone.
+    """
+    while trades := _possible_trades(played, instruments, loop):
         best = min((_traded(played, trade) for trade in trades), key=_instrument_count)
         if _instrument_count(best) >= _instrument_count(played):
             break
-        played = best
+        played = {channel: sounds for channel, sounds in best.items() if sounds}
     return played
 
 
@@ -86,31 +111,30 @@ def _instrument_count(played: Played) -> int:
     return sum(len(_instruments_in(sounds)) for sounds in played.values())
 
 
-def _possible_trades(played: Played, instruments: list[Instrument], end: int) -> list[_Trade]:
+def _possible_trades(played: Played, instruments: list[Instrument], loop: range | None) -> list[_Trade]:
     """Every trade between two channels while both are silent, from early to late."""
     trades = [_Trade(time, one, other) for one, other in itertools.combinations(played, 2)
-              for time in _pauses([*played[one], *played[other]], instruments, end)]
+              for time in _pauses([*played[one], *played[other]], instruments, loop)]
     return sorted(trades, key=lambda trade: trade.time)
 
 
-def _pauses(sounds: PlayedSounds, instruments: list[Instrument], end: int) -> list[int]:
-    """The starts of sounds that no other still rings into. There are none if the song's end rings into its start."""
-    spans = sorted((sound.start, _silent_from(sound, instruments[number])) for sound, number in sounds)
-    first_start, silent = spans[0]
-    if max(until for _, until in spans) > first_start + end:
-        return []
-    pauses = []
+def _pauses(sounds: PlayedSounds, instruments: list[Instrument], loop: range | None) -> list[int]:
+    """The starts of sounds that no other still rings into. The loop has none if its end rings into its start."""
+    spans = sorted((sound.start, instruments[number].silent_from(sound)) for sound, number in sounds)
+    pauses, silent = [], spans[0][1]
     for start, until in spans[1:]:
         if start >= silent:
             pauses.append(start)
         silent = max(silent, until)
+    if silent > starts_again((start for start, _ in spans), loop):
+        return [pause for pause in pauses if pause < loop.start]
     return pauses
 
 
-def _trades_that_move_a_melody(played: Played, instruments: list[Instrument], end: int) -> list[_Trade]:
+def _trades_that_move_a_melody(played: Played, instruments: list[Instrument], loop: range | None) -> list[_Trade]:
     """The trades that take a melody out of a channel that also plays something else, if that's worth it."""
     for move in sorted(_possible_moves(played), key=lambda move: move.saved, reverse=True):
-        times = _trade_times(played[move.source], played.get(move.target, []), move.instrument, instruments, end)
+        times = _trade_times(played[move.source], played.get(move.target, []), move.instrument, instruments, loop)
         if times:
             return [_Trade(time, move.source, move.target) for time in times]
     return []
@@ -147,16 +171,36 @@ def _changes(sounds: PlayedSounds, melodies: set[int]) -> int:
     return sum(before != after for before, after in itertools.pairwise(is_melody))
 
 
+def _is_tidier(played: Played, other: Played) -> bool:
+    """Whether channels have fewer instruments each, and change them less than half as often."""
+    has_fewer = _instrument_count(played) / len(played) < _instrument_count(other) / len(other)
+    return has_fewer and _melody_changes(played) < _melody_changes(other) / 2
+
+
+def _melody_changes(played: Played) -> int:
+    """How often channels change from a melody or to one, all together."""
+    melodies = _melodies(played)
+    return sum(before != after and not melodies.isdisjoint((before, after))
+               for sounds in played.values() for (_, before), (_, after) in itertools.pairwise(sounds))
+
+
 def _trade_times(sounds: PlayedSounds, others: PlayedSounds, number: int, instruments: list[Instrument],
-                 end: int) -> list[int]:
+                 loop: range | None) -> list[float]:
     """When to trade, there and back, to move an instrument's notes in between some other sounds, if they fit."""
-    # Sounds at the end of the song can still ring at its start, and the other way around.
-    busy = [(sound.start + turn, _silent_from(sound, instruments[other]) + turn)
-            for turn in (-end, 0, end) for sound, other in others]
-    times = []
-    for (sound, other), after in zip(sounds, [*(sound.start for sound, _ in sounds[1:]), end]):
+    busy = [(sound.start, instruments[other].silent_from(sound)) for sound, other in others]
+    if loop:
+        # Sounds at the end of the loop can still ring at its start, and the other way around.
+        looped = [(start, until) for start, until in busy if start >= loop.start]
+        busy += [(start + len(loop), until + len(loop)) for start, until in looped]
+        busy += [(max(start - len(loop), loop.start), until - len(loop)) for start, until in looped]
+    starts = [sound.start for sound, _ in sounds]
+    times: list[float] = []
+    for (sound, other), after in zip(sounds, [*starts[1:], starts_again(starts, loop)]):
         if other == number:
-            stop = min(_silent_from(sound, instruments[number]), after)
+            stop = instruments[number].silent_from(sound)
+            if stop > after and instruments[number].release:
+                return []  # only its voice's next sound can cut it off
+            stop = min(stop, after)
             if any(start < stop and sound.start < until for start, until in busy):
                 return []
             back = min([after, *(start for start, _ in busy if start >= stop)])
@@ -171,7 +215,7 @@ def _traded(played: Played, trade: _Trade) -> Played:
     return played | {trade.one: one[:one_cut] + other[other_cut:], trade.other: other[:other_cut] + one[one_cut:]}
 
 
-def _first_from(time: int, sounds: PlayedSounds) -> int:
+def _first_from(time: float, sounds: PlayedSounds) -> int:
     """The index of the first sound that starts at some time or later."""
     return bisect.bisect_left(sounds, time, key=lambda pair: pair[0].start)
 
@@ -179,8 +223,3 @@ def _first_from(time: int, sounds: PlayedSounds) -> int:
 def _instruments_in(sounds: PlayedSounds) -> set[int]:
     """The instruments that play some sounds."""
     return {number for _, number in sounds}
-
-
-def _silent_from(sound: Sound, instrument: Instrument) -> int:
-    """When a sound has stopped ringing."""
-    return sound.end + round(instrument.ring * vgm.RATE)

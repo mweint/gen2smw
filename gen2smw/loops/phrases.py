@@ -15,7 +15,8 @@ from itertools import product
 import numpy as np
 
 from gen2smw.loops.song_steps import Channel, Phrase, SongSteps
-from gen2smw.loops.steps import PHRASE_BARS, PHRASE_NOTES, Step, common_start, ticks_in
+from gen2smw.loops.steps import PHRASE_NOTES, Step, common_start, ticks_in
+from gen2smw.score.notation import PHRASE_BARS
 
 OFTEN = 3  # times
 
@@ -52,14 +53,14 @@ def could_be_phrase(start: np.ndarray, end: np.ndarray, song: SongSteps, anywher
     """Whether a phrase could go from one tick to another.
 
     It's half a bar or more, and either stays in one bar, or is made of whole bars. Those are in the same
-    four bars of the song, or a section of four, eight, twelve and so on. The first can lack its first quarter.
+    four bars of the song, or a section of four, eight, twelve and so on. The first can lack its first beat.
     Up to four bars that come back later can be `anywhere`.
     """
-    bar, quarter_bar, four_bars = song.bar, song.quarter_bar, song.four_bars
-    section = (start % four_bars < quarter_bar) & (end % four_bars == 0)
+    bar, beat, four_bars = song.bar, song.beat, song.four_bars
+    section = (start % four_bars < beat) & (end % four_bars == 0)
     close = end - start <= four_bars if anywhere else start // four_bars == (end - 1) // four_bars
-    whole_bars = (start % bar < quarter_bar) & (end % bar == 0) & close
-    ends_well = (end % quarter_bar == 0) | (start % bar == 0) & (end % (quarter_bar // 2) == 0)
+    whole_bars = (start % bar < beat) & (end % bar == 0) & close
+    ends_well = (end % beat == 0) | (start % bar == 0) & (end % (beat // 2) == 0)
     part_of_bar = ends_well & (start // bar == (end - 1) // bar)
     return (end - start >= song.half_bar) & (section | whole_bars | part_of_bar)
 
@@ -79,16 +80,15 @@ def _add_possible(phrases: Phrases, channel: Channel, song: SongSteps) -> None:
 def _possible_phrases(channel: Channel, song: SongSteps) -> Iterator[tuple[int, int]]:
     """The first step of every phrase there could be, and the one after its last, counted from the channel's start.
 
-    It starts with a bar, or else with a note that's on a quarter bar or comes after a rest. It ends with a bar or a
-    quarter bar.
+    It starts with a bar, or else with a note that's on a beat or comes after a rest. It ends with a bar or a beat.
     """
     is_note = [bool(step.event) for step in channel.steps]
     notes_before = np.cumsum([0, *is_note])
     after_note = np.array([True, *is_note])
     on_bar_line = channel.snapped % song.bar == 0
-    on_quarter = channel.snapped % song.quarter_bar == 0
+    on_beat = channel.snapped % song.beat == 0
     for start in range(len(channel.steps)):
-        if on_bar_line[start] or is_note[start] and (on_quarter[start] or not after_note[start]):
+        if on_bar_line[start] or is_note[start] and (on_beat[start] or not after_note[start]):
             length = channel.ticks - channel.ticks[start]
             fewest_notes = np.where(length > song.bar, 2, np.where(length == song.bar, PHRASE_NOTES - 1, PHRASE_NOTES))
             can_end = after_note | on_bar_line if is_note[start] else on_bar_line
@@ -147,12 +147,12 @@ def _all_places(usual: Places, song: SongSteps) -> Places:
     If one usually starts late, because a note is held into its bar, it can also be played again after another
     note or a rest.
     """
-    delays = {phrase: {song.ticks[start] % song.quarter_bar for start in starts} for phrase, starts in usual.items()}
+    delays = {phrase: {song.ticks[start] % song.beat for start in starts} for phrase, starts in usual.items()}
     found: Places = {phrase: [] for phrase in usual}
     for start, phrase in _runs({len(phrase) for phrase in usual}, song):
         if phrase in usual:
             first_tick, last_tick = song.ticks[start], song.ticks[start + len(phrase) - 1]
-            starts_as_usual = first_tick % song.quarter_bar in delays[phrase]
+            starts_as_usual = first_tick % song.beat in delays[phrase]
             in_four_bars = first_tick // song.four_bars == last_tick // song.four_bars
             if starts_as_usual and in_four_bars or start in usual[phrase]:
                 found[phrase].append(start)
@@ -193,4 +193,4 @@ def _missing(ticks: int, song: SongSteps) -> float:
 
 
 def _is_short(ticks: int, song: SongSteps) -> bool:
-    return ticks < 3 * song.quarter_bar
+    return ticks < song.bar - song.beat

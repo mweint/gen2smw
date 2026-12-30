@@ -28,12 +28,15 @@ from gen2smw.score.notation import Score
 
 def find_loops(score: Score) -> list[Parts]:
     """Fold every channel. [ ] loops with the same body can share a label, even across channels."""
-    return fold(score_to_steps(score), score.bar)
+    sections = fold(score_to_steps(score), score.bar, score.beat)
+    if not score.loop:
+        return sections
+    return [intro + loop for intro, loop in zip(sections[::2], sections[1::2])]
 
 
-def fold(channels: list[list[Step]], bar: int) -> list[Parts]:
-    """Fold channels that are steps already. `bar` is in ticks."""
-    song = SongSteps(channels, bar)
+def fold(channels: list[list[Step]], bar: int, beat: int) -> list[Parts]:
+    """Fold channels, or parts of them, that are steps already. `bar` and `beat` are in ticks."""
+    song = SongSteps(channels, bar, beat)
     return grow_phrases(_Search(song).run().parts(), bar)
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import cache
 
 from gen2smw.score.notation import SIXTEENTH, THIRTY_SECOND
 
@@ -11,6 +12,8 @@ WHOLE_NOTE = 16 * SIXTEENTH
 DEFAULTS = SIXTEENTH, 2 * SIXTEENTH, 4 * SIXTEENTH  # the lengths that l can stand for
 TRIPLETS = {WHOLE_NOTE // number: str(number) for number in (3, 6, 12, 24, 48)}
 SHORTEST_TRIPLET = min(TRIPLETS)
+MOST_DOTS = 3
+MOST_SIGNS = 4  # lengths and dots in a note that are easy to read, without its whole notes
 
 
 def _plain_lengths() -> dict[int, str]:
@@ -18,7 +21,7 @@ def _plain_lengths() -> dict[int, str]:
     lengths = {}
     for number in (1, 2, 4, 8, 16, 32):
         ticks = WHOLE_NOTE // number
-        for dots in range(5):
+        for dots in range(MOST_DOTS + 1):
             last_added = ticks >> dots
             if last_added >= THIRTY_SECOND:
                 lengths[2 * ticks - last_added] = f"{number}{'.' * dots}"
@@ -34,20 +37,26 @@ def single_length(ticks: int) -> str:
 
 
 def tied_length(ticks: int) -> str:
-    """A length as notes that are tied together, or in ticks if it's off the beat."""
+    """A length as notes that are tied together, or in ticks if it's off the beat or takes too many of them."""
     if ticks in TRIPLETS:
         return TRIPLETS[ticks]
     if ticks % THIRTY_SECOND and ticks % SHORTEST_TRIPLET:
         return f"={ticks}"
-    if ticks % 3:
-        triplet = ticks % 3 * SHORTEST_TRIPLET  # the rest is a multiple of 3
-        return f"{tied_length(ticks - triplet)}^{TRIPLETS[triplet]}"
-    notes = []
-    while ticks:
-        longest = next(length for length in PLAIN_LENGTHS if length <= ticks)
-        notes.append(PLAIN_LENGTHS[longest])
-        ticks -= longest
-    return "^".join(notes)
+    triplet = ticks % 3 * SHORTEST_TRIPLET  # the rest is a multiple of 3
+    notes = [PLAIN_LENGTHS[length] for length in _tied_notes(ticks - triplet)]
+    if triplet:
+        notes.append(TRIPLETS[triplet])
+    signs = sum(len(note.lstrip("0123456789")) + (note.strip(".") != "1") for note in notes)
+    return "^".join(notes) if signs <= MOST_SIGNS else f"={ticks}"
+
+
+@cache
+def _tied_notes(ticks: int) -> tuple[int, ...]:
+    """The notes that are so long together, longest first, with the fewest ties and dots, and then the fewest ties."""
+    if not ticks:
+        return ()
+    ways = [(length, *_tied_notes(ticks - length)) for length in PLAIN_LENGTHS if length <= ticks]
+    return min(ways, key=lambda notes: (sum(len(PLAIN_LENGTHS[note].strip("0123456789")) + 1 for note in notes), len(notes)))
 
 
 def best_default(lengths: list[int]) -> int:

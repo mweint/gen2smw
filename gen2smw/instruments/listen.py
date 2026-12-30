@@ -1,0 +1,143 @@
+"""Play an instrument the way the SNES does, and find out how far that is from what the game plays."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from functools import cache
+from itertools import groupby
+
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+
+from gen2smw.emulator import SNES_RATE, render_note
+from gen2smw.instruments.instrument import Instrument
+from gen2smw.instruments.volume import STEP, band_power, levels
+from gen2smw.reading.fm_notes import Note, midi
+from gen2smw.reading.vgm import RATE
+
+TOO_FAR = (9, 3), (4, 10)  # dB apart, STEPs in a row; what lasts longer is heard sooner
+NEAR = 5  # STEPs that a change may come early or late
+SWING = 3  # dB; a sound may go up and down this much less than the game's
+SETTLED = 5  # STEPs until a note is as loud as it gets
+DEPTH = 24  # dB; what is this far below the peak counts as silence
+HEARD_BANDS = 30  # dB; a band this far below the loudest one is hidden by it
+LISTENING = 2.0  # seconds after a note is let go
+
+
+def furthest_off(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> float:
+    """How much too loud or too quiet any of these notes gets. From 1 on, it's TOO_FAR.
+
+    `tuning` is the song's, and `gain` turns the original up or down.
+    """
+    return max(_apart(game_levels(note) + 20 * np.log10(gain), our_levels(instrument, note, tuning))
+               for note in dict.fromkeys(map(alone, _extremes(notes))))
+
+
+def tone_off(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> float:
+    """How many dB the tone of the usual one of these notes is off on average. Louder parts count more."""
+    usual = alone(sorted(notes, key=lambda note: note.end - note.start)[len(notes) // 2])
+    seconds = usual.end / RATE
+    samples = np.arange(round(seconds * SNES_RATE))
+    return tone_apart(render_note(usual, seconds, seconds) * gain, _played(instrument, usual, tuning, samples))
+
+
+def share_off(decibels: float) -> float:
+    """The same from 0 to 1, for a sound that is this many dB off."""
+    return min(decibels / DEPTH, 1) ** 2
+
+
+def tone_apart(wave: np.ndarray, other: np.ndarray) -> float:
+    """How many dB two sounds are apart on average, over time and in each band. Louder parts count more."""
+    steps = round(len(wave) / SNES_RATE / STEP) + 1
+    power, other_power = band_power(wave, steps), band_power(other, steps)
+    faintest = power.max() * 10 ** (-HEARD_BANDS / 10)
+    power, other_power = np.maximum(power, faintest), np.maximum(other_power, faintest)
+    weights = np.sqrt(np.maximum(power, other_power))
+    return float(np.sqrt(np.average((10 * np.log10(other_power / power)) ** 2, weights=weights)))
+
+
+def lacks_tremolo(instrument: Instrument, notes: list[Note], tuning: float) -> bool:
+    """Whether you'd miss the chip's tremolo in any of these notes."""
+    for note in dict.fromkeys(map(alone, _extremes(notes))):
+        if not note.tremolo_hz or note.end / RATE < 1 / note.tremolo_hz + SETTLED * STEP:
+            continue
+        held = slice(SETTLED, round(note.end / RATE / STEP))
+        if _swing(game_levels(note)[held]) - _swing(our_levels(instrument, note, tuning)[held]) > SWING:
+            return True
+    return False
+
+
+def alone(note: Note) -> Note:
+    """The note without what makes no difference here, and with rounded times."""
+    note, step = note.where_it_stays(), STEP * RATE
+    held = max(round((note.end - note.start) / step), 1)
+    heard = held + round(LISTENING / STEP)
+    if note.cut < math.inf:
+        heard = min(heard, round((note.cut - note.start) / step))
+    return replace(note, voice=0, start=0, end=round(held * step), pitches=((0, note.hz),), cut=round(heard * step),
+                   patch=replace(note.patch, vibrato=0), own_vibrato=None, later_vibratos=())  # AddmusicK adds it
+
+
+@cache
+def game_levels(note: Note) -> np.ndarray:
+    """The volume in the game of a note from `alone`."""
+    return levels(render_note(note, note.end / RATE, note.cut / RATE))
+
+
+def our_levels(instrument: Instrument, note: Note, tuning: float) -> np.ndarray:
+    """The volume that the S-DSP plays it at."""
+    return levels(_played(instrument, note, tuning, np.arange(round(note.cut / RATE * SNES_RATE))))
+
+
+def _played(instrument: Instrument, note: Note, tuning: float, samples: np.ndarray) -> np.ndarray:
+    """What the S-DSP makes of a note from `alone` at some samples after it starts."""
+    wave = instrument.sample.at(samples * instrument.speed(midi(note.hz) - tuning))
+    return wave * instrument.envelope(samples / SNES_RATE, instrument.let_go(note) / RATE)
+
+
+def _swing(level: np.ndarray) -> float:
+    """How far a held sound goes up and down in dB, while it swells or fades."""
+    steps = np.arange(len(level))
+    heard = np.maximum(level, level.max() - DEPTH)
+    moves = heard - np.polynomial.Polynomial.fit(steps, heard, 2)(steps)
+    return float(moves.std() * 2 * 2 ** 0.5)
+
+
+def _extremes(notes: list[Note]) -> list[Note]:
+    """The notes that can be furthest off, because no other one is both longer and lower, or longer and higher.
+
+    Also the shortest ones with the lowest and highest pitch and of all, and the one that rings longest.
+    """
+    by_pitch = sorted(notes, key=lambda note: note.hz)
+    edges = [[note for note in notes if note.hz == edge.hz] for edge in (by_pitch[0], by_pitch[-1])]
+    return [*_longer_and_longer(by_pitch), *_longer_and_longer(by_pitch[::-1]),
+            *(min(same, key=_length) for same in (*edges, notes)), max(notes, key=lambda note: note.cut - note.end)]
+
+
+def _longer_and_longer(notes: list[Note]) -> list[Note]:
+    """The longest note of each pitch, if it's longer than those of all pitches before it."""
+    longest: list[Note] = []
+    for _, same in groupby(notes, key=lambda note: note.hz):
+        note = max(same, key=_length)
+        if not longest or _length(note) > _length(longest[-1]):
+            longest.append(note)
+    return longest
+
+
+def _length(note: Note) -> int:
+    return note.end - note.start
+
+
+def _apart(wanted: np.ndarray, heard: np.ndarray) -> float:
+    """How far apart two volumes are."""
+    peak = max(wanted.max(), heard.max())
+    wanted, heard = (np.maximum(level - peak, -DEPTH) for level in (wanted, heard))
+    return max(_over(wanted, heard), _over(heard, wanted))
+
+
+def _over(level: np.ndarray, other: np.ndarray) -> float:
+    """How much one volume is over the other one, wherever that is NEAR."""
+    over = level - sliding_window_view(np.pad(other, NEAR, "edge"), 2 * NEAR + 1).max(axis=1)
+    return max((float(sliding_window_view(over, lasts).min(axis=1).max()) / apart
+                for apart, lasts in TOO_FAR if len(over) >= lasts), default=0.0)

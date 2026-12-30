@@ -11,7 +11,7 @@ from gen2smw.convert import convert
 def test_a_song_becomes_a_zip_with_its_text_and_samples() -> None:
     """Four bars at 120 BPM, with a drum on every beat."""
     drum = random.Random(1).randbytes(1000)
-    beat = KEY_ON + drum_hit(len(drum)) + wait(0.137) + KEY_OFF + wait(0.25)
+    beat = KEY_ON + drum_hit(len(drum)) + wait(0.127) + KEY_OFF + wait(0.26)
     bar = A4 + beat + A5 + beat + A4 + beat + A4 + beat
     song = vgm_file(drum_samples(drum) + DRUMS_ON + SPEAKERS_ON + bar * 4, loop=0)
 

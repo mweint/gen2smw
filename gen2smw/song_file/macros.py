@@ -1,22 +1,28 @@
-"""Write what the words in the channels stand for: the instruments' names, and the tuning for bends."""
+"""Write what the words in the channels stand for: the instruments' names, and the commands for bends and long notes."""
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 
-from gen2smw.loops.steps import events_in
+from gen2smw.loops.steps import events_in, steps_in
+from gen2smw.reading.ym2612 import Speakers
 from gen2smw.score.notation import Event
-from gen2smw.song_file.notes import BEND, SLIDE_NOWHERE, UNBEND
-from gen2smw.song_file.song_facts import VIBRATO_OFF, VIBRATO_STILL, Manner, SongFacts
+from gen2smw.song_file.codes import number_codes, run_codes
+from gen2smw.song_file.notes import BEND, LEGATO, SLIDE_NOWHERE, UNBEND
+from gen2smw.song_file.song_facts import TREMOLO_OFF, VIBRATO_STILL, Manner, SongFacts
 
 FIRST_INSTRUMENT = 30  # AddmusicK's number for the first of a song's own instruments
-TUNINGS = {BEND: "$FA$02$FF $EE$FF", UNBEND: "$FA$02$00 $EE$00"}
+PANS = {Speakers.RIGHT: 0, Speakers.BOTH: 10, Speakers.LEFT: 20}  # AddmusicK's y
+COMMANDS = {BEND: "$FA$02$FF $EE$FF", UNBEND: "$FA$02$00 $EE$00", LEGATO: "$F4$01"}
 EXPLANATIONS = {
     VIBRATO_STILL: "no vibrato, but it lets $EE bend a note that is playing",
     BEND: "a semitone down and up again, so that $EE can bend a note down",
     UNBEND: "back to normal after that",
+    LEGATO: "on and off again, so that the last note is held when the song loops",
     SLIDE_NOWHERE: "a slide to the same note, so that $EE can bend it before the vibrato starts",
 }
+SLIDE_WITHOUT_VIBRATO = "a slide to the same note, so that $EE can bend it while there's no vibrato"
 
 
 def common_manners(song: SongFacts, named: list[Event]) -> list[Manner]:
@@ -41,9 +47,12 @@ def write_macros(song: SongFacts, manners: list[Manner]) -> list[str]:
     """The definitions, after comments that explain the odd ones."""
     odd_commands = _odd_commands(song)
     macros = {name: _instrument(song, number, manners[number]) for number, name in enumerate(song.names)}
-    macros |= {word: TUNINGS[word] for word in odd_commands if word in TUNINGS}
+    macros |= {word: COMMANDS[word] for word in odd_commands if word in COMMANDS}
     width = max(map(len, macros))
-    return [*(f"; {command}: {EXPLANATIONS[command]}" for command in odd_commands),
+    explanations = dict(EXPLANATIONS)
+    if not any(slide.early for event in song.events for slide in event.slides):
+        explanations[SLIDE_NOWHERE] = SLIDE_WITHOUT_VIBRATO
+    return [*(f"; {command}: {explanations[command]}" for command in odd_commands),
             *(f'"{word:<{width}} = {commands}"' for word, commands in macros.items())]
 
 
@@ -54,22 +63,29 @@ def _odd_commands(song: SongFacts) -> list[str]:
         BEND: any(event.lowered for event in song.events),
         # A channel where all notes are lowered never goes back.
         UNBEND: any(len({event.lowered for event in events_in(parts)}) > 1 for parts in song.channels),
-        SLIDE_NOWHERE: any(slide.early for event in song.events for slide in event.slides),
+        LEGATO: any(step.hold and step.hold.has_legato for parts in song.channels for step in steps_in(parts)),
+        SLIDE_NOWHERE: any(slide.early or slide.ticks == 1 and math.floor(slide.pitch) == math.floor(before)
+                           for event in song.events for before, slide in zip(event.pitches, event.slides)),
     }
     return [command for command in EXPLANATIONS if is_used[command]]
 
 
 def _instrument(song: SongFacts, number: int, manner: Manner) -> str:
-    """Its number, volume, octave, q and vibrato."""
-    words = [f"@{FIRST_INSTRUMENT + number}", f"v{song.instruments[number].sample.volume}"]
+    """Its number, volume, pan, octave, q, tuning, vibrato, tremolo and codes."""
+    instrument, neighbors = song.instruments[number], song.in_same_channels(number)
+    words = [f"@{FIRST_INSTRUMENT + song.line_numbers[number]}", f"v{instrument.volume}"]
+    if any(song.instruments[neighbor].speakers != Speakers.BOTH for neighbor in neighbors):
+        words.append(f"y{PANS[instrument.speakers]}")
     if number not in song.set_by_channel:
         words.append(str(manner))
-    if _needs_vibrato(song, number):
+    if number in song.set_fraction:
+        words.append(f"$EE${song.fractions[number]:02X}")
+    if neighbors & song.have_vibrato:
         words.append(song.vibratos[number])
+    if any(song.tremolos[neighbor] != TREMOLO_OFF for neighbor in neighbors):
+        words.append(song.tremolos[number])
+    if not instrument.slides and any(song.instruments[neighbor].slides for neighbor in neighbors):
+        words.append(f"$E8$01${instrument.volume:02X}")  # stops the other one's slide, which v doesn't
+    if any(song.codes[neighbor] for neighbor in neighbors):
+        words += run_codes(song.codes[number], number_codes(song.codes))
     return " ".join(words)
-
-
-def _needs_vibrato(song: SongFacts, number: int) -> bool:
-    """Whether it has vibrato, or another in its channels does, which would stay on."""
-    in_same_channels = set().union(*(channel for channel in song.channel_instruments if number in channel))
-    return any(song.vibratos[other] != VIBRATO_OFF for other in in_same_channels)

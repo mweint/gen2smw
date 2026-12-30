@@ -9,11 +9,12 @@ from gen2smw.score.notation import LONGEST_NOTE, Event, Slide
 from gen2smw.song_file.channel_state import ChannelState
 from gen2smw.song_file.note_lengths import best_default, single_length, tied_length
 from gen2smw.song_file.pitches import WrittenPitch
-from gen2smw.song_file.song_facts import VIBRATO_OFF, Manner, SongFacts
+from gen2smw.song_file.song_facts import Manner, SongFacts
 
 # $EE only goes up. A semitone down and all the way up again leaves room to go down. These words stand for that.
 BEND, UNBEND = "bend", "unbend"
 ALL_THE_WAY_UP = 255  # for $EE
+LEGATO = "legato"  # on before a note that is held over the loop point, and off again after that
 SLIDE_NOWHERE = "$DD$00$01"  # to the same note, for an $EE that comes before the vibrato has started
 
 
@@ -25,25 +26,47 @@ class NoteWriter:
         self.manners = manners  # the octave and q that each instrument's name sets
         self.state = state
         self.named: list[Event] = []  # the notes that come right after an instrument's name
-        lengths = [length for event in events_in(parts) for length in _lengths_between_slides(event)]
+        lengths = [length for event in events_in(parts) for length in _lengths_between_commands(event)]
         self.default_length = best_default(lengths)
 
-    def note(self, step: Step) -> str:
-        """A note with its bends, and what has to be set before it."""
+    def note(self, step: Step, is_last: bool = False) -> str:
+        """A note with its bends, and what has to be set before it. The channel's last one leaves its bend as it is."""
         event = step.event
         pitches = self.song.pitches_of(event)
         words = []
-        if self._needs_preset(event):
+        if self.needs_preset(event):
             words.append(self.set_preset(event))
+        if step.hold and step.hold.has_legato:
+            words.append(LEGATO)
         if step.bend:
             words.append(BEND)
         if event.gate != self.state.gate:
             words.append(f"q{event.gate}f")
         words += self._pitch_and_slides(event, pitches)
-        if step.unbend:
-            words.append(UNBEND)
-        self.state.end_note(event.instrument, event.gate, pitches[-1].octave)
+        if not is_last and not step.hold:
+            words += self.undo_bend(event, step.unbend)
+        self.state.end_note(self.song.preset_after(event), event.gate, pitches[-1].octave)
         return " ".join(words)
+
+    def held(self, step: Step) -> str:
+        """The rest of a note that is held over the loop point, with the changes of its vibrato."""
+        event = step.hold.event
+        before_loop = event.length - step.ticks
+        changes = [(change.at - before_loop, command)
+                   for change, command in zip(event.vibrato_changes, self.song.vibrato_changes(event))
+                   if change.at >= before_loop]
+        words = [LEGATO] if step.hold.has_legato else []
+        for (at, command), (end, _) in pairwise([(0, ""), *changes, (step.ticks, "")]):
+            words += [command] if command else []
+            words += [f"^{self._length(end - at)}"] if end > at else []
+        if changes and self.state.preset:
+            self.state.set_vibrato(self.song.preset_after(event))
+        return " ".join([*words, *self.undo_bend(event, step.unbend)])
+
+    def undo_bend(self, event: Event, unbend: bool) -> list[str]:
+        """What sets the tuning back after a note."""
+        words = _change_fraction(self.song.pitches_of(event)[-1].fraction, self._normal_fraction(event))
+        return [*words, UNBEND] if unbend else words
 
     def rest(self, ticks: int) -> str:
         """A rest. If it's whole bars, those are written one by one."""
@@ -53,16 +76,16 @@ class NoteWriter:
     def set_preset(self, event: Event) -> str:
         """The instrument's name, which also sets its octave and q, or only its vibrato."""
         before, preset = self.state.preset, self.song.preset_of(event)
-        if before and before.instrument == preset.instrument and before.vibrato_off != preset.vibrato_off:
+        if before and before.instrument == preset.instrument and before.vibrato != preset.vibrato:
             self.state.set_vibrato(preset)
-            return VIBRATO_OFF if preset.vibrato_off else self.song.vibratos[preset.instrument]
+            return preset.vibrato
         is_set_by_name = preset.instrument not in self.song.set_by_channel
         self.state.set_instrument(preset, self.manners[preset.instrument] if is_set_by_name else None)
         self.named.append(event)
         name = self.song.names[preset.instrument]
-        return f"{name} {VIBRATO_OFF}" if preset.vibrato_off else name
+        return name if preset.vibrato == self.song.vibratos[preset.instrument] else f"{name} {preset.vibrato}"
 
-    def _needs_preset(self, event: Event) -> bool:
+    def needs_preset(self, event: Event) -> bool:
         """Whether the instrument or its vibrato has to be written.
 
         The notes of an instrument with one pitch, such as a drum, all look the same. So after a line with several
@@ -72,23 +95,31 @@ class NoteWriter:
         return is_unclear or self.song.preset_of(event) != self.state.preset
 
     def _pitch_and_slides(self, event: Event, pitches: list[WrittenPitch]) -> list[str]:
-        lengths = _lengths_between_slides(event)
+        lengths = _lengths_between_commands(event)
+        vibratos = dict(zip((change.at for change in event.vibrato_changes), self.song.vibrato_changes(event)))
         # A $DD waits from the start of the note or tie before it, so that has to be written as one length.
-        # An $EE counts right away, so then the $DD can't wait.
-        slide_waits = (event.slides_far and sum(lengths[:2]) <= LONGEST_NOTE
-                       and pitches[0].fraction == pitches[1].fraction)
+        # An $EE or a change of the vibrato counts right away, so then the $DD can't wait.
+        slide_waits = (event.slides_far and event.slides[0].at == lengths[0] and sum(lengths[:2]) <= LONGEST_NOTE
+                       and pitches[0].fraction == pitches[1].fraction and event.slides[0].at not in vibratos)
         first_length = single_length(sum(lengths[:2])) if slide_waits else self._length(lengths[0])
-        normal = ALL_THE_WAY_UP if event.lowered else 0
 
-        words = [*_change_fraction(normal, pitches[0].fraction), self._letter(pitches[0]) + first_length]
-        for slide, (before, after), length in zip(event.slides, pairwise(pitches), lengths[1:]):
+        words = [*_change_fraction(self._normal_fraction(event), pitches[0].fraction),
+                 self._letter(pitches[0]) + first_length]
+        slides = {slide.at: (slide, *both) for slide, both in zip(event.slides, pairwise(pitches))}
+        for at, length in zip(_commands_at(event), lengths[1:]):
+            slide, before, after = slides.get(at, (None, pitches[0], pitches[0]))
+            words += [vibratos[at]] if at in vibratos else []
             words += _change_fraction(before.fraction, after.fraction)
-            if slide.ticks or slide.early:
+            if slide and slide.has_command:
                 letter = _octave_steps(after.octave - before.octave) + after.letter  # a slide can't go to an o
                 words += self._slide(slide, letter, length, waits=slide_waits and slide is event.slides[0])
             else:
                 words.append(f"^{self._length(length)}")
-        return words + _change_fraction(pitches[-1].fraction, normal)
+        return words
+
+    def _normal_fraction(self, event: Event) -> int:
+        """What $EE is set to between notes."""
+        return ALL_THE_WAY_UP if event.lowered else self.song.fractions[event.instrument]
 
     def _slide(self, slide: Slide, letter: str, length: int, waits: bool) -> list[str]:
         """The part of a note from this slide on. If the slide `waits`, the length of that is already written."""
@@ -101,21 +132,25 @@ class NoteWriter:
         return words
 
     def _letter(self, pitch: WrittenPitch) -> str:
-        """The note's name, after its octave if that changes or isn't known."""
-        if self.state.octave is None:
+        """The note's name, after its octave if that changes."""
+        before = self.state.octave
+        most_steps = 0 if self.state.after_phrase else 1
+        if before is None or abs(pitch.octave - before) > most_steps:
             return f"o{pitch.octave} {pitch.letter}"
-        octaves_up = pitch.octave - self.state.octave
-        if abs(octaves_up) > 1 or (octaves_up and self.state.after_phrase):
-            return f"o{pitch.octave} {pitch.letter}"
-        return _octave_steps(octaves_up) + pitch.letter
+        return _octave_steps(pitch.octave - before) + pitch.letter
 
     def _length(self, ticks: int) -> str:
         return "" if ticks == self.default_length else tied_length(ticks)
 
 
-def _lengths_between_slides(event: Event) -> list[int]:
-    """The ticks up to the first slide, from there to the next one, and so on to the end of the note."""
-    return [end - start for start, end in pairwise([0, *(slide.at for slide in event.slides), event.length])]
+def _commands_at(event: Event) -> list[int]:
+    """The ticks within a note where it slides, or where its vibrato changes."""
+    return sorted({command.at for command in (*event.slides, *event.vibrato_changes)})
+
+
+def _lengths_between_commands(event: Event) -> list[int]:
+    """The ticks up to the first command, from there to the next one, and so on to the end of the note."""
+    return [end - start for start, end in pairwise([0, *_commands_at(event), event.length])]
 
 
 def _change_fraction(before: int, after: int) -> list[str]:

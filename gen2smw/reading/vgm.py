@@ -4,24 +4,25 @@ from __future__ import annotations
 
 import gzip
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import NamedTuple
 
-from gen2smw.reading import ym2612
+from gen2smw.reading import sn76489, ym2612
 
 RATE = 44100  # VGM time steps per second
 FRAME = 735  # 1/60 s; the game only updates the music once per frame
 PAL_FRAME = 882  # 1/50 s
 UNHEARD = 220  # 5 ms: anything replaced or paused this briefly can't be heard
 
-SAMPLE = 2  # stands in for the port number of a drum sample; the chip's own are 0 and 1
-SQUARE_CLOCK = 3579545  # Hz, NTSC consoles
+# These stand in for the port number, which is 0 or 1 for the FM chip
+SAMPLE = 2  # a drum sample
+SQUARE = 3  # the square-wave chip
 HEADER_SIZE = 0x40
 
 
 class Command(NamedTuple):
-    """A write to one of the FM chip's registers, or a drum sample."""
+    """A write to a register of the FM chip or the square-wave chip, or a drum sample."""
 
     time: int
     port: int
@@ -33,10 +34,17 @@ class Command(NamedTuple):
 class Run:
     """Drum samples played back to back."""
 
-    start: int
-    end: int
-    position: int  # index into Log.samples
-    count: int
+    position: int  # where the file stores the first one
+    times: list[int]
+    samples: bytearray  # unsigned 8-bit
+
+    @property
+    def start(self) -> int:
+        return self.times[0]
+
+    @property
+    def end(self) -> int:
+        return self.times[-1]
 
 
 @dataclass(frozen=True)
@@ -44,6 +52,7 @@ class Tags:
     title: str = ""
     game: str = ""
     author: str = ""
+    porter: str = ""
 
 
 @dataclass(frozen=True)
@@ -54,7 +63,6 @@ class Log:
     length: int
     loop: int | None = None  # where the end jumps back to
     runs: tuple[Run, ...] = ()
-    samples: bytes = b""
     tags: Tags = Tags()
 
 
@@ -89,6 +97,27 @@ class _Code(IntEnum):
 SHORT_WAITS = range(0x70, 0x80)  # commands that wait 1 to 16 steps
 SAMPLES_AND_WAITS = range(0x80, 0x90)  # commands that play a drum sample and then wait 0 to 15 steps
 
+DRUM_SAMPLES = 0  # the kind of samples that are for the FM chip; the others are for other chips
+PACKED_DRUM_SAMPLES = range(0x40, 0x80)
+
+# Commands that a song needs to sound right, but that we can't play. The chips are all that can be next to an FM chip
+# with this clock: in a Sega CD, a 32X or an arcade machine.
+UNSUPPORTED = {
+    **dict.fromkeys((0x30, 0xA2, 0xA3), "a second copy of the Genesis's sound chips"),
+    **dict.fromkeys(range(0x90, 0x96), "streamed drum samples"),
+    **dict.fromkeys((0x68, 0xB1, 0xC2), "the Sega CD's sound chip"),
+    0xB2: "the 32X's sound chip",
+    0xB6: "an arcade machine's sound chip",
+}
+# The sizes of all other commands, by their first byte. They're for chips that a Genesis doesn't have. 0x4F is for the
+# speakers of a Game Gear.
+OTHER_SIZES = {
+    **dict.fromkeys((*range(0x31, 0x40), 0x4F), 2),
+    **dict.fromkeys((*range(0x40, 0x4F), *range(0x51, 0x60), *range(0xA0, 0xC0)), 3),
+    **dict.fromkeys(range(0xC0, 0xE0), 4),
+    **dict.fromkeys(range(0xE1, 0x100), 5),
+}
+
 
 def read(data: bytes) -> Log:
     """Read a .vgm or .vgz file. Raises ValueError for anything we can't port."""
@@ -99,7 +128,32 @@ def read(data: bytes) -> Log:
     _check_clock(data)
     reader = _Reader(data)
     reader.read()
-    return Log(tuple(reader.commands), reader.time, reader.loop, tuple(reader.runs), reader.samples, _tags(data))
+    return _with_key_offs_at_end(
+        Log(tuple(reader.commands), reader.time, reader.loop, tuple(reader.runs), _tags(data)))
+
+
+def _with_key_offs_at_end(log: Log) -> Log:
+    """Let go of the voices that are still held at the end if the loop starts notes on them.
+
+    A log can be cut just before those key offs. But some games start notes on held voices all the time, to play on
+    without a new attack.
+    """
+    if log.loop is None:
+        return log
+    held: dict[int, bool] = {}  # by voice
+    held_first: dict[int, bool] = {}  # whether the first thing that the loop does with a voice is to start a note
+    for time, port, register, value in log.commands:
+        if (port, register) != (0, ym2612.KEY):
+            continue
+        voice, starts_note = value & 7, value >> 4 > 0
+        if starts_note and held.get(voice):
+            return log
+        held[voice] = starts_note
+        if time >= log.loop - UNHEARD:
+            held_first.setdefault(voice, starts_note)
+    before_end = log.length - UNHEARD - 1  # where the notes on the loop point can't be yet
+    key_offs = [Command(before_end, 0, ym2612.KEY, voice) for voice in held if held[voice] and held_first.get(voice)]
+    return replace(log, commands=tuple(sorted([*log.commands, *key_offs], key=lambda command: command.time)))
 
 
 def write(log: Log) -> bytes:
@@ -110,6 +164,9 @@ def write(log: Log) -> bytes:
         time = command_time
         if port == SAMPLE:
             body += bytes((_Code.FM_PORT_0, ym2612.DAC, value))
+        elif port == SQUARE:
+            for byte in sn76489.written_bytes(register, value):
+                body += bytes((_Code.SQUARE, byte))
         else:
             body += bytes((_Code.FM_PORT_0 + port, register, value))
     body += _wait(log.length - time)
@@ -123,7 +180,7 @@ def _header(body_size: int, length: int) -> bytes:
     fields = {
         _Header.END_OFFSET: HEADER_SIZE + body_size - _Header.END_OFFSET,
         _Header.VERSION: 0x150,
-        _Header.SQUARE_CLOCK: SQUARE_CLOCK,
+        _Header.SQUARE_CLOCK: sn76489.CLOCK,
         _Header.LENGTH: length,
         _Header.FM_CLOCK: ym2612.CLOCK,
         _Header.COMMANDS_OFFSET: HEADER_SIZE - _Header.COMMANDS_OFFSET,
@@ -174,15 +231,16 @@ class _Reader:
     def __init__(self, data: bytes) -> None:
         self.commands: list[Command] = []
         self.runs: list[Run] = []
-        self.samples = b""
         self.time = 0
         self.loop: int | None = None
         self._data = data
         self._position = _pointer(data, _Header.COMMANDS_OFFSET) or HEADER_SIZE
+        self._samples = b""
         self._next_sample = 0
         self._jumped = True  # whether the file just jumped to the next sample
         self._drums_on = False
-        self._sets_volume = False  # whether the next square-wave data is a volume
+        self._square_registers = [0] * sn76489.REGISTERS
+        self._square_register = 0  # the one that is being written
 
     def read(self) -> None:
         loop_position = _pointer(self._data, _Header.LOOP_OFFSET)
@@ -224,10 +282,21 @@ class _Reader:
                 self._next_sample, self._jumped = _uint32(data, start), True
                 return 5
             case _Code.SAMPLES:
-                size = _uint32(data, start + 2)
-                self.samples += data[start + 6:start + 6 + size]
-                return 7 + size
-        raise ValueError(f"unknown VGM command {code:#x} at {start - 1:#x}")
+                # The size's highest bit is for which of two chips it is.
+                return self._add_samples(data[start + 1], start + 6, _uint32(data, start + 2) & 0x7FFFFFFF)
+        if code in UNSUPPORTED:
+            raise ValueError(f"the song uses {UNSUPPORTED[code]} at {self.time / RATE:.2f} s, which isn't supported")
+        if code not in OTHER_SIZES:
+            raise ValueError(f"unknown VGM command {code:#x} at {start - 1:#x}")
+        return OTHER_SIZES[code]
+
+    def _add_samples(self, kind: int, start: int, count: int) -> int:
+        """Keep the samples that a command holds if they're for drums, and return the command's size."""
+        if kind in PACKED_DRUM_SAMPLES:
+            raise ValueError("the drum samples are packed, which isn't supported")
+        if kind == DRUM_SAMPLES:
+            self._samples += self._data[start:start + count]
+        return 7 + count
 
     def _write_fm(self, port: int, register: int, value: int) -> None:
         self.commands.append(Command(self.time, port, register, value))
@@ -235,20 +304,27 @@ class _Reader:
             self._drums_on = bool(value & 0x80)
 
     def _write_square(self, value: int) -> None:
-        """Make sure the square-wave chip is silent."""
+        """A byte picks a register and sets its low 4 bits, or it sets the other 6 bits of a square wave's pitch."""
+        registers = self._square_registers
         if value & 0x80:
-            self._sets_volume = bool(value & 0x10)
-        if self._sets_volume and value & 15 != 15:
-            raise ValueError(f"the square-wave chip plays at {self.time / RATE:.2f} s, which isn't supported")
+            self._square_register = value >> 4 & 7
+        number = self._square_register
+        if not sn76489.is_square_pitch(number):
+            registers[number] = value & 15
+        elif value & 0x80:
+            registers[number] = registers[number] & 0x3F0 | value & 15
+        else:
+            registers[number] = (value & 0x3F) << 4 | registers[number] & 15
+        self.commands.append(Command(self.time, SQUARE, number, registers[number]))
 
     def _play_sample(self) -> None:
-        self.commands.append(Command(self.time, SAMPLE, 0, self.samples[self._next_sample]))
+        value = self._samples[self._next_sample]
+        self.commands.append(Command(self.time, SAMPLE, 0, value))
         if self._drums_on:
             # Files only jump if the next drum isn't right behind the last, so a pause starts a new one too.
             if self._jumped or self.time - self.runs[-1].end > UNHEARD:
-                self.runs.append(Run(self.time, self.time, self._next_sample, 0))
+                self.runs.append(Run(self._next_sample, [], bytearray()))
                 self._jumped = False
-            run = self.runs[-1]
-            run.end = self.time
-            run.count = self._next_sample - run.position + 1  # with any bytes muted on the way
+            self.runs[-1].times.append(self.time)
+            self.runs[-1].samples.append(value)
         self._next_sample += 1

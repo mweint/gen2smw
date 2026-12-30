@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from gen2smw.score.notation import Event
 
-PHRASE_BARS = 4  # the most in a phrase, unless it is a whole section
 PHRASE_NOTES = 4  # the fewest in a phrase that is played by its number, or one less if it is a whole bar
+
+
+@dataclass(frozen=True, eq=False)
+class Hold:
+    """A note is held over the point where the song loops.
+
+    No two are equal, so it's never in a phrase: AddmusicK lets go of a note at the end of one.
+    """
+
+    has_legato: bool  # whether the note at the end of the loop is held, which takes legato
+    event: Event  # the whole note
 
 
 @dataclass(frozen=True)
 class Step:
-    """A note, or a rest if there is no event."""
+    """A note, or a rest if there is no event.
+
+    A rest with a `hold` is where the note from before goes on. A skip takes no time: it's what a short bar leaves out.
+    One with a `tempo` has no ticks. It changes the song's tempo.
+    """
 
     ticks: int
     event: Event | None
@@ -20,6 +35,9 @@ class Step:
     later_cost: int = field(compare=False)  # and anywhere else
     bend: bool = False  # whether the tuning is changed before it, so that notes can bend down
     unbend: bool = False  # whether it goes back to normal after it
+    is_skip: bool = False
+    tempo: int | None = None
+    hold: Hold | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +65,14 @@ def events_in(parts: Parts) -> list[Event]:
     return [step.event for step in steps_in(parts) if step.event]
 
 
+def loops_in(parts: Parts) -> Iterator[Loop]:
+    """All loops, and the ones inside them."""
+    for part in parts:
+        if isinstance(part, Loop):
+            yield part
+            yield from loops_in(part.body)
+
+
 def instruments_in(parts: Parts) -> set[int]:
     return {event.instrument for event in events_in(parts)}
 
@@ -54,6 +80,15 @@ def instruments_in(parts: Parts) -> set[int]:
 def ticks_in(parts: Parts) -> int:
     """How long they are."""
     return sum(step.ticks for step in steps_in(parts))
+
+
+def split_at(tick: int, parts: Parts) -> tuple[Parts, Parts]:
+    """What comes before a tick, and the rest."""
+    size = 0
+    while tick > 0:
+        tick -= ticks_in((parts[size],))
+        size += 1
+    return parts[:size], parts[size:]
 
 
 def common_start(runs: list[tuple[Step, ...]]) -> tuple[Step, ...]:

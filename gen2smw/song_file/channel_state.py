@@ -28,6 +28,7 @@ class ChannelState:
         """After an instrument's name. That sets a manner too, unless the channel does."""
         self.preset = preset
         self.after_phrase = False
+        self.after_several = False
         if manner:
             self.set_manner(manner)
 
@@ -41,16 +42,27 @@ class ChannelState:
     def forget_preset(self) -> None:
         self.preset = None
 
-    def end_note(self, instrument: int, gate: int, octave: int) -> None:
+    def end_note(self, preset: Preset, gate: int, octave: int) -> None:
+        """After a note. `preset` is what it leaves behind."""
+        self.preset = preset
         self.gate = gate
         self.octave = octave
         self.after_phrase = False
-        self.line_instruments.add(instrument)
+        self.line_instruments.add(preset.instrument)
         self.after_several = False
 
     def end_line(self) -> None:
         self.after_several = len(self.line_instruments) > 1
         self.line_instruments = set()
+
+    def start_song_loop(self, parts: Parts) -> None:
+        """Forget what isn't the same when the song comes back to the / in a channel with these parts."""
+        self.end_line()
+        self.preset = self.song.preset_at_loop(parts)
+        if self.song.loop and self.has_several_octaves:
+            self.octave = None
+        if self.gate != events_in(parts)[-1].gate:
+            self.gate = None
 
     def start_loop(self, body: Parts, has_label: bool) -> None:
         """Forget what can be different when the loop is played again. With a label, that can be elsewhere."""
@@ -67,8 +79,10 @@ class ChannelState:
             self.gate = None
 
         presets = self.song.presets_before[body]
-        # A phrase that starts with the preset that is set now doesn't name it. It's set before the phrase elsewhere.
-        needs_preset = has_label and self.preset == self.song.preset_of(events[0])
+        # A phrase that starts with the preset that is set now doesn't name it. It's set before the phrase elsewhere,
+        # but that isn't enough if it changes before the phrase is played again.
+        is_right = self.preset == self.song.preset_of(events[0])
+        needs_preset = has_label and is_right and body not in self.song.preset_changers
         if len(presets) == 1:
             self.preset = next(iter(presets))
         elif not needs_preset:
@@ -79,7 +93,7 @@ class ChannelState:
         events = events_in(body)
         instruments = instruments_in(body)
         if events:
-            self.preset = self.song.preset_of(events[-1])
+            self.preset = self.song.preset_after(events[-1])
         if is_written_out:
             self.after_several = False
             self.line_instruments = instruments

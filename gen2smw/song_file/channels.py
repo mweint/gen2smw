@@ -5,13 +5,13 @@ from __future__ import annotations
 from dataclasses import replace
 from itertools import takewhile
 
-from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, ticks_in
-from gen2smw.score.notation import FULL_GATE, Event
+from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, loops_in, steps_in, ticks_in
+from gen2smw.score.notation import FULL_GATE, THIRTY_SECOND, Event
 from gen2smw.song_file.channel_state import ChannelState
 from gen2smw.song_file.lines import Lines, put_in_brackets
 from gen2smw.song_file.macros import common_manners
 from gen2smw.song_file.note_lengths import PLAIN_LENGTHS
-from gen2smw.song_file.notes import BEND, NoteWriter
+from gen2smw.song_file.notes import BEND, LEGATO, NoteWriter
 from gen2smw.song_file.song_facts import Manner, Preset, SongFacts
 
 
@@ -54,10 +54,34 @@ class _ChannelWriter:
         self.notes = NoteWriter(song, manners, self.state, self.parts)
 
     def write(self) -> list[str]:
-        return [self._opening_line(), "", *self._lines(self.parts, 0)]
+        """The / is where the song loops to: on its own after an intro, or else at the end of the opening line."""
+        intro, loop = self.song.intro_and_loop(self.parts)
+        lines = [self._opening_line(), ""]
+        self.paragraphs = self.song.intro_paragraphs
+        if intro:
+            lines += self._lines(intro, 0)
+        if loop:
+            slash = " ".join([*([LEGATO] if _turns_on_legato(intro, loop) else []), "/", *self._undo_last_bend(loop)])
+            if intro:
+                lines += ["", slash, ""]
+            else:
+                lines[0] += f" {slash}"
+            self.state.start_song_loop(self.parts)
+            self.paragraphs = self.song.loop_paragraphs
+            lines += self._lines(loop, 0, is_end=True)
+        return lines
+
+    def _undo_last_bend(self, loop: Parts) -> list[str]:
+        """What sets the tuning back after the last note of the song, if that doesn't go on at the /.
+
+        When the first channel is at its end, AddmusicK goes back in all of them. So the others can't have a command
+        after their last note.
+        """
+        last = steps_in(loop)[-1]
+        return self.notes.undo_bend(last.event, last.unbend) if last.event and not last.hold else []
 
     def _opening_line(self) -> str:
-        """What only has to be set once, up to the / where the song comes back to."""
+        """What only has to be set once."""
         events = events_in(self.parts)
         words = [f"#{self.number}"]
         if self.song.opening_preset(self.parts):
@@ -68,15 +92,21 @@ class _ChannelWriter:
             words.append(str(manner))
         if all(event.lowered for event in events):
             words.append(BEND)
-        words += [f"l{PLAIN_LENGTHS[self.notes.default_length]}", "/"]
+        words.append(f"l{PLAIN_LENGTHS[self.notes.default_length]}")
         return " ".join(words)
 
-    def _lines(self, parts: Parts, start: int) -> list[str]:
-        """The whole channel, or the body of a loop. `start` is the tick where it begins."""
-        lines = Lines(self.song, start, start + ticks_in(parts))
+    def _lines(self, parts: Parts, start: int, is_end: bool = False) -> list[str]:
+        """The whole channel, or the body of a loop. `start` is the tick where it begins.
+
+        `is_end` is whether the song goes back to its / after these.
+        """
+        lines = Lines(self.song, self.paragraphs, start, start + ticks_in(parts))
         parts = self._split_at_bar_lines(parts, start)
         for index, part in enumerate(parts):
             end = start + ticks_in((part,))
+            if isinstance(part, Step) and part.is_skip:
+                start = end
+                continue
             if lines.start_part(part, start, self._is_numbered_bars(part, start, end)):
                 self.state.end_line()
             if isinstance(part, Loop):
@@ -84,21 +114,41 @@ class _ChannelWriter:
             elif part.event:
                 if index and not lines.words and len(instruments_in((parts[index - 1],))) > 1:
                     self.state.forget_preset()  # after a loop with several, say which of them it is
-                lines.add_note(self.notes.note(part), start, end, silence_after=_silence(parts[index + 1:]))
+                is_last = is_end and index == len(parts) - 1
+                lines.add_note(self.notes.note(part, is_last), start, end, silence_after=_silence(parts[index + 1:]))
+            elif part.tempo is not None:
+                lines.add_note(f"t{part.tempo}", start, end, silence_after=0)
+            elif part.hold:
+                lines.add_note(self.notes.held(part), start, end, silence_after=0)
             else:
-                ticks = lines.take_back_rest() + part.ticks
+                rested = lines.take_back_rest()
+                if not rested and self._only_delays_a_new_sound(parts[index:index + 2]):
+                    lines.add_note(self.notes.set_preset(parts[index + 1].event), start, start, silence_after=0)
+                ticks = rested + part.ticks
                 lines.add_rest(self.notes.rest(ticks), start, ticks)
             start = end
         lines.end_line(start)
         return lines.finished
 
+    def _only_delays_a_new_sound(self, parts: Parts) -> bool:
+        """Whether this is a very short rest before a note with another instrument. The name comes before both."""
+        rest, *after = parts
+        starts_note = after and isinstance(after[0], Step) and after[0].event
+        return bool(rest.ticks < THIRTY_SECOND and starts_note and self.notes.needs_preset(after[0].event))
+
     def _split_at_bar_lines(self, parts: Parts, start: int) -> Parts:
-        """Split every phrase that is repeated across a bar line in two, so that the second starts with the bar."""
+        """Split every phrase that is repeated across a bar line in two, so that the second starts with the bar.
+
+        The first time that a phrase is written it stays whole, or its number would come right after it.
+        """
         split: list[Step | Loop] = []
+        written = set(self.written_labels)
         for part in parts:
             ticks = ticks_in((part,))
             left_in_bar = -start % self.song.bar
-            if isinstance(part, Loop) and part.body in self.song.labels and 0 < left_in_bar < ticks:
+            is_written = isinstance(part, Loop) and not part.is_double and self.song.labels.get(part.body) in written
+            written.update(self.song.labels[loop.body] for loop in loops_in((part,)) if loop.body in self.song.labels)
+            if is_written and 0 < left_in_bar < ticks:
                 times, more = divmod(left_in_bar, ticks // part.times)
                 if not more:
                     split.append(replace(part, times=times))
@@ -108,12 +158,12 @@ class _ChannelWriter:
         return tuple(split)
 
     def _is_numbered_bars(self, part: Step | Loop, start: int, end: int) -> bool:
-        """Whether this plays whole bars by their number. If it's played once, those can lack their first quarter."""
+        """Whether this plays whole bars by their number. If it's played once, those can lack their first beat."""
         if not isinstance(part, Loop) or self.song.labels.get(part.body) not in self.written_labels:
             return False
-        bar, quarter_bar = self.song.bar, self.song.quarter_bar
-        room = quarter_bar if part.times == 1 else 1
-        return end - start >= bar - quarter_bar and start % bar < room and end % bar < room
+        bar, beat = self.song.bar, self.song.beat
+        room = beat if part.times == 1 else 1
+        return end - start >= bar - beat and start % bar < room and end % bar < room
 
     def _loop(self, loop: Loop, start: int) -> list[str]:
         """A loop, or only its number if it's a phrase that is already written."""
@@ -125,9 +175,11 @@ class _ChannelWriter:
             return [text]
 
         self.state.start_loop(loop.body, has_label=label is not None)
-        if label:
-            self.written_labels[label] = self.state.preset
+        needed, named = self.state.preset, len(self.notes.named)
         lines = self._lines(loop.body, start)
+        if label:
+            names_first = self.notes.named[named:named + 1] == events_in(loop.body)[:1]
+            self.written_labels[label] = None if names_first else needed
         self.state.end_loop(loop.body, has_label=label is not None, is_written_out=True)
         if len(lines) > 1:
             self.state.end_line()
@@ -146,3 +198,9 @@ class _ChannelWriter:
 def _silence(parts: Parts) -> int:
     """How many ticks it's silent before anything else comes."""
     return sum(part.ticks for part in takewhile(lambda part: isinstance(part, Step) and not part.event, parts))
+
+
+def _turns_on_legato(intro: Parts, loop: Parts) -> bool:
+    """Whether legato has to be on where the loop starts, as at its end, and no note before it turns it on."""
+    hold = steps_in(loop)[0].hold
+    return hold is not None and hold.has_legato and not any(step.hold for step in steps_in(intro))

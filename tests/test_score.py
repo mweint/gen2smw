@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from gen2smw.instruments.instrument import Instrument
@@ -6,22 +8,32 @@ from gen2smw.reading.drums import Hit
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.song import Song, Sound
 from gen2smw.reading.vgm import FRAME, RATE
+from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import Patch
 from gen2smw.score.arrange import arrange
-from gen2smw.score.notation import SIXTEENTH, Event, Slide
+from gen2smw.score.lengths import Length, choose_lengths
+from gen2smw.score.notation import SIXTEENTH, Event, Score, Slide, TempoChange, VibratoChange, ticks_to_settle
+from gen2smw.score.placed_note import PlacedNote
 from gen2smw.score.write import write_score
 
 STEP = 5512  # a sixteenth note at 120 BPM, in log steps
 BAR = 16 * STEP
 PATCH = Patch(0, 0, 0, 0, ())
+VIBRATO = Vibrato(hz=1.0, cents=20.0, wait=0.5)
 
 
-def score(voices: dict[int, list[Sound]], vibrato: tuple[float, float] | None = None) -> dict[int, list[Event]]:
+def score(voices: dict[int, list[Sound]], vibrato: Vibrato | None = None) -> dict[int, list[Event]]:
     """What is written for four bars, with one instrument."""
-    song = Song(4 * BAR / RATE, voices, (), 0.0)
+    return whole_score(voices, 64, 0.0, vibrato).channels
+
+
+def whole_score(voices: dict[int, list[Sound]], sixteenths: float, loop: float | None,
+                vibrato: Vibrato | None = None) -> Score:
+    """What is written for a song that takes this long. `loop` is where it loops back to, or None if it ends."""
+    song = Song(sixteenths * STEP / RATE, voices, (), None if loop is None else loop * STEP / RATE)
     played = {voice: [(sound, 0) for sound in sounds] for voice, sounds in voices.items()}
     instrument = Instrument(Sample(b"", 32000, 255, 0), 0x0400, 0, vibrato=vibrato)
-    return write_score(song, played, [instrument]).channels
+    return write_score(song, played, [instrument])
 
 
 def hits(*starts: float) -> list[Hit]:
@@ -45,6 +57,38 @@ def test_more_than_a_frame_off_the_beat_is_kept() -> None:
     assert starts(events)[20] == 20.5
 
 
+@pytest.mark.parametrize("together, goes_past", [(1, False), (6, True)])
+def test_a_note_that_starts_late_can_go_past_the_bar_line(together: int, goes_past: bool) -> None:
+    # With five others that start with it, it starts so late that it would end more than a frame too soon.
+    notes = [PlacedNote(channel, start=168, instrument=0, pitch=60, bend=None, room=48, wanted=25.2, lasts=100,
+                        tick=0.0103)
+             for channel in range(together)]
+    assert (choose_lengths(notes, 192)[0].ticks > 24) == goes_past
+
+
+def test_a_note_with_a_release_rings_until_the_next_one() -> None:
+    # AddmusicK would cut it off in a rest after it, because the q that lets go of it early counts for the rest too.
+    note = PlacedNote(0, start=0, instrument=0, pitch=60, bend=None, room=40, wanted=8, lasts=200, tick=0.0116, rings=40)
+    assert choose_lengths([note], 192) == [Length(40, 0)]
+
+
+def test_a_new_tempo_starts_new_bars_and_the_first_one_comes_back_with_the_loop() -> None:
+    """Five and a half bars at 120 BPM, and then eight at 109."""
+    rhythm = [16 * bar + place for bar in range(8) for place in (0, 3, 4, 6, 8, 11, 12, 14)]
+    fast = [place for place in rhythm if place < 88]
+    length = 88 + 1.1 * 128
+    written = whole_score({0: hits(*fast, *(88 + 1.1 * place for place in rhythm))}, length, loop=0.0)
+    assert written.tempo == 48
+    assert written.tempo_changes == (TempoChange(0, 48), TempoChange(8 * written.bar, 44))
+    assert starts(written.channels[0]) == [*fast, *(128 + place for place in rhythm)]
+    assert written.seconds == pytest.approx(length * STEP / RATE, rel=0.005)
+
+
+def test_a_steady_song_can_open_with_a_free_run() -> None:
+    run = [0, *(3 + 1.37 * place for place in range(12))]
+    assert whole_score({0: hits(*run, *range(20, 192))}, 192, loop=0.0).tempo_changes == ()
+
+
 def test_a_triplet_is_seen_across_voices() -> None:
     """An uneven time only counts as part of a triplet if the next part is there too."""
     second, third = 8 + 2 / 3, 8 + 4 / 3
@@ -60,7 +104,7 @@ def note(start: int, *pitches: tuple[float, float]) -> Note:
     return Note(0, begin, begin + 8 * STEP, bends, 4, PATCH, 0, 0)
 
 
-def bent_after(sixteenths: float, vibrato: tuple[float, float] | None = None) -> list[Slide]:
+def bent_after(sixteenths: float, vibrato: Vibrato | None = None) -> list[Slide]:
     """The slides of a note that goes up by half a semitone after a while."""
     plain = [note(start, (0, 440.0)) for start in range(0, 56, 8)]
     bent = note(56, (0, 440.0), (sixteenths, 440 * 2 ** (0.5 / 12)))
@@ -71,6 +115,15 @@ def test_a_bend_becomes_slides_at_the_right_time() -> None:
     assert bent_after(4) == [Slide(4 * SIXTEENTH, 0, 69.5)]
 
 
+def test_a_slide_right_after_another_has_to_settle_for_longer() -> None:
+    last = Slide(48, 1, 64.0)
+    assert ticks_to_settle((Slide(24, 12, 65.0), last)) == 2
+    assert ticks_to_settle((Slide(24, 24, 65.0), last)) == 3
+    assert ticks_to_settle((Slide(12, 12, 66.0), Slide(24, 24, 65.0), last)) == 4
+    assert ticks_to_settle((Slide(12, 12, 66.0), Slide(24, 21, 65.0), last)) == 2
+    assert ticks_to_settle((Slide(24, 24, 65.0), last), (VibratoChange(36, 1.0, 20.0),)) == 4
+
+
 def test_all_notes_of_an_instrument_that_bends_down_are_marked() -> None:
     down = note(8, (0, 440.0), (4, 440 * 2 ** (-0.5 / 12)))
     events = score({0: [note(0, (0, 440.0)), down, *(note(start, (0, 440.0)) for start in range(16, 64, 8))]})[0]
@@ -79,15 +132,23 @@ def test_all_notes_of_an_instrument_that_bends_down_are_marked() -> None:
 
 def test_a_bend_before_the_vibrato_starts_is_marked() -> None:
     """At 1 Hz, that is after half a second, or four sixteenths."""
-    assert [slide.early for slide in bent_after(2, vibrato=(1.0, 20.0))] == [True]
-    assert [slide.early for slide in bent_after(6, vibrato=(1.0, 20.0))] == [False]
+    assert [slide.early for slide in bent_after(2, VIBRATO)] == [True]
+    assert [slide.early for slide in bent_after(6, VIBRATO)] == [False]
+
+
+def test_a_vibrato_starts_and_stops_with_the_games() -> None:
+    begin = 56 * STEP
+    held = replace(note(56, (0, 440.0)), later_vibratos=((begin + 2 * STEP, VIBRATO), (begin + 4 * STEP, None)))
+    event = score({0: [*(note(start, (0, 440.0)) for start in range(0, 56, 8)), held]})[0][-1]
+    assert event.vibrato == VibratoChange(2 * SIXTEENTH, VIBRATO.hz, VIBRATO.cents)
+    assert event.vibrato_changes == (VibratoChange(4 * SIXTEENTH, 0, 0),)
 
 
 def test_the_bar_is_the_one_that_repeats() -> None:
     song_length = 48 * STEP / RATE  # three bars of 4/4 or two of 6/4
     for beats, bar in ((0, 6, 10), 16), ((0, 10, 14, 18), 24):
         played = {0: [(hit, 0) for hit in hits(*(start + beat for start in range(0, 48, bar) for beat in beats))]}
-        song = Song(song_length, {}, (), 0.0)
+        song = Song(song_length, {}, ())
         assert write_score(song, played, [Instrument(Sample(b"", 32000, 255, 0), 0x0400, 0)]).bar == bar * SIXTEENTH
 
 
@@ -99,7 +160,29 @@ def test_a_part_that_moves_to_another_voice_stays_in_one_channel() -> None:
     bass, melody = 0, 1
     played = {0: [*((note, bass) for note in tune(0, 0)), *((note, melody) for note in tune(8, 0))],
               1: [*((note, melody) for note in tune(0, 1)), *((note, bass) for note in tune(8, 1))]}
-    instruments = [Instrument(Sample(b"", 32000, 255, 0), 0x0400, 0)] * 2
-    channels = arrange(played, instruments, 16 * STEP / RATE)
+    instruments = [Instrument(Sample(data, 32000, 255, 0), 0x0400, 0) for data in (b"bass", b"melody")]
+    channels = arrange(played, instruments, Song(16 * STEP / RATE, {}, (), 0.0))
     assert [{number for _, number in sounds} for sounds in channels.values()] == [{bass}, {melody}]
     assert [len(sounds) for sounds in channels.values()] == [16, 16]
+
+
+def test_the_loop_starts_on_the_first_bar_line_after_the_intro() -> None:
+    """What the loop plays before that bar line comes again at its end."""
+    written = whole_score({0: hits(*range(84))}, 83.5, loop=19.5)
+    assert (written.loop, written.end) == (32 * SIXTEENTH, 96 * SIXTEENTH)
+    assert starts(written.channels[0]) == list(range(96))
+
+
+def test_a_note_at_the_end_of_the_loop_is_held_into_its_start() -> None:
+    bass = [Note(0, start * STEP, (start + ticks) * STEP, ((start * STEP, 440.0),), 4, PATCH, 0, 0)
+            for start, ticks in ((0, 4), (8, 12), (32, 4), (48, 4), (64, 4), (72, 12))]
+    written = whole_score({0: bass, 1: hits(*range(80))}, 79.5, loop=15.5)
+    assert (written.loop, written.end) == (16 * SIXTEENTH, 80 * SIXTEENTH)
+    ends = [event.start + event.length for event in written.channels[0]]
+    assert (ends[1], ends[-1]) == (20 * SIXTEENTH, 84 * SIXTEENTH)
+
+
+def test_a_song_that_ends_has_no_loop() -> None:
+    written = whole_score({0: hits(*range(60))}, 60, loop=None)
+    assert written.loop is None
+    assert starts(written.channels[0]) == list(range(60))

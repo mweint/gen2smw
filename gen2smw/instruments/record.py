@@ -12,66 +12,225 @@ from dataclasses import replace
 import numpy as np
 
 from gen2smw.emulator import SNES_RATE, render_note
-from gen2smw.instruments.instrument import Instrument
-from gen2smw.instruments.sample import SHORTEST_LOOPED, Sample, looped, whole
-from gen2smw.instruments.tuning import tune, tune_one_pitch
-from gen2smw.instruments.volume import STEP, last_above, levels
+from gen2smw.instruments import slides as volume_slides
+from gen2smw.instruments import tremolo as tremolos
+from gen2smw.instruments.brr import BLOCK
+from gen2smw.instruments.envelope import RATE_STEPS
+from gen2smw.instruments.instrument import SHORT_RING, Instrument, Keys
+from gen2smw.instruments.listen import alone, furthest_off, game_levels, our_levels
+from gen2smw.instruments.sample import (
+    AFTER_LOOP_START,
+    BEST_LOOP,
+    LOOP_CYCLES,
+    LOOP_STARTS,
+    LOUDEST,
+    RATE_RATIO,
+    SHORTEST_LOOPED,
+    Loop,
+    Sample,
+    decibels_per_second,
+    fade_rate,
+    looped,
+    whole,
+)
+from gen2smw.instruments.tremolo import Tremolo
+from gen2smw.instruments.tuning import HIGHEST_MULTIPLIER, HIT_PITCH, PITCH_TOLERANCE, hit_pitch, tune, tune_one_pitch
+from gen2smw.instruments.volume import GONE, STEP, last_above, levels
 from gen2smw.reading import vgm
+from gen2smw.reading.drums import Drum, Hit
 from gen2smw.reading.fm_notes import Note, frequency, midi
+from gen2smw.reading.vibrato import Vibrato
 
-HELD = 1.0  # seconds to hold a note when recording it
-RELEASE = 0.3  # seconds to record after letting go
-LONGEST_RECORDED = 0.99  # seconds; longer notes count as this long, because the recording is let go after HELD
+FASTEST = 4 * SNES_RATE  # Hz; how fast the S-DSP can play a sample
+HELD = 1.0  # seconds of a note to record before letting go, unless the song has a longer one
+RELEASE = 0.3  # seconds to record after letting go; what still rings by then is recorded in full
+LONGEST_UNLOOPED = 0.99  # seconds; if a note is still loud by then, its sample gets a loop to save memory
 SHORTEST_RING_HELD = 0.05  # seconds; hold a note at least this long to hear how it rings
+LONGEST_RING = 2.0  # seconds to record after a note is let go if nothing cuts it off
 
 # dB below the peak
 LOUD = 20  # still loud enough to need a loop
-GONE = 25  # too quiet to hear under the rest of the song
 SILENT = 36
+SOFT = 6  # still getting there
+ENDING = 10  # STEPs at the end of a note, over which its volume can still go up and down
+LARGEST_CLIMB = 9  # how much louder a sound may get during its loop, which can only hold or fade
+SHORTEST_SILENCE = 0.05  # seconds of a held note after the sound has stopped
 RELEASED = 12  # below where the note was let go: it no longer counts as sounding
 
 DRUM_LEVEL = 0.45  # volume of a full-scale drum in the emulator (measured)
 DRUM_TOP = 0.8  # highest frequency to keep in a drum / its sample rate
 
 
-def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float) -> Instrument:
-    """Make an instrument for notes with the same patch and attenuation, recorded at their median pitch.
+def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
+                  loop: Loop = BEST_LOOP) -> Instrument | None:
+    """Make an instrument for notes with the same patch and volume, recorded at their median pitch.
 
     `tuning` is the song's, `gain` turns the original up or down, and `top` is the highest frequency to keep.
+    If it needs a loop, `loop` says which. Returns None if it gets louder again after the loop starts.
     """
-    middle = _middle(notes)
-    recorded = replace(middle, patch=replace(middle.patch, vibrato=0))  # AddmusicK adds it
-    longest = _longest(notes)
-    ring = _ring(recorded, float(np.median(_seconds(notes))))
+    recorded = _recorded(notes)
+    top = min(top, _highest_top(notes, recorded.hz))
+    seconds = _seconds(notes)
+    usual, longest = float(np.median(seconds)), max(seconds)
+    ring = _ring(recorded, usual, max(_longest_ring(notes), RELEASE))
     speedup = max(note.hz for note in notes) / recorded.hz  # the highest note uses up the sample fastest
-    sample, audible_samples = _fm_sample(recorded, longest, (longest + ring) * speedup, gain, top)
-
-    has_one_pitch = _have_one_pitch(notes, tuning)
-    if has_one_pitch:
-        multiplier, raised = tune_one_pitch(sample.rate)
+    if ring >= RELEASE:  # mostly you hear the ring, which can be nothing like the sound while it's held
+        wave = render_note(recorded, usual, max(HELD, longest + ring) + RELEASE)
+        made = _fm_sample(recorded, wave, longest + ring, 0.0, speedup, gain, top, loop)
     else:
-        multiplier, raised = _tune_to_notes(notes, tuning, recorded.hz, sample.rate)
-    vibrato = middle.vibrato
-    if vibrato and longest < 1 / vibrato[0]:
-        vibrato = None  # no note is long enough for a full turn
-    return Instrument(sample, multiplier, raised, audible_samples, ring, has_one_pitch, vibrato)
+        wave = _record(recorded, max(HELD, longest))
+        made = _fm_sample(recorded, wave, longest, ring, speedup, gain, top, loop)
+    if not made:
+        return None
+    sample, audible_samples, stops = made
+    vibrato = _vibrato(notes, ring, audible_samples / sample.rate)
+    return Instrument(sample, *tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato), audible_samples, ring,
+                      stops=stops, vibrato=vibrato)
 
 
-def drum_instrument(samples: bytes, rate: float, gain: float, top: float) -> Instrument:
-    """Make an instrument for a drum, from its unsigned 8-bit samples.
+def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: float, tremolo: Tremolo | None = None,
+                         skipped: float = 0.0, sustain_rate: int | None = None,
+                         loop: Loop = BEST_LOOP) -> Instrument | None:
+    """The same with a loop, which can fade at one speed while a note is held and at another once it's let go.
 
-    The Genesis doesn't smooth them, which is what makes the drums bright.
+    AddmusicK can add the tremolo, and the sample can leave out the first seconds. The sustain rate is the one that
+    fits best if it isn't given. Returns None if the loop doesn't fit.
     """
-    positions = (np.arange(int(len(samples) / rate * SNES_RATE)) * rate / SNES_RATE).astype(int)
-    wave = (np.frombuffer(samples, np.uint8)[positions] / 128 - 1) * DRUM_LEVEL
-    sample = whole(wave, len(wave) / SNES_RATE, gain, min(top, DRUM_TOP * rate))
-    multiplier, raised = tune_one_pitch(sample.rate)
-    return Instrument(sample, multiplier, raised, _samples_until_gone(levels(wave), sample), has_one_pitch=True)
+    recorded = _recorded(notes)
+    top = min(top, _highest_top(notes, recorded.hz))
+    if tremolo:
+        recorded = replace(recorded, patch=replace(recorded.patch, tremolo=0))
+    longest, longest_ring = max(_seconds(notes)), _longest_ring(notes)
+    wave = _record(recorded, max(HELD, longest))[round(skipped * SNES_RATE):]
+    level = levels(wave)
+    longest -= skipped
+    stops = _stops(level, longest)
+    is_heard = level[:round(LOOP_STARTS[-1] / STEP)].max() > level.max() - SILENT
+    if not is_heard or not _can_loop(recorded, min(longest, stops), loop):
+        return None
+    sample = looped(wave, recorded.hz, min(longest, stops), gain, top, sustain_rate, loop)
+    if not sample:
+        return None
+    vibrato = _vibrato(notes)
+    instrument = Instrument(sample, *tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato), stops=stops,
+                            tremolo=tremolo, vibrato=vibrato)
+    held = [seconds for seconds in _seconds(notes) if seconds < stops]
+    if not held or longest_ring <= SHORT_RING:
+        return instrument
+    usual = max(float(np.median(held)), SHORTEST_RING_HELD)
+    ringing = levels(render_note(recorded, usual, usual + longest_ring))[round(usual / STEP):]
+    release = fade_rate(ringing, level.max() - GONE, range(1, len(RATE_STEPS)))
+    ring = min((level.max() - GONE - ringing[0]) / decibels_per_second(release), longest_ring)
+    if ring <= SHORT_RING:
+        return instrument
+    vibrato = _vibrato(notes, ring)
+    multiplier, raised, has_one_pitch, keys = tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato)
+    return replace(instrument, multiplier=multiplier, raised=raised, has_one_pitch=has_one_pitch, keys=keys,
+                   ring=ring, release=release, vibrato=vibrato)
+
+
+def sliding_fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
+                          tremolo: Tremolo | None = None, loop: Loop = BEST_LOOP) -> Instrument | None:
+    """The same with volume slides, for a sound that gets louder and softer while it's held."""
+    longest, game = _longest_held(notes)
+    game = game + 20 * np.log10(gain)
+    swells_until = (game > game.max() - SOFT).argmax() * STEP
+    skipped = swells_until if swells_until > LOOP_STARTS[-1] else 0.0
+    evenly = np.linspace(game.max(), game[-ENDING:].max(), len(game))
+    looping = [looped_fm_instrument(notes, tuning, gain, top, tremolo, skipped, sustain_rate, loop)
+               for sustain_rate in (None, fade_rate(evenly, -math.inf))]
+    # AddmusicK only runs one command at a time while a note plays. That's a second slide or a release.
+    options = [(option, count) for instrument in looping if instrument
+               for option, count in ((instrument, 1 if instrument.release else 2),
+                                     (replace(instrument, release=None, ring=0.0), 2))]
+    sliding = [replace(option, slides=volume_slides.fit(game, our_levels(option, longest, tuning)[:len(game)], count))
+               for option, count in dict.fromkeys(options)]
+    return min((instrument for instrument in sliding if _loudest(instrument) <= LOUDEST),
+               key=lambda instrument: furthest_off(instrument, notes, tuning, gain), default=None)
+
+
+def _loudest(instrument: Instrument) -> float:
+    """The highest v that its slides go to."""
+    return max((slide.share for slide in instrument.slides), default=1) * instrument.sample.volume
+
+
+def tremolo_of(notes: list[Note]) -> Tremolo | None:
+    """AddmusicK's tremolo that sounds like the chip's, if the notes have that."""
+    longest, game = _longest_held(notes)
+    return tremolos.fit(game, longest.tremolo_hz) if longest.tremolo_hz else None
+
+
+def borrowed(instrument: Instrument, owners: list[Note], notes: list[Note], tuning: float) -> Instrument | None:
+    """The instrument that was made for other notes, tuned to these. None if they're too high or long for its sample."""
+    recorded_hz, rate = _recorded(owners).hz, instrument.sample.rate
+    if _is_too_high(notes, recorded_hz, rate):
+        return None
+    vibrato = _vibrato(notes, instrument.ring, instrument.audible_samples / rate)
+    multiplier, raised, has_one_pitch, keys = tune_to_notes(notes, tuning, recorded_hz, rate, vibrato)
+    if multiplier > HIGHEST_MULTIPLIER:
+        return None
+    tuned = replace(instrument, multiplier=multiplier, raised=raised, has_one_pitch=has_one_pitch, keys=keys,
+                    vibrato=vibrato)
+    ends_early = any(seconds + tuned.ring > tuned.ends_after(midi(note.hz) - tuning)
+                     for seconds, note in zip(_seconds(notes), notes))
+    return None if ends_early else tuned
+
+
+def _longest_held(notes: list[Note]) -> tuple[Note, np.ndarray]:
+    """The recorded note as if it were held as long as the longest one, and how loud it is until it's let go."""
+    recorded = _recorded(notes)
+    longest = alone(replace(recorded, end=recorded.start + round(max(_seconds(notes)) * vgm.RATE)))
+    return longest, game_levels(longest)[:round(longest.end / vgm.RATE / STEP)]
+
+
+def _recorded(notes: list[Note]) -> Note:
+    middle = _middle(notes).where_it_stays()
+    return replace(middle, patch=replace(middle.patch, vibrato=0))  # AddmusicK adds it
+
+
+def _longest_ring(notes: list[Note]) -> float:
+    """The most seconds that one of them can ring before the next sound in its voice."""
+    return min(max(note.cut - note.end for note in notes) / vgm.RATE, LONGEST_RING)
+
+
+def _vibrato(notes: list[Note], ring: float = 0.0, audible: float = math.inf) -> Vibrato | None:
+    """What the notes have in common, or None if you don't hear a full turn of it in any of them.
+
+    They also ring for `ring` seconds after they're let go if nothing cuts them off, up to `audible` after their start.
+    """
+    vibrato = notes[0].vibrato
+    if not vibrato:
+        return None
+    until_cut = max(min(note.end + ring * vgm.RATE, note.cut) - note.start for note in notes) / vgm.RATE
+    return vibrato if max(*_seconds(notes), min(until_cut, audible) - vibrato.wait) >= 1 / vibrato.hz else None
+
+
+def _all_vibratos(notes: list[Note], shared: Vibrato | None) -> list[Vibrato]:
+    """The one that they share, and those that the game makes for each note."""
+    own = [vibrato for note in notes for vibrato in (note.own_vibrato, *(later for _, later in note.later_vibratos))]
+    return [vibrato for vibrato in (shared, *own) if vibrato]
+
+
+def drum_instrument(drum: Drum, hits: list[Hit], gain: float, top: float) -> Instrument:
+    """Make an instrument for a drum, recorded at the speed of its fastest hits.
+
+    The Genesis doesn't smooth its samples, which is what makes the drums bright.
+    """
+    positions = (np.arange(int(len(drum.samples) / drum.rate * SNES_RATE)) * drum.rate / SNES_RATE).astype(int)
+    wave = (np.frombuffer(drum.samples, np.uint8)[positions] / 128 - 1) * DRUM_LEVEL
+    sample = whole(wave, len(wave) / SNES_RATE, gain, min(top, DRUM_TOP * drum.rate))
+    uses = Counter(round(hit_pitch(hit.speed)) for hit in hits)
+    rates = {pitch: sample.rate * 2 ** ((pitch - HIT_PITCH) / 12) for pitch in uses}
+    multiplier, raised = tune(rates, uses, HIT_PITCH)
+    return Instrument(sample, multiplier, raised, has_one_pitch=len(uses) == 1,
+                      audible_samples=_samples_until_gone(levels(wave), sample))
 
 
 def fades_out(notes: list[Note]) -> bool:
     """Whether these notes, which share a patch, get too quiet to need a loop."""
-    return not _needs_loop(levels(_record(_middle(notes), HELD)), _longest(notes))
+    middle = _middle(notes)
+    longest = max(_seconds(notes))
+    return not _needs_loop(middle, levels(_record(middle, max(HELD, longest))), longest, BEST_LOOP)
 
 
 def semitone(note: Note, tuning: float) -> int:
@@ -79,59 +238,122 @@ def semitone(note: Note, tuning: float) -> int:
     return round(midi(note.hz) - tuning)
 
 
-def _fm_sample(note: Note, longest: float, sounding: float, gain: float, top: float) -> tuple[Sample, float]:
-    """The sample, and how many of its samples it takes to be GONE. It has a loop if it doesn't fade out.
+def _fm_sample(note: Note, wave: np.ndarray, longest: float, ring: float, speedup: float, gain: float, top: float,
+               loop: Loop) -> tuple[Sample, float, float] | None:
+    """The sample, how many of its samples it takes to be GONE, and the seconds until the sound suddenly stops.
 
-    The notes are up to `longest` seconds long. With their ring, they use up to `sounding` seconds of the sample.
+    It has a loop if it doesn't fade out. If that can't work because it gets louder again, this returns None.
+
+    `wave` is the recording of `note`. The notes are up to `longest` seconds long, then ring, and play it up to
+    `speedup` times as fast.
     """
-    wave = _record(note, HELD)
     level = levels(wave)
-    if _needs_loop(level, longest):
-        return looped(wave, note.hz, longest, gain, top), math.inf
-    sample = whole(wave, min(last_above(level, SILENT) * STEP, sounding), gain, top)
-    return sample, _samples_until_gone(level, sample)
+    if _needs_loop(note, level, longest, loop):
+        stops = _stops(level, longest)
+        if _climb(level, longest) > LARGEST_CLIMB or not _can_loop(note, min(longest, stops), loop):
+            return None
+        sample = looped(wave, note.hz, min(longest, stops), gain, top, loop=loop)
+        return (sample, math.inf, stops) if sample else None
+    sounding = (longest if note.operator_pitches else min(longest, LONGEST_UNLOOPED)) + ring
+    sample = whole(wave, min(last_above(level, SILENT) * STEP, sounding * speedup), gain, top)
+    return sample, _samples_until_gone(level, sample), math.inf
 
 
-def _have_one_pitch(notes: list[Note], tuning: float) -> bool:
-    return len({semitone(note, tuning) for note in notes}) == 1 and all(len(note.pitches) == 1 for note in notes)
+def _stops(level: np.ndarray, longest: float) -> float:
+    """When a sound is suddenly gone, or infinity if notes of up to `longest` seconds don't get there."""
+    stops = (last_above(level[:round(longest / STEP) + 1], SILENT) + 1) * STEP
+    return stops if stops < longest - SHORTEST_SILENCE else math.inf
 
 
-def _tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: float) -> tuple[int, int]:
-    """Tune an instrument to notes at several pitches. Returns the same as tune()."""
+def _highest_top(notes: list[Note], recorded_hz: float) -> float:
+    """The highest frequency to keep in a sample, so that the S-DSP can still play it as high as the notes go."""
+    rate = FASTEST * recorded_hz / _highest(notes)
+    return (rate - BLOCK / 2 * recorded_hz) / RATE_RATIO  # a loop is up to half a block longer for each turn
+
+
+def _highest(notes: list[Note]) -> float:
+    """The highest pitch that notes go to, in Hz. A vibrato can add most of a semitone."""
+    return max(hz for note in notes for _, hz in note.pitches) * 2 ** (1 / 12)
+
+
+def _is_too_high(notes: list[Note], recorded_hz: float, rate: float) -> bool:
+    """Whether they go higher than the S-DSP can play a sample."""
+    return rate * _highest(notes) / recorded_hz > FASTEST
+
+
+def tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: float,
+                  vibrato: Vibrato | None = None) -> tuple[int, int, bool, Keys]:
+    """Tune an instrument to its notes, which share this vibrato.
+
+    Returns the same as tune(), whether they all have one pitch, and the keys.
+    """
+    if _is_too_high(notes, recorded_hz, rate):
+        raise ValueError("a note goes higher than the SNES can play its sample, which isn't supported")
     uses = Counter(semitone(note, tuning) for note in notes)
-    rates = {pitch: rate * (frequency(pitch + tuning) / recorded_hz) for pitch in uses}
+    cents = min((vibrato.cents for vibrato in _all_vibratos(notes, vibrato)), default=0.0)
+    if len(uses) == 1 and all(len(note.pitches) == 1 for note in notes):
+        multiplier, raised = tune_one_pitch(rate * (_middle(notes).hz / recorded_hz), cents)
+        return multiplier, raised, True, frozenset([HIT_PITCH + raised])
+    in_tune = any(len(note.pitches) > 1 for note in notes)  # bends are written from there
+    rates = {pitch: rate * ((frequency(pitch + tuning) if in_tune else _true_hz(pitch, notes, tuning)) / recorded_hz)
+             for pitch in uses}
     highest = math.ceil(max(midi(hz) for note in notes for _, hz in note.pitches) - tuning)
-    return tune(rates, uses, highest)
+    multiplier, raised = tune(rates, uses, highest, cents)
+    return multiplier, raised, False, frozenset(pitch + raised for pitch in uses)
+
+
+def _true_hz(pitch: int, notes: list[Note], tuning: float) -> float:
+    """How high the notes on a semitone are: what the song's tuning says, unless the chip can't play that."""
+    off = float(np.median([midi(note.hz) - tuning - pitch for note in notes if semitone(note, tuning) == pitch]))
+    return frequency(pitch + tuning + (off if abs(off) > PITCH_TOLERANCE else 0))
 
 
 def _record(note: Note, held: float) -> np.ndarray:
     return render_note(note, held, held + RELEASE)
 
 
-def _needs_loop(level: np.ndarray, seconds: float) -> bool:
-    """Whether notes this long are still loud at the end."""
-    return seconds > SHORTEST_LOOPED and level[round(seconds / STEP)] > level.max() - LOUD
+def _needs_loop(note: Note, level: np.ndarray, longest: float, loop: Loop) -> bool:
+    """Whether notes of up to `longest` seconds need a loop, because they're still loud when the sample has to end."""
+    if not _can_loop(note, longest, loop):
+        return False
+    still_to_come = level[round(min(longest, LONGEST_UNLOOPED) / STEP):round(longest / STEP) + 1]
+    return still_to_come.max() > level.max() - LOUD
+
+
+def _can_loop(note: Note, longest: float, loop: Loop) -> bool:
+    """Whether the loop fits in `longest` seconds.
+
+    If the operators have their own pitches it never does: the wave doesn't repeat, so it would sound different.
+    """
+    earliest = LOOP_STARTS[0] if loop.start is None else loop.start
+    shortest = max(SHORTEST_LOOPED, (LOOP_CYCLES + 1) / note.hz, earliest + AFTER_LOOP_START)
+    return not note.operator_pitches and longest > shortest
+
+
+def _climb(level: np.ndarray, longest: float) -> float:
+    """How many dB a sound gets louder after it was softer, once every loop has started."""
+    looping = np.maximum(level[round(LOOP_STARTS[-1] / STEP):round(longest / STEP)], level.max() - GONE)
+    return float((looping - np.minimum.accumulate(looping)).max(initial=0))
 
 
 def _samples_until_gone(level: np.ndarray, sample: Sample) -> float:
     return (last_above(level, GONE) + 1) * STEP * sample.rate
 
 
-def _ring(note: Note, held: float) -> float:
-    """Seconds until a note that was held this long is RELEASED."""
+def _ring(note: Note, held: float, longest: float) -> float:
+    """Seconds until a note that was held this long is RELEASED, up to `longest`."""
     held = max(held, SHORTEST_RING_HELD)
-    level = levels(_record(note, held))[round(held / STEP) - 1:]
-    return float(np.argmax(level < level[0] - RELEASED)) * STEP
+    level = levels(render_note(note, held, held + longest))
+    ringing = level[round(held / STEP) - 1:]
+    fallen = np.flatnonzero(ringing < ringing[0] - RELEASED)
+    if len(fallen):
+        return float(fallen[0]) * STEP
+    return longest if ringing[0] > level.max() - SILENT else 0.0
 
 
 def _middle(notes: list[Note]) -> Note:
     """The note with the median pitch."""
     return sorted(notes, key=lambda note: note.hz)[len(notes) // 2]
-
-
-def _longest(notes: list[Note]) -> float:
-    """How long the longest note is held, up to LONGEST_RECORDED."""
-    return min(max(_seconds(notes)), LONGEST_RECORDED)
 
 
 def _seconds(notes: list[Note]) -> list[float]:

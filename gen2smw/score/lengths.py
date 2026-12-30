@@ -8,12 +8,19 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from gen2smw.score.beat import FRAME_SECONDS
-from gen2smw.score.notation import LONGEST_NOTE, SETTLE, SIXTEENTH, SIXTY_FOURTH, THIRTY_SECOND
+from gen2smw.score.notation import LONGEST_NOTE, SIXTEENTH, SIXTY_FOURTH, THIRTY_SECOND, ticks_to_settle
 from gen2smw.score.placed_note import PlacedNote
 
 # How much of a note sounds with q0 to q7, in 256ths, from AddmusicK's main.asm
 GATES = 0x33, 0x66, 0x80, 0x99, 0xB3, 0xCC, 0xE6, 0xFF
 SPLIT_FROM = 128  # ticks; AddmusicK splits a note from this length on, into parts of LONGEST_NOTE
+GRIDS = SIXTEENTH, THIRTY_SECOND, SIXTY_FOURTH, 1  # where notes end, plainest first
+TRIPLET_GRIDS = 16, 8, 4, 1  # the same for notes of a triplet
+THIRDS = 4, 8  # ticks after a sixteenth; only notes of a triplet start there
+# Seconds. AddmusicK reads all notes of a tick before it starts them, so each other one makes a note this much later,
+# and shorter (measured).
+START_DELAY = 0.0014
+FAINT = 0.25  # how much it counts that a note's ring ends too early, compared with when the note is let go
 FILL = 0  # stands for as long as there is room: up to the next note or the end of a bar
 
 
@@ -43,9 +50,9 @@ class _Group:
     options: _Options
 
 
-def choose_lengths(notes: list[PlacedNote], bar: int, tick: float) -> list[Length]:
+def choose_lengths(notes: list[PlacedNote], bar: int) -> list[Length]:
     """A length and gate for every note."""
-    groups = _group(notes, bar, tick)
+    groups = _group(notes, bar)
     lengths: dict[int, Length] = {}
     for instrument in {note.instrument for note in notes}:
         left = [group for group in groups if notes[group.indexes[0]].instrument == instrument]
@@ -53,7 +60,13 @@ def choose_lengths(notes: list[PlacedNote], bar: int, tick: float) -> list[Lengt
             gate = _most_common_gate(left)
             lengths |= _lengths_with(gate, [group for group in left if gate in _gates(group)])
             left = [group for group in left if gate not in _gates(group)]
-    return [lengths[index] for index in range(len(notes))]
+    return _let_go_together(notes, [lengths[index] for index in range(len(notes))])
+
+
+def _let_go_together(notes: list[PlacedNote], lengths: list[Length]) -> list[Length]:
+    """A note that is held into the loop from the intro and from the loop's end gets the same length both times."""
+    held = {note.channel: length for note, length in zip(notes, lengths) if length.ticks > note.seam}
+    return [held[note.channel] if length.ticks > note.seam else length for note, length in zip(notes, lengths)]
 
 
 def _lengths_with(gate: int, groups: list[_Group]) -> dict[int, Length]:
@@ -91,12 +104,13 @@ def _most_common_option(gate: int, groups: list[_Group]) -> _Option:
     return max(votes, key=lambda option: (votes[option], option.length == FILL, option.length))
 
 
-def _group(notes: list[PlacedNote], bar: int, tick: float) -> list[_Group]:
+def _group(notes: list[PlacedNote], bar: int) -> list[_Group]:
     """Group the notes that are in the same place in bars that are the same.
 
     A frame more or less would otherwise hide the repeats.
     """
-    options = [_fitting_options(note, bar, tick) for note in notes]
+    together = Counter(note.start for note in notes)
+    options = [_fitting_options(note, bar, START_DELAY * (together[note.start] - 1)) for note in notes]
     groups = []
     for bars in _same_bars(notes, bar):
         while bars:
@@ -132,17 +146,27 @@ def _merge(bars: list[_Bar], options: list[_Options]) -> tuple[list[_Group], lis
     return groups, left
 
 
-def _fitting_options(note: PlacedNote, bar: int, tick: float) -> _Options:
-    """The plainest lengths that end within a frame of the game's, or else the closest ones."""
-    frame, wanted = FRAME_SECONDS / tick, min(note.wanted, note.lasts)
-    room = _room(note, wanted - frame, bar)
-    for grid in (SIXTEENTH, THIRTY_SECOND, SIXTY_FOURTH, 1):
+def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Options:
+    """The plainest lengths that end within a frame of the game's, or else the closest ones.
+
+    `delay` is how many seconds later than usual the note starts.
+    """
+    frame, wanted = FRAME_SECONDS / note.tick, min(note.wanted, note.lasts)
+    room = _room(note, max(wanted, note.rings) - frame + delay / note.tick, bar)
+    for grid in TRIPLET_GRIDS if _is_in_triplet(note) else GRIDS:
         options = _options_ending_on(grid, note, room)
-        errors = {option: abs(_sounding(note, ticks, option.gate) - wanted) for option, ticks in options.items()}
+        errors = {option: max(abs(_sounding(note, ticks, option.gate) - wanted),
+                              FAINT * (min(note.rings, note.room) - _ringing_until(note, ticks, option.gate, bar)))
+                  for option, ticks in options.items()}
         closest = min(errors.values())
         if closest <= frame:
             break
     return {option: options[option] for option, error in errors.items() if error <= max(frame, closest)}
+
+
+def _is_in_triplet(note: PlacedNote) -> bool:
+    """Whether this note or the next one is on a third of a sixteenth."""
+    return note.start % SIXTEENTH in THIRDS or (note.start + note.room) % SIXTEENTH in THIRDS
 
 
 def _room(note: PlacedNote, shortest: float, bar: int) -> int:
@@ -154,7 +178,8 @@ def _room(note: PlacedNote, shortest: float, bar: int) -> int:
 
 def _options_ending_on(grid: int, note: PlacedNote, room: int) -> _Options:
     """Every gate with every length that ends on a multiple of `grid` ticks or fills the room."""
-    shortest = note.slides[-1].at + SETTLE if note.slides else 0
+    settled = note.slides[-1].at + ticks_to_settle(note.slides) if note.slides else 0
+    shortest = max([settled, *(change.at + 1 for change in note.vibrato_changes)])
     ends = range(grid - note.start % grid, room + 1, grid)
     lengths = {FILL: room} | {length: length for length in ends if length >= shortest}
     # A note that rests after a fifth of its length is a shorter note.
@@ -163,14 +188,31 @@ def _options_ending_on(grid: int, note: PlacedNote, room: int) -> _Options:
 
 
 def _sounding(note: PlacedNote, length: int, gate: int) -> float:
-    """Ticks that a note sounds. The gate only counts after the last bend, except in a note written as one length."""
-    tied = 0 if not note.slides or _is_one_length(note, length) else note.slides[-1].at
+    """Ticks that a note sounds. The gate only counts after the last tie, which comes with a bend or where it loops."""
+    tied = note.seam if length > note.seam else _last_tie(note, length)
     return min(tied + _key_off(length - tied, gate), note.lasts)
+
+
+def _ringing_until(note: PlacedNote, length: int, gate: int, bar: int) -> int:
+    """The tick where a note with a release is cut off. The gate also counts for the rest after it, up to the next bar."""
+    end = note.start + length
+    rest = min(note.room - length, bar - end % bar)
+    return length + _key_off(rest, gate) if rest else length
+
+
+def _last_tie(note: PlacedNote, length: int) -> int:
+    """The tick where the last tie of a note is written, or 0 if there's none."""
+    slides = () if _is_one_length(note, length) else note.slides
+    last_slide = slides[-1].at if slides else 0
+    last_change = note.vibrato_changes[-1].at if note.vibrato_changes else 0
+    if slides and last_slide >= last_change and slides[-1].has_command and length - last_slide > LONGEST_NOTE:
+        return last_slide + LONGEST_NOTE  # the slide is written after this much of it
+    return max(last_slide, last_change)
 
 
 def _is_one_length(note: PlacedNote, length: int) -> bool:
     """Whether a note that bends is still written as one length: it slides once, by whole semitones."""
-    if len(note.slides) > 1 or length > LONGEST_NOTE:
+    if len(note.slides) != 1 or length > LONGEST_NOTE:
         return False
     slide = note.slides[0]
     return slide.ticks > 0 and slide.pitch % 1 == note.pitch % 1

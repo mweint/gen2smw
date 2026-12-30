@@ -32,9 +32,9 @@ def drum_samples(samples: bytes) -> bytes:
     return b"\x67\x66\x00" + struct.pack("<I", len(samples)) + samples
 
 
-def drum_hit(count: int, start: int = 0) -> bytes:
-    """Play `count` drum samples, one every 5 steps."""
-    return b"\xe0" + struct.pack("<I", start) + b"\x85" * count
+def drum_hit(count: int, start: int = 0, steps: int = 5) -> bytes:
+    """Play `count` drum samples, one every few steps."""
+    return b"\xe0" + struct.pack("<I", start) + bytes((0x80 + steps,)) * count
 
 
 SPEAKERS_ON = fm(0xB4, 0xC0)

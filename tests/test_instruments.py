@@ -1,17 +1,33 @@
 import math
 from collections import Counter
+from collections.abc import Callable
+from dataclasses import replace
+from functools import partial
 
 import numpy as np
 import pytest
 from build_vgm import A4, KEY_OFF, KEY_ON, SPEAKERS_ON, fm, vgm_file, wait
 
 from gen2smw.emulator import SNES_RATE
+from gen2smw.instruments import carried, listen, record
 from gen2smw.instruments.brr import encode
-from gen2smw.instruments.make import make_instruments
-from gen2smw.instruments.tuning import RECORDED_PITCH, dsp_pitch, tune
+from gen2smw.instruments.instrument import Instrument
+from gen2smw.instruments.make import record_song
+from gen2smw.instruments.room import Recording, fit
+from gen2smw.instruments.sample import Sample, decibels_per_second, looped
+from gen2smw.instruments.slides import fit as fit_slides
+from gen2smw.instruments.split import split
+from gen2smw.instruments.strikes import split_strikes
+from gen2smw.instruments.tuning import HIGHEST, LOWEST, RECORDED_PITCH, dsp_pitch, tune
+from gen2smw.instruments.volume import STEP
 from gen2smw.reading import vgm
-from gen2smw.reading.fm_notes import frequency
-from gen2smw.reading.song import read_song
+from gen2smw.reading.fm_notes import Note, frequency
+from gen2smw.reading.song import Song, read_song
+from gen2smw.reading.vgm import RATE
+from gen2smw.reading.vibrato import Vibrato
+from gen2smw.reading.ym2612 import Patch
+from gen2smw.score.notation import SIXTEENTH
+from gen2smw.score.tempo import FASTEST
 
 
 def decode(data: bytes) -> np.ndarray:
@@ -50,6 +66,13 @@ def test_o4_c_is_middle_c() -> None:
     assert cents_off(60, 0x400, 64 * 261.63) == pytest.approx(0, abs=5)
 
 
+@pytest.mark.parametrize(("lowest", "highest"), [(100, 107), (10, 20), (35, 95)])
+def test_notes_that_addmusick_does_not_have_are_written_where_it_does(lowest: int, highest: int) -> None:
+    rates = {pitch: 48 * frequency(pitch) for pitch in (lowest, highest)}
+    _, raised = tune(rates, Counter(rates), highest)
+    assert LOWEST <= lowest + raised < highest + raised <= HIGHEST
+
+
 @pytest.mark.parametrize("lowest", [24, 45, 60])
 def test_an_instrument_is_in_tune(lowest: int) -> None:
     rates = {pitch: 48 * frequency(pitch) for pitch in range(lowest, lowest + 18)}
@@ -58,10 +81,205 @@ def test_an_instrument_is_in_tune(lowest: int) -> None:
         assert abs(cents_off(pitch + raised, multiplier, rate)) < 10
 
 
-def test_long_notes_far_apart_can_share_an_instrument() -> None:
+def test_an_instrument_is_in_tune_with_notes_that_the_chip_plays_too_high() -> None:
+    """The Genesis can only play a few pitches between two very low semitones."""
+    notes = [replace(NOTE, pitches=((0, frequency(pitch + 0.12)),)) for pitch in (57, 69)]
+    multiplier, raised, _, _ = record.tune_to_notes(notes, 0.0, 440.0, 32000)
+    assert abs(cents_off(69 + raised, multiplier, 32000 * frequency(69.12) / 440)) < 5
+
+
+def test_a_vibrato_that_would_be_rounded_away_is_written_an_octave_higher() -> None:
+    rates = {42: 10 * dsp_pitch(42, 256) / RECORDED_PITCH * SNES_RATE}
+    assert [tune(rates, Counter(rates), 42, vibrato)[1] for vibrato in (0.0, 3.4)] == [0, 12]
+
+
+@pytest.mark.parametrize(("key", "ticks"), [(38, 9), (60, 8)])
+def test_a_small_vibrato_of_a_low_note_does_not_start_too_soon(key: int, ticks: int) -> None:
+    vibrato = Vibrato(hz=5.56, cents=6.7, wait=0.09)
+    instrument = Instrument(Sample(b"", 32000, 200, 0), 0x585, 0, keys=frozenset([key]), vibrato=vibrato)
+    assert instrument.wait(0.0112) == ticks
+
+
+def test_a_loop_fades_as_the_whole_note_does() -> None:
+    """This one only starts to fade after more than a second."""
+    time = np.arange(3 * SNES_RATE) / SNES_RATE
+    wave = 0.1 * np.sin(2 * np.pi * 440 * time) * 10 ** (-10 * np.maximum(time - 1.2, 0) / 20)
+    assert looped(wave, 440.0, longest=1.1, gain=1.0, top=9600).sustain_rate == 0
+    assert looped(wave, 440.0, longest=3.0, gain=1.0, top=9600).sustain_rate > 0
+
+
+PATCH = Patch(algorithm=0, feedback=1, vibrato=0, tremolo=0, operators=((0,) * 7,) * 4)
+NOTE = Note(0, 0, 2 * RATE, ((0, 440.0),), 4, PATCH, 0, 0)  # two seconds long; the stand-in for the emulator holds it
+
+
+def play(monkeypatch: pytest.MonkeyPatch, volume: Callable[[np.ndarray, Note], np.ndarray]) -> None:
+    """Let the emulator play every note with a volume that depends on the time."""
+    listen.game_levels.cache_clear()
+
+    def render(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        return 0.1 * np.sin(2 * np.pi * note.hz * time) * volume(time, note) * (time < held)
+
+    monkeypatch.setattr(record, "render_note", render)
+    monkeypatch.setattr(listen, "render_note", render)
+
+
+def test_a_sound_that_swells_while_it_is_held_slides(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: np.interp(time, (0, 1.4), (0.1, 1)))
+    [group] = split([NOTE], tuning=0.0, gain=1.0, top=9600)
+    start, first, *_ = group.instrument.slides
+    assert group.off <= 1 and start.share < first.share
+
+
+def test_a_volume_never_slides_for_longer_than_addmusick_can_count() -> None:
+    wanted, own = np.interp(np.arange(0, 6, STEP), (0, 3, 4, 6), (-20, 0, 0, -20)), np.zeros(round(6 / STEP))
+    slides = fit_slides(wanted, own, 2)
+    shortest_tick = FASTEST / SIXTEENTH
+    assert slides and all(max(slide.start, slide.seconds) / shortest_tick <= 255 for slide in slides)
+
+
+def test_a_loop_has_the_tone_of_the_whole_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    listen.game_levels.cache_clear()
+
+    def render(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        overtone = np.sin(2 * np.pi * 3 * note.hz * time) * np.interp(time, (0.2, 0.3), (1, 0))
+        return 0.1 * (np.sin(2 * np.pi * note.hz * time) + overtone) * (time < held)
+
+    monkeypatch.setattr(record, "render_note", render)
+    monkeypatch.setattr(listen, "render_note", render)
+    [group] = split([NOTE], tuning=0.0, gain=1.0, top=9600)
+    assert group.tone_off < group.smaller.tone_off - 1
+
+
+def test_a_sound_that_changes_too_often_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0.01))
+    with pytest.raises(ValueError, match="louder and softer in a way that isn't supported"):
+        record_song(Song(3.0, {0: [NOTE]}, ()), gain=1.0)
+
+
+def test_the_notes_that_can_be_furthest_off_are_long_for_their_pitch() -> None:
+    lengths = {60: 1, 62: 3, 64: 2, 65: 5, 67: 2}  # frames, by key
+    notes = [replace(NOTE, start=0, end=frames * 735, pitches=((0, 440 * 2 ** ((key - 69) / 12)),))
+             for key, frames in lengths.items()]
+    assert [note.end // 735 for note in listen._longer_and_longer(notes)] == [1, 3, 5]
+    assert [note.end // 735 for note in listen._longer_and_longer(notes[::-1])] == [2, 5]
+
+
+def test_a_slow_attack_that_starts_too_soon_after_another_note_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def render(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        attack = 1 if note.before and note.before.released < 0.1 else np.minimum(time / 0.2, 1)
+        return np.sin(2 * np.pi * note.hz * time) * attack * (time < held)
+
+    monkeypatch.setattr(carried, "render_note", render)
+    slow = replace(PATCH, operators=((0, 0, 10, 0, 0, 0, 0),) * 4)
+    notes = [replace(NOTE, patch=slow, start=round(start * RATE), end=round((start + 0.5) * RATE))
+             for start in (0, 0.5, 1, 1.5, 3)]
+    assert [bool(note.before) for note in carried.carry_over({0: notes})[0]] == [False, True, True, True, False]
+
+
+def test_an_envelope_that_repeats_is_several_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0) * np.where(time < 0.5, 1, 0.5))
+    repeating = replace(NOTE, patch=replace(PATCH, operators=((0,) * 6 + (10,),) * 4))
+    strikes = split_strikes({0: [repeating]})[0]
+    assert [round(strike.start / RATE, 1) for strike in strikes] == [0, 0.5, 1, 1.5]
+    assert [strike.attenuation for strike in strikes] == [0, 8, 8, 8]  # half as loud, in steps of 0.75 dB
+
+
+def test_a_tremolo_that_a_loop_would_lose_is_played_by_addmusick(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: 1 - 0.25 * (1 - np.cos(2 * np.pi * 3.98 * time)) * bool(note.patch.tremolo))
+    [group] = split([replace(NOTE, lfo=8, patch=replace(PATCH, tremolo=2))], tuning=0.0, gain=1.0, top=9600)
+    assert group.instrument.tremolo.hz == pytest.approx(3.98)
+    assert (1 - group.instrument.tremolo.depth / 256) ** 2 == pytest.approx(0.5, abs=0.1)
+
+
+def ringing(note: Note, held: float, seconds: float) -> np.ndarray:
+    """In Bubba 'n' Stix, many sounds go silent at once while they're held, but fade slowly once they're let go."""
+    time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+    is_on = (time < 0.2) | (held < 0.2)
+    return 0.1 * np.sin(2 * np.pi * note.hz * time) * 10 ** (-time / 2) * is_on
+
+
+def test_a_sound_that_rings_for_long_is_recorded_with_its_ring(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(record, "render_note", ringing)
+    alone, before_others = (record.fm_instrument([replace(NOTE, end=RATE // 10, cut=cut)], tuning=0.0, gain=1.0,
+                                                 top=9600) for cut in (math.inf, 0.4 * RATE))
+    assert alone.ring == pytest.approx(1.2, abs=0.05)
+    assert alone.lasts(69) > 0.1 + alone.ring
+    assert before_others.ring == pytest.approx(0.3)  # the next note cuts it off
+    assert before_others.lasts(69) >= 0.4
+
+
+def test_a_short_note_has_vibrato_while_it_rings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(record, "render_note", ringing)
+    vibrato = replace(PATCH, vibrato=3)
+    short = replace(NOTE, end=RATE // 10, lfo=8 | 2, patch=vibrato)
+    alone, cut_off = (record.fm_instrument([replace(short, cut=cut)], tuning=0.0, gain=1.0, top=9600)
+                      for cut in (math.inf, 0.2 * RATE))
+    assert alone.vibrato and not cut_off.vibrato
+
+
+def test_notes_that_are_let_go_early_have_their_own_instrument(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It keeps fading after them. The other one is over where the game's sound is."""
+    monkeypatch.setattr(record, "render_note", ringing)
+    monkeypatch.setattr(listen, "render_note", ringing)
+    short, long = (replace(NOTE, end=round(seconds * RATE), cut=2 * RATE) for seconds in (0.1, 1.0))
+    early, late = (group.instrument for group in split([short, long], tuning=0.0, gain=1.0, top=9600))
+    assert early.silent_from(short) > RATE
+    assert late.lasts(69) == pytest.approx(0.2, abs=0.02)
+
+
+def test_a_loop_fades_at_another_speed_once_it_is_let_go(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fading(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        return 0.1 * np.sin(2 * np.pi * note.hz * time) * 10 ** (-np.maximum(time - held, 0))
+
+    monkeypatch.setattr(record, "render_note", fading)
+    looping = record.looped_fm_instrument([replace(NOTE, cut=3 * RATE)], tuning=0.0, gain=1.0, top=9600)
+    assert looping.sample.sustain_rate == 0
+    assert decibels_per_second(looping.release) == pytest.approx(-20, rel=0.2)
+
+
+def test_a_loop_of_a_very_low_note_starts_late_enough_to_crossfade() -> None:
+    low = replace(NOTE, pitches=((0, 14.0),))
+    assert record.fm_instrument([low], tuning=0.0, gain=1.0, top=9600).lasts(9) == math.inf
+
+
+def test_a_sound_whose_operators_have_their_own_pitches_has_no_loop() -> None:
+    """It never repeats."""
+    own_pitches = replace(NOTE, operator_pitches=((4, 500.0), (4, 600.0), (4, 700.0)))
+    lasting = [record.fm_instrument([note], tuning=0.0, gain=1.0, top=9600).lasts(69)
+               for note in (NOTE, own_pitches)]
+    assert lasting == [math.inf, pytest.approx(2, abs=0.35)]  # as long as the note and what is recorded after it
+
+
+def test_samples_that_dont_fit_lose_highs_or_give_way_to_another() -> None:
+    recordings = []
+    for note in NOTE, replace(NOTE, pitches=((0, 220.0),)):
+        make = partial(record.fm_instrument, [note], 0.0, 1.0)
+        recordings.append(Recording([note], make(9600), make, note.patch))
+    sizes = [len(recording.instrument.sample.data) for recording in recordings]
+    assert fit(recordings, sum(sizes), tuning=0.0, gain=1.0) == recordings
+    [shared] = fit(recordings, min(sizes), tuning=0.0, gain=1.0)
+    assert len(shared.borrowers) == 1
+    with pytest.raises(ValueError, match="don't fit"):
+        fit(recordings, 9, tuning=0.0, gain=1.0)
+
+
+def test_notes_that_only_differ_in_volume_share_a_sample() -> None:
+    notes = [Note(0, start, start + RATE, ((start, 440.0),), 4, PATCH, attenuation, 0)
+             for start, attenuation in ((0, 8), (RATE, 0), (2 * RATE, 8))]
+    [soft, loud], played = record_song(Song(3.0, {0: notes}, ()), gain=1.0).instruments()
+    assert soft.sample.data == loud.sample.data
+    assert 20 * math.log10((loud.volume / soft.volume) ** 2) == pytest.approx(6, abs=0.3)  # AddmusicK squares v
+    assert [number for _, number in played[0]] == [0, 1, 0]
+
+
+def test_long_notes_far_apart_have_a_loop() -> None:
     """If they don't fade out. These are held for longer than an instrument is recorded."""
     a6 = fm(0xA4, 0x34) + fm(0xA0, 0x3B)
     notes = b"".join(pitch + KEY_ON + wait(1.45) + KEY_OFF + wait(0.05) for pitch in (A4, a6, A4, a6))
     song = read_song(vgm.read(vgm_file(SPEAKERS_ON + notes, loop=0)))
-    [instrument], _ = make_instruments(song, gain=1, top=8000)
-    assert instrument.audible_samples == math.inf  # it has a loop
+    instruments, _ = record_song(song, gain=1.0).instruments()
+    assert all(instrument.audible_samples == math.inf for instrument in instruments)

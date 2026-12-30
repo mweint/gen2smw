@@ -1,33 +1,47 @@
+from dataclasses import replace
 from itertools import zip_longest
 
 import pytest
 
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.sample import Sample
+from gen2smw.instruments.slides import Slide
+from gen2smw.instruments.tremolo import Tremolo
 from gen2smw.loops.folding import find_loops
+from gen2smw.loops.steps import Loop, Step
 from gen2smw.reading.vgm import Tags
-from gen2smw.score.notation import FULL_GATE, Event, Score, Slide
+from gen2smw.reading.vibrato import Vibrato
+from gen2smw.reading.ym2612 import Speakers
+from gen2smw.score.notation import FULL_GATE, Event, Score, TempoChange, VibratoChange
+from gen2smw.score.notation import Slide as Bend
+from gen2smw.song_file.lines import put_in_brackets
+from gen2smw.song_file.size import song_bytes
 from gen2smw.song_file.song_file import write_song_file
 
 BAR = 192  # ticks
+ONE, TWO = (Instrument(Sample(data, 32000, 200, 0), 0x0400, 0) for data in (b"1", b"2"))
 
 
-def song_file(*notes: tuple, gates: tuple[int, ...] = (), vibrato: tuple[float, float] | None = None) -> str:
-    """The file of a song with one channel. Each note is its ticks, instrument, pitch and bends."""
+def song_file(*notes: tuple, gates: tuple[int, ...] = (), skips: tuple[range, ...] = (), loop: int | None = 0,
+              held: int = 0, sounds: tuple[tuple[str, Instrument], ...] = (("one", ONE), ("two", TWO))) -> str:
+    """The file of a song with one channel. Each note is its ticks, instrument, pitch and bends.
+
+    `loop` is a tick, and `held` is for how many the last note goes on after it.
+    """
     events, start = [], 0
     for (ticks, instrument, pitch, *slides), gate in zip_longest(notes, gates, fillvalue=FULL_GATE):
+        start += sum(len(skip) for skip in skips if skip.start == start)
         lowered = any(slide.pitch < pitch for slide in slides)
         events.append(Event(start, ticks, gate, instrument, pitch, tuple(slides), lowered))
         start += ticks
-    score = Score(BAR, start // BAR, 60, {0: events})
-    names = ["one", "two"][:1 + max(event.instrument for event in events)]
-    instruments = [Instrument(Sample(b"", 32000, 200, 0), 0x0400, 0, vibrato=vibrato)] * len(names)
+    score = Score(BAR, BAR // 4, -((held - start) // BAR), 60, {0: events}, skips, loop)
+    names, instruments = map(list, zip(*sounds[:1 + max(event.instrument for event in events)]))
     return write_song_file(Tags("Title", "Game", "Author"), "folder", score, find_loops(score), instruments, names)
 
 
-def channel(*notes: tuple, gates: tuple[int, ...] = ()) -> list[str]:
+def channel(*notes: tuple, gates: tuple[int, ...] = (), skips: tuple[range, ...] = ()) -> list[str]:
     """The lines with notes."""
-    return song_file(*notes, gates=gates).split(" /\n")[1].split("\n")[1:-1]
+    return song_file(*notes, gates=gates, skips=skips).split(" /\n")[1].split("\n")[1:-1]
 
 
 def test_header_names_the_song_and_its_samples() -> None:
@@ -42,6 +56,20 @@ def test_a_line_is_a_bar_and_a_note_only_says_what_changes() -> None:
     assert channel(*notes) == ["one c d two c2", "one >c2 o3 c2"]  # "two" also sets its octave
 
 
+def test_an_instrument_has_a_name_for_each_speaker() -> None:
+    """The one in a single speaker has a lower v, because AddmusicK makes a sound louder when it moves it there."""
+    left = replace(ONE, speakers=Speakers.LEFT)
+    text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", ONE), ("one", left)))
+    assert '"one  = @30 v200 y10"\n"oneL = @30 v159 y20"\n' in text
+
+
+def test_a_bend_that_is_too_long_for_a_line_does_not_break_up_the_rest_of_the_bar() -> None:
+    bend = tuple(Bend(3 * step, 1, 60 + step) for step in range(1, 16))
+    first, long, last = channel((24, 0, 60), (24, 0, 62), (48, 0, 60, *bend), (48, 0, 64), (48, 0, 65))
+    assert (first, last) == ("c d", "<e4 f4")
+    assert len(long) > 130
+
+
 def test_a_shorter_note_gets_its_own_q() -> None:
     notes = [(48, 0, 60), (48, 0, 62), (48, 0, 64), (48, 0, 65)]
     assert channel(*notes, gates=(7, 3, 3)) == ["c q3f d e q7f f"]
@@ -52,9 +80,10 @@ def test_a_phrase_is_written_once_and_then_played_by_its_number() -> None:
     assert channel(*phrase, (192, 0, 74), *phrase, (192, 0, 48)) == ["(00)[o4 c d e >c]", "o5 d1", "(00)", "o3 c1"]
 
 
-def test_a_phrase_says_its_octave_even_if_that_is_the_lowest() -> None:
-    phrase = [(48, 0, pitch) for pitch in (24, 26, 28, 36)]
-    assert channel(*phrase, (192, 0, 74), *phrase, (192, 0, 48))[0] == "(00)[o1 c d e >c]"
+def test_a_phrase_says_which_octave_it_starts_in() -> None:
+    """It can be played after a note in another octave. The lowest octave is o1."""
+    phrase = [(48, 0, pitch) for pitch in (24, 26, 28, 29)]
+    assert channel(*phrase, (192, 0, 74), *phrase, (192, 0, 48)) == ["(00)[o1 c d e f]", "o5 d1", "(00)", "o3 c1"]
 
 
 def test_an_instrument_is_named_again_after_a_phrase_that_changes_it() -> None:
@@ -63,31 +92,202 @@ def test_an_instrument_is_named_again_after_a_phrase_that_changes_it() -> None:
     assert lines == ["(00)[one c two c one d two d]", "one e1", "(00)", "one f1"]
 
 
+def test_a_phrase_that_is_played_twice_in_a_row_names_the_instrument_it_starts_with() -> None:
+    """The second time, the one it ends with is set."""
+    phrase = [(48, 0, 60), (48, 0, 62), (48, 1, 60), (48, 1, 62)]
+    lines = channel((192, 0, 64), *phrase, (192, 0, 65), *phrase, *phrase, (192, 0, 67))
+    assert lines == ["one e1", "(00)[one c d two c d]", "one f1", "(00)2", "one g1"]
+
+
 def test_a_bend_goes_back_to_the_note() -> None:
-    bend = Slide(48, 0, 60.5), Slide(96, 0, 60)
+    bend = Bend(48, 0, 60.5), Bend(96, 0, 60)
     assert channel((192, 0, 60, *bend)) == ["c $EE$80 ^ $EE$00 ^2"]
 
 
 def test_a_note_can_only_bend_down_between_bend_and_unbend() -> None:
     """$EE only goes up, so `bend` tunes a semitone down and $FF is the note itself."""
-    down = Slide(48, 0, 59.5), Slide(96, 0, 60)
+    down = Bend(48, 0, 59.5), Bend(96, 0, 60)
     text = song_file((192, 0, 60, *down), (192, 1, 60))
     assert "bend c $EE$80 ^ $EE$FF ^2 unbend" in text
     assert '"bend   = $FA$02$FF $EE$FF"' in text
     assert '"unbend = $FA$02$00 $EE$00"' in text
 
 
+def test_a_note_that_bends_down_before_its_vibrato_starts_goes_to_the_note_you_hear() -> None:
+    """A $DD to the same note lets $EE bend it that soon. It isn't lowered by `bend`."""
+    down = Bend(6, 0, 59.5, early=True)
+    assert channel((48, 0, 60, down), (144, 0, 60)) == ["bend c32 $EE$80 ^8.. $DD$00$01<b $EE$FF unbend >c2."]
+
+
 def test_a_slide_waits_until_it_starts() -> None:
-    assert channel((96, 0, 60, Slide(48, 12, 62)), (96, 0, 60)) == ["c2 $DD$30$0Cd c2"]
+    assert channel((96, 0, 60, Bend(48, 12, 62)), (96, 0, 60)) == ["c2 $DD$30$0Cd c2"]
 
 
-@pytest.mark.parametrize(("ticks", "text"), [(84, "4.."), (180, "2..."), (108, "2^16"), (64, "3")])
-def test_a_length_has_as_few_ties_as_it_can(ticks: int, text: str) -> None:
-    lines = channel((ticks, 0, 60), (BAR - ticks, 0, 62), (192, 0, 64))
+@pytest.mark.parametrize(("ticks", "text"), [(84, "4.."), (180, "2..."), (108, "2^16"), (64, "3"), (186, "=186"),
+                                             (372, "1...^16"), (384, "1^1")])
+def test_a_length_has_as_few_ties_and_dots_as_it_can(ticks: int, text: str) -> None:
+    lines = channel((ticks, 0, 60), (2 * BAR - ticks or BAR, 0, 62), (192, 0, 64))
     assert lines[0].split(" ")[0] == f"c{text}"
+
+
+def test_a_double_loop_of_a_phrase_can_go_over_a_bar_line() -> None:
+    def note(ticks: int, pitch: int) -> Step:
+        return Step(ticks, Event(0, ticks, FULL_GATE, 0, pitch), 1, 1)
+
+    body = tuple(note(24, pitch) for pitch in (60, 62, 64, 65))
+    phrase, doubled = Loop(body, 1, is_double=False, is_phrase=True), Loop(body, 3, is_double=True)
+    parts = phrase, note(192, 67), phrase, note(96, 67), doubled
+    score = Score(BAR, BAR // 4, 4, 60, {})
+    instruments = [Instrument(Sample(b"", 32000, 200, 0), 0x0400, 0)]
+    assert "[[c d e f]]3" in write_song_file(Tags(), "folder", score, [parts], instruments, ["one"])
+
+
+def test_an_empty_line_does_not_cut_a_phrase_of_three_bars_in_two() -> None:
+    """In Buttville: The Descent, bars 12 to 14 have a rhythm of their own."""
+    quarters = [[(48, 0, pitch), (48, 0, pitch), (96, 0, pitch + 2)] for pitch in (60, 62, 64)]
+    others = [[(192, 0, 60)], [(96, 0, 62), (96, 0, 64)], [(48, 0, 65), (144, 0, 67)]]
+    after = [[(144, 0, 60), (48, 0, 62)], [(192, 0, 64)]]
+    lines = channel(*(note for bar in (*others, *quarters, *after) for note in bar))
+    assert [index for index, line in enumerate(lines) if not line] == [3, 7]
+
+
+def test_a_phrase_that_is_new_stays_whole_across_a_bar_line() -> None:
+    """In Buttville: The Descent, a phrase of half a bar comes nine times from the middle of a bar."""
+    half = [(12, 0, pitch) for pitch in (60, 62, 64, 65, 67, 65, 64, 62)]
+    others = [(96, 0, pitch) for pitch in (67, 69, 72, 71, 74)]
+    lines = channel(others[0], *half * 5, others[1], *half, *others[2:4], *half * 3, others[4])
+    assert lines[0] == "g2 (00)[o4 c d e f g f e d]5"
+
+
+@pytest.mark.parametrize(("lines", "text"), [
+    (["c d"], ["[[c d]]2"]), (["(00) c"], ["[[ (00) c ]]2"]), (["c (00)"], ["[[ c (00) ]]2"]),
+])
+def test_brackets_around_a_loop_have_a_space_on_both_sides(lines: list[str], text: list[str]) -> None:
+    assert put_in_brackets(lines, "[[", "]]2") == text
+
+
+def test_a_bar_that_starts_late_begins_with_its_rest() -> None:
+    """The name of an instrument comes before a rest that is that short."""
+    events = [Event(0, 189, FULL_GATE, 0, 60), Event(195, 189, FULL_GATE, 1, 62)]
+    score = Score(BAR, BAR // 4, 2, 60, {0: events}, (), 0)
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE, TWO], ["one", "two"])
+    assert text.endswith("\none c=189 r=3\ntwo r=3 d=189\n")
+
+
+def test_a_pickup_is_on_its_own_line() -> None:
+    notes = [(48, 0, 60), *[(192, 0, 62)] * 2, (144, 0, 64)]
+    skips = range(4 * BAR - 48), range(7 * BAR - 48, 7 * BAR)
+    assert channel(*notes, skips=skips) == ["c", "", "d1", "d1", "e2."]
 
 
 def test_vibrato_starts_after_half_a_turn() -> None:
     """At this tempo a turn at 6 Hz takes 19.9 ticks. Depth is in 256ths of a semitone."""
     waits, speed, depth = 10, round(256 / 19.9), round(256 * 0.2)
-    assert f"q7f $DE${waits:02X}${speed:02X}${depth:02X}" in song_file((192, 0, 60), vibrato=(6.0, 20.0))
+    vibrating = replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.5 / 6.0))
+    text = song_file((192, 0, 60), sounds=(("one", vibrating),))
+    assert f"q7f $DE${waits:02X}${speed:02X}${depth:02X}" in text
+
+
+def test_a_new_tempo_comes_before_its_first_note_with_a_new_vibrato() -> None:
+    """The vibrato is as fast as before, but AddmusicK counts it in ticks. A tempo only has to be set in one channel."""
+    vibrating = replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.5 / 6.0))
+    notes = {channel: [Event(0, BAR, FULL_GATE, 0, pitch, tempo=60), Event(BAR, BAR, FULL_GATE, 0, pitch + 2, tempo=45)]
+             for channel, pitch in enumerate((60, 65))}
+    score = Score(BAR, BAR // 4, 2, 60, notes, tempo_changes=(TempoChange(0, 60), TempoChange(BAR, 45)))
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [vibrating], ["one"])
+    assert '"one = @30 v200 o4 q7f $DE$0A$0D$33"' in text
+    assert "#0 l16 /\n\nt60 one c1\nt45 $DE$07$11$33 d1\n" in text
+    assert "#1 l16 /\n\none f1\n$DE$07$11$33 g1\n" in text
+
+
+def test_a_vibrato_can_swing_around_another_pitch_than_the_note() -> None:
+    """The instruments that share its channel set their own tuning back."""
+    vibrating = replace(TWO, vibrato=Vibrato(6.0, 20.0, 0.0, center=25.0))
+    text = song_file((96, 0, 60), (96, 1, 60.25), sounds=(("one", ONE), ("two", vibrating)))
+    assert '"one = @30 v200 $EE$00 $DF"\n"two = @31 v200 $EE$40 $DE$00$0D$33"\n' in text
+    assert "\none c2 two c2\n" in text
+
+
+def test_a_vibrato_can_start_and_change_within_a_note() -> None:
+    """After the first one has started, the others need its wait, or AddmusicK would count again."""
+    first, second, off = VibratoChange(24, 6.0, 20.0), VibratoChange(96, 6.0, 40.0), VibratoChange(144, 0, 0)
+    held = Event(0, 192, FULL_GATE, 0, 60, vibrato=first, vibrato_changes=(second, off))
+    score = Score(BAR, BAR // 4, 2, 60, {0: [held, Event(192, 192, FULL_GATE, 0, 60)]})
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
+    assert "one $DE$18$0D$33 c2 $DE$18$0D$66 ^ $DE$18$00$01 ^\n$DF c1\n" in text
+
+
+def test_a_slide_does_not_wait_if_the_vibrato_stops_when_it_starts() -> None:
+    """AddmusicK only reads the $DD ahead if it comes right after the note."""
+    held = Event(0, 96, FULL_GATE, 0, 60, (Bend(48, 24, 62),), vibrato_changes=(VibratoChange(48, 0, 0),))
+    vibrating = replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.0))
+    score = Score(BAR, BAR // 4, 1, 60, {0: [held, Event(96, 96, FULL_GATE, 0, 60)]})
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [vibrating], ["one"])
+    assert "\nc $DF ^4 $DD$00$18d $DE$00$0D$33 c2\n" in text
+
+
+def test_a_vibrato_can_change_after_the_song_has_looped() -> None:
+    held = Event(192, 288, FULL_GATE, 0, 60, vibrato_changes=(VibratoChange(96, 6.0, 20.0), VibratoChange(240, 0, 0)))
+    score = Score(BAR, BAR // 4, 2, 60, {0: [Event(96, 96, FULL_GATE, 0, 62), held]})
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
+    assert text.endswith("\nlegato ^4 $DE$00$00$01 ^4 one d2\nlegato c2 $DE$00$0D$33 ^2\n")
+
+
+def test_an_instrument_that_fades_when_let_go_has_two_codes() -> None:
+    """One changes its envelope at the end of each note, and the other one restores it. The rest turn them off."""
+    ringing = replace(ONE, release=17)
+    text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", ringing), ("two", TWO)))
+    assert "\n(!800)[$F4$09]\n" in text and "\n(!801)[$ED$7F$F1]\n" in text
+    assert '"one = @30 v200 (!800,-1) (!801,3)"\n"two = @31 v200 (!800,0)"\n' in text
+
+
+def test_an_instrument_that_swells_slides_from_a_quieter_start() -> None:
+    """The second slide starts a while after the note. A neighbor stops the slides."""
+    swelling = replace(ONE, slides=(Slide(0, 0, 0.5), Slide(0, 1, 1), Slide(2, 1, 0.25)))
+    text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", swelling), ("two", TWO)))
+    assert "\n(!800)[v100 $E8$77$C8]\n" in text and "\n(!801)[$E8$77$32]\n" in text
+    assert '"one = @30 v200 (!800,-1) (!801,1,=238)"\n"two = @31 v200 $E8$01$C8 (!800,0)"\n' in text
+
+
+def test_an_instrument_with_tremolo_turns_it_on_and_its_neighbor_off() -> None:
+    trembling = replace(ONE, tremolo=Tremolo(4.0, 48, 0.1))
+    text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", trembling), ("two", TWO)))
+    assert '"one = @30 v200 $E5$0D$09$30"\n"two = @31 v200 $FD"\n' in text
+
+
+def test_an_intro_is_apart_from_the_loop_but_shares_its_phrases() -> None:
+    phrase = [(48, 0, pitch) for pitch in (60, 62, 64, 72)]
+    text = song_file(*phrase, (192, 0, 74), *phrase, (192, 0, 48), loop=2 * BAR)
+    assert text.endswith("#0 one l4\n\n(00)[o4 c d e >c]\no5 d1\n\n/\n\n(00)\no3 c1\n")
+
+
+def test_a_note_that_is_held_into_the_loop_is_tied_there() -> None:
+    """Without legato, AddmusicK lets go of every note at the end of the song."""
+    text = song_file((BAR + 48, 0, 60), (144, 0, 62), (BAR + 48, 0, 60), loop=BAR, held=48)
+    assert text.endswith("\nlegato c1\n\n/\n\nlegato ^4 d2.\nlegato c1\n")
+    assert '"legato = $F4$01"' in text
+
+
+def test_a_bend_at_the_end_is_undone_where_the_song_loops() -> None:
+    """When the first channel is at its end, AddmusicK doesn't read what comes after the last note of the others."""
+    up, down = Bend(96, 0, 60.5), Bend(96, 0, 59.5)
+    assert song_file((192, 0, 60), (192, 0, 60, up)).endswith("#0 one l16 / $EE$00\n\nc1\nc2 $EE$80 ^2\n")
+    assert song_file((192, 0, 60), (192, 0, 60, down)).endswith("#0 one l16 / $EE$FF unbend\n\nc1\nbend c2 $EE$80 ^2\n")
+
+
+def test_a_bend_that_is_held_into_the_loop_is_undone_there() -> None:
+    text = song_file((192, 0, 60), (240, 0, 60, Bend(96, 0, 60.5)), loop=0, held=48)
+    assert text.endswith("\nlegato ^4 $EE$00 c1\nlegato c2 $EE$80 ^2\n")
+
+
+def test_a_song_that_ends_does_not_loop() -> None:
+    text = song_file((192, 0, 60), (192, 0, 62), loop=None)
+    assert "\n? ; play it once, without a loop\n" in text
+    assert text.endswith("#0 one l16\n\nc1\nd1\n")
+
+
+def test_a_song_counts_as_a_bit_bigger_than_addmusick_makes_it() -> None:
+    phrase = [(24, 0, 60), (24, 0, 62), (48, 1, 64), (96, 0, 60)]
+    looped = [*phrase, *phrase, *((48, 1, pitch) for pitch in range(55, 59)), *phrase]
+    # AddmusicK makes 85 and 106 bytes of them.
+    assert [song_bytes(song_file(*notes)) for notes in (phrase, looped)] == [88, 120]

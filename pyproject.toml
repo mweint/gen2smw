@@ -2,11 +2,18 @@
 name = "gen2smw"
 version = "1.0"
 description = "Turn a Genesis song into an AddmusicK song for Super Mario World"
-requires-python = ">=3.13"
+requires-python = ">=3.11"
 dependencies = ["numpy", "pyloudnorm", "scipy"]
 
 [dependency-groups]
 dev = ["pytest"]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

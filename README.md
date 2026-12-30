@@ -14,11 +14,9 @@ Everything runs in your browser. Your song isn't uploaded anywhere.
 
 It'll tell you if it can't do your song. The usual reasons:
 
-- It uses the square-wave chip. Only FM and drum samples work, which rules out a lot of games.
-- It has notes that only play on the left or right.
-- It has an intro, or it doesn't loop.
-- It isn't in 4/4 or 6/4.
-- It plays its drum samples at different speeds.
+- More than eight of the Genesis's ten voices sound at once. The SNES can only play eight.
+- It plays drum samples on the square-wave chip.
+- It has no clear beat, or it changes its tempo and has an intro.
 - It's from a PAL console.
 - It's too big for the SNES's sound memory.
 

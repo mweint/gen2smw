@@ -27,11 +27,14 @@ class WrittenPitch(NamedTuple):
 def written_pitches(event: Event, instrument: Instrument) -> list[WrittenPitch]:
     """The pitch that a note starts on, and the one that each of its slides goes to."""
     if instrument.has_one_pitch:
-        return [WrittenPitch(instrument.written_key(round(event.pitch)), 0)]
+        semitones_up = math.floor(instrument.vibrato.center / 100) if instrument.vibrato else 0
+        return [WrittenPitch(instrument.written_key(round(event.pitch)) + semitones_up, instrument.fraction)]
     if event.slides_far:
         return [WrittenPitch(instrument.written_key(math.floor(pitch)), round(pitch % 1 * 256))
                 for pitch in event.pitches]
     # Small bends all go up from the same note. A lowered instrument sounds a semitone below what is written.
     base = math.ceil(max(event.pitches)) - 1 if event.lowered else math.floor(min(event.pitches))
-    key = instrument.written_key(base + event.lowered)
-    return [WrittenPitch(key, min(round((pitch - base) * 256), 255)) for pitch in event.pitches]
+    # But a $DD goes to the note that is written, and it stays there.
+    until_early = next((count for count, slide in enumerate(event.slides, 1) if slide.early), len(event.pitches))
+    return [WrittenPitch(instrument.written_key(base) + (event.lowered and count < until_early),
+                         min(round((pitch - base) * 256), 255)) for count, pitch in enumerate(event.pitches)]

@@ -17,21 +17,21 @@ def bars(letters: str) -> list[Step]:
 
 
 def loops(steps: list[Step]) -> list[Loop]:
-    [parts] = fold([steps], BAR)
+    [parts] = fold([steps], BAR, BAR // 4)
     return [part for part in parts if isinstance(part, Loop)]
 
 
 @pytest.mark.parametrize("letters", ["abab", "abcabdabe", "abecdfabcd", "aabaabaacaaab" * 2])
 def test_loops_play_the_same_notes(letters: str) -> None:
     steps = bars(letters)
-    [parts] = fold([steps], BAR)
+    [parts] = fold([steps], BAR, BAR // 4)
     assert steps_in(parts) == steps
     assert len(parts) < len(steps)
 
 
 def test_a_phrase_that_grows_plays_the_same_notes() -> None:
     steps = [note(pitch, 24) for pitch in (2, 2, 3, 2, 1, 4, 1, 5, 8, 2, 3, 2, 1, 4, 1, 5)]
-    [parts] = fold([steps], BAR)
+    [parts] = fold([steps], BAR, BAR // 4)
     assert steps_in(parts) == steps
     assert len(loops(steps)) == 2
 
@@ -46,7 +46,7 @@ def test_a_phrase_that_comes_back_later_is_played_again() -> None:
 
 
 def test_a_phrase_is_shared_between_channels() -> None:
-    channels = fold([bars("abcdef"), bars("ghijabcd")], BAR)
+    channels = fold([bars("abcdef"), bars("ghijabcd")], BAR, BAR // 4)
     shared = [part.body for parts in channels for part in parts if isinstance(part, Loop)]
     assert shared == [tuple(bars("abcd"))] * 2
 
@@ -64,3 +64,10 @@ def test_half_a_bar_is_only_a_phrase_if_it_comes_three_times() -> None:
 
     assert len(loops(song(2))) == 0
     assert len(loops(song(3))) == 3
+
+
+@pytest.mark.parametrize(("times", "looped"), [(3, 0), (4, 1)])
+def test_a_drum_roll_is_only_a_loop_if_all_of_it_is(times: int, looped: int) -> None:
+    kick, snare = (Step(12, Event(0, 12, FULL_GATE, drum, 60), 2, 2) for drum in range(2))
+    steps = [*[kick, snare] * times, note(1, 24 * (8 - times))]
+    assert len(loops(steps)) == looped

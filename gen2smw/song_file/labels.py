@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
 from itertools import chain
 
-from gen2smw.loops.steps import PHRASE_NOTES, Loop, Parts, events_in
+from gen2smw.loops.steps import PHRASE_NOTES, Loop, Parts, events_in, loops_in
 
 
 def number_phrases(channels: list[Parts]) -> dict[Parts, str]:
     """A label for each phrase, by the channel that has it first: 00, 01, 02 in channel 0, 10, 11, 12 in channel 1."""
-    phrases = [[loop.body for loop in _loops_in(parts) if _can_have_label(loop)] for parts in channels]
+    phrases = [[loop.body for loop in loops_in(parts) if _can_have_label(loop)] for parts in channels]
     times = Counter(chain.from_iterable(phrases))
     new_in_channel: list[list[Parts]] = []
     seen: set[Parts] = set()
@@ -25,13 +24,6 @@ def number_phrases(channels: list[Parts]) -> dict[Parts, str]:
         for number, body in enumerate(bodies):
             labels[body] = f"{channel}{number:0{digits}}"
     return labels
-
-
-def _loops_in(parts: Parts) -> Iterator[Loop]:
-    for part in parts:
-        if isinstance(part, Loop):
-            yield part
-            yield from _loops_in(part.body)
 
 
 def _can_have_label(loop: Loop) -> bool:

@@ -6,38 +6,66 @@ same registers. Voice 6 can play drum samples instead.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import IntEnum
 
 CLOCK = 7670453  # Hz, NTSC consoles
-DRUM_VOICE = 5  # voices count from 0
+SPECIAL_VOICE = 2  # voices count from 0; in its special mode, each of its operators has its own pitch
+DRUM_VOICE = 5
 
 # Registers for the whole chip, on port 0
 LFO = 0x22
 VOICE_3_MODE = 0x27
-KEY = 0x28
+KEY = 0x28  # a voice, and a bit for each operator that starts; the others are let go
 DAC = 0x2A
 DAC_ON = 0x2B
 
 # Registers for each operator: add the operator's offset and the voice's place on its port
 OPERATOR_REGISTERS = range(0x30, 0xA0, 0x10)
-ATTENUATION = 0x40  # one of the above; in steps of 0.75 dB below full volume
+ATTENUATION = 0x40  # one of the above; in steps of ATTENUATION_STEP below full volume
+ATTENUATION_STEP = 0.75  # dB
+ATTACK = 0x50  # the same
+ATTACK_BITS = 0x1F
+INSTANT_ATTACK = 20  # nobody hears that it takes some time
+QUICK_ATTACK = 16  # takes about as long as a frame
+REPEATING_ENVELOPE = 0x90  # also one of the above
+REPEATS = 8  # the bit that turns it on
+OPERATOR_BITS = dict(zip(OPERATOR_REGISTERS, (0x7F, 0x7F, 0xDF, 0x9F, 0x1F, 0xFF, 0x0F)))  # those that the chip reads
 OPERATOR_OFFSETS = 0, 8, 4, 12  # operators 1 to 4
 
 # Registers for each voice: add the voice's place on its port
 PITCH_REGISTERS = range(0xA0, 0xB0)
 PITCH_LOW = 0xA0
 PITCH_HIGH = 0xA4  # only counts once the low one is written
+OPERATOR_PLACES = 9, 10, 8  # where the pitches of operators 1 to 3 are in special mode; 4 has the voice's own
 ALGORITHM = 0xB0  # and feedback
 PANNING = 0xB4  # and tremolo and vibrato
-
-BOTH_SPEAKERS = 0xC0  # the bits for left and right in PANNING
 
 # The operators you hear, by algorithm; the rest only modulate them
 CARRIERS = {0: (3,), 1: (3,), 2: (3,), 3: (3,), 4: (1, 3), 5: (1, 2, 3), 6: (1, 2, 3), 7: (0, 1, 2, 3)}
 
+SPECIAL_MODE = 0x40  # the bits in VOICE_3_MODE
+TIMED_MODE = 0x80  # the same, and a timer starts the notes
+BOTH_MODES = SPECIAL_MODE | TIMED_MODE
+
+SILENT_ATTENUATION = 127  # the lowest volume
+
 VIBRATO_SPEEDS = 3.98, 5.56, 6.02, 6.37, 6.88, 9.63  # Hz; 48 and 72 are left out, too fast to hear as vibrato
 VIBRATO_DEPTHS = 0, 3.4, 6.7, 10, 14, 20, 40, 80  # cents
+
+
+class Speakers(IntEnum):
+    """Where a voice is heard, as the bits in PANNING. A voice in one speaker is as loud there as one in both."""
+
+    NONE = 0
+    RIGHT = 0x40
+    LEFT = 0x80
+    BOTH = 0xC0
+
+
+Pitch = tuple[int, float]  # octave setting and Hz; the same pitch sounds different in another octave
 
 
 @dataclass(frozen=True)
@@ -48,19 +76,60 @@ class Patch:
     feedback: int
     vibrato: int
     tremolo: int
-    operators: tuple[tuple[int, ...], ...]  # each one's OPERATOR_REGISTERS, with the note's attenuation taken out
+    # Each one's OPERATOR_REGISTERS, with the note's attenuation taken out. Empty for one that the note doesn't start.
+    operators: tuple[tuple[int, ...], ...]
+    # Semitones from operator 4 up to operators 1 to 3, if they have their own pitches
+    apart: tuple[float, ...] = ()
+
+    @property
+    def started(self) -> int:
+        """The operators that a note starts, as the bits in KEY."""
+        return sum(1 << number for number, settings in enumerate(self.operators) if settings)
+
+    @property
+    def starts_slowly(self) -> bool:
+        """Whether none of the operators that you hear is loud right away."""
+        heard = [self.operators[number] for number in CARRIERS[self.algorithm] if self.operators[number]]
+        return all(settings[OPERATOR_REGISTERS.index(ATTACK)] & ATTACK_BITS < QUICK_ATTACK for settings in heard)
+
+    @property
+    def has_slow_attack(self) -> bool:
+        """Whether an operator gets loud so slowly that you hear where it goes on from."""
+        return any(settings[OPERATOR_REGISTERS.index(ATTACK)] & ATTACK_BITS < INSTANT_ATTACK
+                   for settings in self.operators if settings)
+
+    @property
+    def repeats(self) -> bool:
+        """Whether an operator's envelope starts again by itself."""
+        return any(settings and settings[-1] for settings in self.operators)
+
+    @property
+    def tone_depends_on_volume(self) -> bool:
+        """Whether it doesn't sound the same at every volume, because you hear an operator that modulates itself."""
+        return self.feedback > 0 and 0 in CARRIERS[self.algorithm]
 
 
-def read_patch(registers: Sequence[int], place: int) -> tuple[Patch, int]:
-    """The instrument that a voice's registers hold, and its attenuation."""
+def heard_bits(register: int, value: int) -> int:
+    """A value for one of an operator's registers without the bits that don't change the sound."""
+    kind = register & 0xF0
+    heard = value & OPERATOR_BITS[kind]
+    return 0 if kind == REPEATING_ENVELOPE and not heard & REPEATS else heard
+
+
+def read_patch(registers: Sequence[int], place: int, started: int) -> tuple[Patch, int]:
+    """The instrument that a voice's registers hold for a note that starts these operators, and its attenuation."""
     algorithm = registers[ALGORITHM + place] & 7
     feedback = registers[ALGORITHM + place] >> 3 & 7
     vibrato = registers[PANNING + place] & 7
     tremolo = registers[PANNING + place] >> 4 & 3
-    carriers = CARRIERS[algorithm]
-    attenuation = min(registers[ATTENUATION + OPERATOR_OFFSETS[operator] + place] for operator in carriers)
+    carriers = [operator for operator in CARRIERS[algorithm] if started >> operator & 1]
+    attenuation = min((registers[ATTENUATION + OPERATOR_OFFSETS[operator] + place] for operator in carriers),
+                      default=SILENT_ATTENUATION)
     operators = []
     for operator, offset in enumerate(OPERATOR_OFFSETS):
+        if not started >> operator & 1:
+            operators.append(())
+            continue
         settings = {register: registers[register + offset + place] for register in OPERATOR_REGISTERS}
         if operator in carriers:
             settings[ATTENUATION] -= attenuation
@@ -68,30 +137,40 @@ def read_patch(registers: Sequence[int], place: int) -> tuple[Patch, int]:
     return Patch(algorithm, feedback, vibrato, tremolo, tuple(operators)), attenuation
 
 
-def patch_writes(patch: Patch, attenuation: int) -> list[tuple[int, int]]:
-    """The registers and values that set voice 1 to an instrument."""
+def semitones_apart(operators: Sequence[Pitch], pitch: Pitch) -> tuple[float, ...]:
+    """How far some operators are above a pitch, in tenths: the chip can't play the same distance at every pitch."""
+    return tuple(round(12 * (math.log2(hz) - math.log2(pitch[1])), 1) for _, hz in operators)
+
+
+def patch_writes(patch: Patch, attenuation: int, place: int) -> list[tuple[int, int]]:
+    """The registers and values that set a voice to an instrument."""
     writes = []
     for operator, offset in enumerate(OPERATOR_OFFSETS):
         settings = dict(zip(OPERATOR_REGISTERS, patch.operators[operator]))
-        if operator in CARRIERS[patch.algorithm]:
+        if settings and operator in CARRIERS[patch.algorithm]:
             settings[ATTENUATION] += attenuation
-        writes += [(register + offset, value) for register, value in settings.items()]
-    writes.append((ALGORITHM, patch.feedback << 3 | patch.algorithm))
-    writes.append((PANNING, BOTH_SPEAKERS | patch.tremolo << 4 | patch.vibrato))
+        writes += [(register + offset + place, value) for register, value in settings.items()]
+    writes.append((ALGORITHM + place, patch.feedback << 3 | patch.algorithm))
+    writes.append((PANNING + place, Speakers.BOTH | patch.tremolo << 4 | patch.vibrato))
     return writes
 
 
-def read_pitch(registers: Sequence[int], place: int) -> tuple[int, float]:
-    """The octave and the pitch in Hz that a voice's registers hold."""
+def read_speakers(panning: int) -> Speakers:
+    """The speakers that a value of PANNING holds."""
+    return Speakers(panning & Speakers.BOTH)
+
+
+def read_pitch(registers: Sequence[int], place: int) -> Pitch:
+    """The pitch that the registers at a place hold."""
     high = registers[PITCH_HIGH + place]
     octave = high >> 3 & 7
     return octave, _frequency((high & 7) << 8 | registers[PITCH_LOW + place], octave)
 
 
-def pitch_writes(octave: int, hz: float) -> list[tuple[int, int]]:
-    """The registers and values that set voice 1 to a pitch."""
+def pitch_writes(octave: int, hz: float, place: int) -> list[tuple[int, int]]:
+    """The registers and values that set a place to a pitch."""
     number = round(hz / _frequency(1, octave))
-    return [(PITCH_HIGH, octave << 3 | number >> 8), (PITCH_LOW, number & 0xFF)]
+    return [(PITCH_HIGH + place, octave << 3 | number >> 8), (PITCH_LOW + place, number & 0xFF)]
 
 
 def _frequency(number: int, octave: int) -> float:

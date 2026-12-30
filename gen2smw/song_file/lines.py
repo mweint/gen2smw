@@ -1,17 +1,19 @@
 """Lay out the text of a channel or a loop in lines that follow the music.
 
-A line is a bar, and there's an empty line after every four bars. Whole bars that are played again share a line.
+A line is a bar, and there's an empty line after every paragraph, which is four bars or a phrase. Whole bars that are played again share a line.
 A [[ ]] over several lines has its brackets on their own lines. All other brackets are right next to the notes.
 """
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass
 
-from gen2smw.loops.steps import PHRASE_BARS, Loop, Step
+from gen2smw.loops.steps import Loop, Step
+from gen2smw.score.notation import PHRASE_BARS
 from gen2smw.song_file.song_facts import SongFacts
 
-WIDTH = 130  # characters; a longer bar is split at its middle
+WIDTH = 130  # characters; a longer bar is split
 
 
 @dataclass(frozen=True)
@@ -24,13 +26,16 @@ class _Word:
 
 
 class Lines:
-    """The lines so far. All times are in ticks from the start of the channel."""
+    """The lines so far. All times are in ticks from the start of the channel, or from its /.
 
-    def __init__(self, song: SongFacts, start: int, end: int) -> None:
+    `paragraphs` has the times where one starts.
+    """
+
+    def __init__(self, song: SongFacts, paragraphs: list[int], start: int, end: int) -> None:
         self.bar = song.bar
-        self.quarter_bar = song.quarter_bar
-        self.four_bars = PHRASE_BARS * song.bar
-        self.has_empty_lines = end - start > self.four_bars
+        self.beat = song.beat
+        self.paragraphs = paragraphs
+        self.has_empty_lines = end - start > PHRASE_BARS * song.bar
         self.finished: list[str] = []
         self.words: list[_Word] = []  # of the current line
         self.line_start = start
@@ -38,25 +43,31 @@ class Lines:
         self.after_numbered_bars = False  # whether the last part was whole bars that are played by their number
 
     def start_part(self, part: Step | Loop, start: int, is_numbered_bars: bool) -> bool:
-        """Go to a new line if a bar is over, and leave one empty if four bars are. Returns whether it did."""
+        """Go to a new line if a bar is over, and leave one empty if a paragraph is. Returns whether it did."""
         numbers_go_on = self.after_numbered_bars and is_numbered_bars
         self.after_numbered_bars = is_numbered_bars
         is_same_bar = start // self.bar == self.line_start // self.bar
-        is_same_four = start // self.four_bars == self.line_start // self.four_bars
-        if is_same_bar or start < self.stay_until or (numbers_go_on and is_same_four) or self._silence_goes_on(part):
+        paragraph = self._paragraph_at(start)
+        is_same = paragraph == self._paragraph_at(self.line_start)
+        if is_same_bar or start < self.stay_until or (numbers_go_on and is_same) or self._silence_goes_on(part):
             return False
         self.end_line(start)
-        # A loop or a note can go past the end of the four.
-        starts_four = not is_same_four and start % self.four_bars < self.quarter_bar
-        if starts_four and self.has_empty_lines and not numbers_go_on:
+        # A loop or a note can go past the end of a paragraph.
+        starts_another = not is_same and start - paragraph < self.beat
+        if starts_another and self.has_empty_lines and not numbers_go_on:
             self.finished.append("")
         return True
+
+    def _paragraph_at(self, time: int) -> int:
+        """When the paragraph starts that a time is in."""
+        return self.paragraphs[bisect.bisect(self.paragraphs, time) - 1]
 
     def add_note(self, text: str, start: int, end: int, silence_after: int) -> None:
         """Add a note. The silence after it stays on its line if that is shorter."""
         self.words.append(_Word(start, text))
         if silence_after < end - start and start // self.bar == end // self.bar:
-            self.stay_until = max(self.stay_until, end + silence_after)
+            bar_line = (end // self.bar + 1) * self.bar
+            self.stay_until = max(self.stay_until, min(end + silence_after, bar_line))
 
     def add_rest(self, text: str, start: int, ticks: int) -> None:
         self.words.append(_Word(start, text, ticks))
@@ -70,7 +81,7 @@ class Lines:
             self.words.append(_Word(start, text[0]))
         else:
             self._add_lines(text, start)
-        if end % self.bar >= self.quarter_bar and not is_double:
+        if end % self.bar >= self.beat and not is_double:
             self._finish_bar(end)
 
     def end_line(self, tick: int) -> None:
@@ -102,28 +113,50 @@ class Lines:
 
 
 def put_in_brackets(lines: list[str], opening: str, closing: str) -> list[str]:
-    """Next to the text, or on their own lines for a [[ ]] over several lines and for what is right around one."""
+    """Next to the text, or on their own lines for a [[ ]] over several lines and for what is right around one.
+
+    A bracket has a space if there's another loop right inside it, and so does the other one on its line.
+    """
     has_several = len(lines) > 1
     is_double = opening == "[["
+    starts_with_loop, ends_with_loop = lines[0].startswith(("[", "(")), lines[-1].endswith(("]", ")"))
+    if not has_several:
+        starts_with_loop = ends_with_loop = starts_with_loop or ends_with_loop
     if has_several and (is_double or lines[0] == "[["):
         lines = [opening, *lines]
     else:
-        space = " " if lines[0].startswith(("[", "(")) else ""
-        lines = [opening + space + lines[0], *lines[1:]]
+        lines = [opening + " " * starts_with_loop + lines[0], *lines[1:]]
     if has_several and (is_double or lines[-1].startswith("]]")):
         lines = [*lines, closing]
     else:
-        space = " " if lines[-1].endswith("]") else ""
-        lines = [*lines[:-1], lines[-1] + space + closing]
+        lines = [*lines[:-1], lines[-1] + " " * ends_with_loop + closing]
     return lines
 
 
 def _split(words: list[_Word], start: int, end: int) -> list[str]:
-    """The words of a bar as one line, or more if it's too long."""
-    line = " ".join(word.text for word in words)
-    middle = (start + end) // 2
-    first = [word for word in words if word.start < middle]
-    second = [word for word in words if word.start >= middle]
-    if len(line) <= WIDTH or not first or not second:
-        return [line]
-    return _split(first, start, middle) + _split(second, middle, end)
+    """The words of a bar as one line, or as few as it takes, with breaks at the strongest beats.
+
+    Only a note with very many bends, and the rest after it, can be longer than a line.
+    """
+    best: list[tuple[int, int, list[str]]] = [(0, 0, [])]  # lines, how weak their beats are, and their text
+    for count in range(1, len(words) + 1):
+        options = []
+        for first in reversed(range(count)):
+            if first and words[first].start == words[first - 1].start:
+                continue  # a new tempo or instrument stays with its note
+            line = " ".join(word.text for word in words[first:count])
+            if len(line) > WIDTH and any(word.start > words[first].start and not word.rest for word in words[first:count]):
+                break
+            lines, weakness, text = best[first]
+            weakness += _weakness(words[first - 1].start, words[first].start, start, end) if first else 0
+            options.append((lines + 1, weakness, [*text, line]))
+        best.append(min(options))
+    return best[-1][2]
+
+
+def _weakness(before: int, after: int, start: int, end: int) -> int:
+    """1 if the middle of the bar is between two words, 2 if the middle of a half is, and so on."""
+    parts = 2
+    while (before - start) * parts // (end - start) == (after - start) * parts // (end - start):
+        parts *= 2
+    return parts.bit_length() - 1

@@ -11,7 +11,7 @@ from gen2smw.loops.phrases import could_be_phrase
 from gen2smw.loops.song_steps import Channel, SongSteps
 from gen2smw.loops.steps import Step
 
-ROLL = 4  # the most hits that are looped inside a quarter bar
+ROLL = 4  # the most hits that are looped inside a beat
 
 
 class Repeat(NamedTuple):
@@ -29,12 +29,15 @@ def _channel_repeats(channel: Channel, song: SongSteps) -> list[list[Repeat]]:
     ids = np.array(song.ids[channel.start:channel.end])
     for size in range(1, len(ids) // 2 + 1):
         same = _steps_that_repeat(ids, size)
-        rolls = _rolls(channel, size, song)
-        for start in np.flatnonzero((same >= size) & (_can_repeat(channel, size, song) | rolls)).tolist():
+        can_repeat, rolls = _can_repeat(channel, size, song), _rolls(channel, size, song)
+        for start in np.flatnonzero((same >= size) & (can_repeat | rolls)).tolist():
             ticks = int(channel.ticks[start + size] - channel.ticks[start])
             times = int(same[start]) // size + 1
-            if ticks < song.half_bar:
-                times = _times_to_fill(song.quarter_bar if rolls[start] else song.bar, ticks, times)
+            is_roll = rolls[start] and ticks < song.beat and times % _times_to_end(song.beat, ticks) == 0
+            if not is_roll and not can_repeat[start]:
+                continue
+            if not is_roll and ticks < song.half_bar:
+                times -= times % _times_to_end(song.bar, ticks)
             if times > 1 and not _is_covered(size, times, found[start]):
                 found[start].append(Repeat(size, times))
     return found
@@ -58,12 +61,12 @@ def _can_repeat(channel: Channel, size: int, song: SongSteps) -> np.ndarray:
 
 
 def _rolls(channel: Channel, size: int, song: SongSteps) -> np.ndarray:
-    """Whether the next `size` steps from each one are a roll that starts on a quarter bar."""
+    """Whether the next `size` steps from each one are a roll that starts on a beat."""
     places = range(len(channel.steps) - size)
     if size > ROLL:
         return np.zeros(len(places), bool)
-    on_quarter = channel.snapped % song.quarter_bar == 0
-    return np.array([on_quarter[place] and _is_roll(channel.steps[place:place + size]) for place in places])
+    on_beat = channel.snapped % song.beat == 0
+    return np.array([on_beat[place] and _is_roll(channel.steps[place:place + size]) for place in places])
 
 
 def _is_roll(steps: tuple[Step, ...]) -> bool:
@@ -71,9 +74,9 @@ def _is_roll(steps: tuple[Step, ...]) -> bool:
     return all(step.event for step in steps) and len({step.event.instrument for step in steps}) > 1
 
 
-def _times_to_fill(room: int, ticks: int, times: int) -> int:
-    """How often something can be played, at most `times`, to fill up whole bars, or quarter bars for a roll."""
-    return times - times % (math.lcm(ticks, room) // ticks)
+def _times_to_end(room: int, ticks: int) -> int:
+    """How often something has to be played to end with a bar, or with a beat."""
+    return math.lcm(ticks, room) // ticks
 
 
 def _is_covered(size: int, times: int, shorter: list[Repeat]) -> bool:
