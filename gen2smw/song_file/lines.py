@@ -142,7 +142,7 @@ def put_in_brackets(lines: list[str], opening: str, closing: str) -> list[str]:
 def _split(words: list[_Word], start: int, end: int) -> list[str]:
     """The words of a bar as one line, or as few as it takes, with breaks at the strongest beats.
 
-    Only a note with very many bends, and the rest after it, can be longer than a line.
+    A note with very many bends can take several lines.
     """
     best: list[tuple[int, int, list[str]]] = [(0, 0, [])]  # lines, how weak their beats are, and their text
     for count in range(1, len(words) + 1):
@@ -157,7 +157,16 @@ def _split(words: list[_Word], start: int, end: int) -> list[str]:
             weakness += _weakness(words[first - 1].start, words[first].start, start, end) if first else 0
             options.append((lines + 1, weakness, [*text, line]))
         best.append(min(options))
-    return best[-1][2]
+    return [part for line in best[-1][2] for part in _split_note(line)]
+
+
+def _split_note(line: str) -> list[str]:
+    """A line that is too long because of one note, in two or more. Each starts with a tie of that note."""
+    parts = []
+    while len(line) > WIDTH and (tie := line.rfind(" ^", 0, WIDTH)) > 0:
+        parts.append(line[:tie])
+        line = line[tie + 1:]
+    return [*parts, line]
 
 
 def _weakness(before: int, after: int, start: int, end: int) -> int:

@@ -12,14 +12,14 @@ from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND, N
 from gen2smw.song_file.song_facts import TREMOLO_OFF, VIBRATO_STILL, NamedSettings, SongFacts
 
 FIRST_INSTRUMENT = 30  # AddmusicK's number for the first of a song's own instruments
-COMMANDS = {BEND: "$FA$02$FF $EE$FF", UNBEND: "$FA$02$00 $EE$00", LEGATO: "$F4$01"}
+COMMANDS = {BEND: "$FA$02$FF", UNBEND: "$FA$02$00 $EE$00", LEGATO: "$F4$01"}
 AMPLIFY = "$FA$03"
 EXPLANATIONS = {
     STOP_SLIDE: "sets the volume as v does, and stops a slide that the note before can leave going",
     AMPLIFY: "louder than v255, by so many 256ths",
     MOVE: "plays the phrase after it so many semitones higher, or lower from $80 up",
     VIBRATO_STILL: "no vibrato, but it lets $EE bend a note that is playing",
-    BEND: "a semitone down and up again, so that $EE can bend a note down",
+    BEND: "a semitone down, so that $EE can bend a note down from $FF",
     UNBEND: "back to normal",
     LEGATO: "on and off again, to hold the last note when the song loops",
     SLIDE_NOWHERE: "a slide to the same note, so that $EE can bend it before the vibrato starts",

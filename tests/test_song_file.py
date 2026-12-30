@@ -125,9 +125,11 @@ def test_an_instrument_has_a_name_for_each_speaker() -> None:
 
 def test_a_bend_that_is_too_long_for_a_line_does_not_break_up_the_rest_of_the_bar() -> None:
     bend = tuple(Bend(3 * step, 1, 60 + step) for step in range(1, 16))
-    first, long, last = channel((24, 0, 60), (24, 0, 62), (48, 0, 60, *bend), (48, 0, 64), (48, 0, 65))
+    first, start, *more, last = channel((24, 0, 60), (24, 0, 62), (48, 0, 60, *bend), (48, 0, 64), (48, 0, 65))
     assert (first, last) == ("c d", "<e4 f4")
-    assert len(long) > 130
+    assert more
+    assert all(line.startswith("^") for line in more)
+    assert max(map(len, [start, *more])) <= 130
 
 
 def test_a_shorter_note_gets_its_own_q() -> None:
@@ -173,8 +175,8 @@ def test_a_note_can_only_bend_down_between_bend_and_unbend() -> None:
     """$EE only goes up, so `bend` tunes a semitone down and $FF is the note itself."""
     down = Bend(48, 0, 59.5), Bend(96, 0, 60)
     text = song_file((192, 0, 60, *down), (192, 1, 60))
-    assert "bend c $EE$80 ^ $EE$FF ^2 unbend" in text
-    assert '"bend   = $FA$02$FF $EE$FF"' in text
+    assert "bend $EE$FF c $EE$80 ^ $EE$FF ^2 unbend" in text
+    assert '"bend   = $FA$02$FF"' in text
     assert '"unbend = $FA$02$00 $EE$00"' in text
 
 
@@ -183,7 +185,7 @@ def test_a_note_that_bends_down_before_its_vibrato_starts_goes_to_the_note_you_h
     down = Bend(6, 0, 59.5, early=True)
     comment, line = channel((48, 0, 60, down), (144, 0, 60))
     assert comment.startswith("; $DD$00$01: ")
-    assert line == "bend c32 $EE$80 ^8.. $DD$00$01<b $EE$FF unbend >c2."
+    assert line == "bend $EE$FF c32 $EE$80 ^8.. $DD$00$01<b unbend >c2."
 
 
 def test_the_silence_after_a_note_that_is_held_into_a_bar_stays_on_its_line() -> None:
@@ -491,7 +493,7 @@ def test_a_bend_at_the_end_is_undone_where_the_song_loops() -> None:
     """When the first channel is at its end, AddmusicK doesn't read what comes after the last note of the others."""
     up, down = Bend(96, 0, 60.5), Bend(96, 0, 59.5)
     assert song_file((192, 0, 60), (192, 0, 60, up)).endswith("#0 one l16 / $EE$00\n\nc1\nc2 $EE$80 ^2\n")
-    assert song_file((192, 0, 60), (192, 0, 60, down)).endswith("#0 one l16 / $EE$FF unbend\n\nc1\nbend c2 $EE$80 ^2\n")
+    assert song_file((192, 0, 60), (192, 0, 60, down)).endswith("#0 one l16 / unbend\n\nc1\nbend $EE$FF c2 $EE$80 ^2\n")
 
 
 def test_a_bend_that_is_held_into_the_loop_is_undone_there() -> None:

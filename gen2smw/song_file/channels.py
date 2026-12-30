@@ -16,7 +16,7 @@ from gen2smw.song_file.codes import pan
 from gen2smw.song_file.lines import Lines, put_in_brackets
 from gen2smw.song_file.macros import common_settings, definitions, needs_words
 from gen2smw.song_file.note_lengths import PLAIN_LENGTHS
-from gen2smw.song_file.notes import BEND, LEGATO, Named, NoteWriter, move_channel
+from gen2smw.song_file.notes import ALL_THE_WAY_UP, BEND, LEGATO, Named, NoteWriter, move_channel
 from gen2smw.song_file.song_facts import NamedSettings, Preset, SongFacts
 
 SPELLED_OUT = 1  # times that an instrument without a name can be set
@@ -117,7 +117,7 @@ class _ChannelWriter:
         if not self.state.has_several_gates:
             words += self.notes.gate(events[0])
         if all(event.lowered for event in events):
-            words.append(BEND)
+            words += [BEND, f"$EE${ALL_THE_WAY_UP:02X}"]
         words.append(f"l{PLAIN_LENGTHS[self.notes.default_length]}")
         return " ".join(words)
 

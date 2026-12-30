@@ -13,7 +13,7 @@ from gen2smw.song_file.note_lengths import best_default, single_length, tied_len
 from gen2smw.song_file.pitches import WrittenPitch
 from gen2smw.song_file.song_facts import NamedSettings, SongFacts
 
-# $EE only goes up. A semitone down and all the way up again leaves room to go down. These words stand for that.
+# $EE only goes up. A semitone down and all the way up again leaves room to go down. These words do that and undo it.
 BEND, UNBEND = "bend", "unbend"
 ALL_THE_WAY_UP = 255  # for $EE
 MOVE = "$FA$02"  # what plays a channel higher or lower than it's written
@@ -94,10 +94,9 @@ class NoteWriter:
 
     def set_back(self, event: Event, unbend: bool) -> list[str]:
         """What sets the tuning and the speakers back after a note."""
-        words = _change_fraction(self.song.pitches_of(event)[-1].fraction, self._normal_fraction(event))
+        words = [UNBEND] if unbend else _change_fraction(self.song.pitches_of(event)[-1].fraction, self._normal_fraction(event))
         speakers = self.song.instruments[event.instrument].speakers
-        words += [pan(speakers)] if event.sides and event.sides[-1].speakers != speakers else []
-        return [*words, UNBEND] if unbend else words
+        return [*words, pan(speakers)] if event.sides and event.sides[-1].speakers != speakers else words
 
     def rest(self, ticks: int) -> str:
         """A rest. If it's whole bars, those are written one by one."""
@@ -156,6 +155,8 @@ class NoteWriter:
         first_length = single_length(sum(lengths[:2])) if slide_waits else self._length(lengths[0])
         before = self._normal_fraction(event) if self.left_bent is None else self.left_bent
         self.left_bent = None
+        if step.bend:
+            before = None  # it's still what is normal for a note that isn't lowered
         return [*_change_fraction(before, pitches[0].fraction), *commands.pop(0, []),
                 self._letter(pitches[0], event.instrument) + first_length,
                 *self._after_commands(event, commands, 0, step.ticks, slide_waits)]
@@ -234,8 +235,8 @@ def _lengths(places: list[int], start: int, end: int) -> list[int]:
     return [after - before for before, after in pairwise([start, *(at for at in places if start < at < end), end])]
 
 
-def _change_fraction(before: int, after: int) -> list[str]:
-    """The command that bends a note to another fraction of a semitone, if it isn't the same."""
+def _change_fraction(before: int | None, after: int) -> list[str]:
+    """The command that bends a note to another fraction of a semitone, if it isn't the same. None is for a wrong one."""
     return [] if before == after else [f"$EE${after:02X}"]
 
 
