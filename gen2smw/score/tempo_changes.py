@@ -131,15 +131,16 @@ def _tempos(way: _Way, starts: np.ndarray, end: float | None) -> list[Tempo]:
 
 
 def _table(shares: dict[int, float]) -> np.ndarray:
-    """How likely a note is in each of TEMPOS, at each place in a quarter."""
-    return np.log([likelihoods(sixteenth / SIXTEENTH, shares) for sixteenth in TEMPOS])
+    """How likely a note is in each of TEMPOS, at each place in a quarter and right after it, in one long row."""
+    in_quarter = np.array([likelihoods(sixteenth / SIXTEENTH, shares) for sixteenth in TEMPOS])
+    return np.append(in_quarter, in_quarter[:, :1], axis=1).ravel()
 
 
 def _likely_tempos(starts: np.ndarray, eighth: int, tables: tuple[np.ndarray, ...]) -> list[float]:
     """The tempos that make the next few notes the most likely."""
     times = starts - starts[0]
     near = times[:max(np.searchsorted(times, FIRST_FRAMES), 2)][:FIRST_NOTES]
-    fits = _fits(near, eighth, TEMPOS, tables)[:, :, -1].max(1)
+    fits = _fit(near, eighth, TEMPOS, tables).max(1)
     found: list[float] = []
     for number in fits.argsort()[::-1].tolist():
         if len(found) == MOST_TEMPOS or fits[number] < fits.max() - WORSE:
@@ -155,19 +156,20 @@ def _parts_in(sixteenth: float, starts: np.ndarray, place: int, eighth: int, end
     times = starts[place:] - starts[place]
     ends = times[1:] if end is None else np.append(times[1:], end - starts[place])
     sixteenths, fits = _follow(times, eighth, sixteenth, tables)
-    best = fits.max((0, 1))
+    fits = fits.max(1)
+    best = fits.max(0)
     for last, stop in enumerate(ends[:len(best)].tolist()):
         ahead = min(last + AHEAD, len(best) - 1)
         if best[ahead] - best[last] > GO_ON * (ahead - last) and place + last + 1 < len(starts):
             continue
-        for eighths in np.unique(np.round(stop / (2 * sixteenths))).astype(int).tolist():
+        for eighths in sorted({*np.round(stop / (2 * sixteenths)).astype(int).tolist()}):
             able = abs(stop - 2 * eighths * sixteenths) < 1
             if eighths and able.any():
-                likelihood = np.where(able[:, None], fits[:, :, last], -np.inf)
-                number = likelihood.max(1).argmax()
-                yield _Part(place + last + 1, float(sixteenths[number]), eighths, float(likelihood.max()))
+                likelihood = np.where(able, fits[:, last], -np.inf)
+                number = likelihood.argmax()
+                yield _Part(place + last + 1, float(sixteenths[number]), eighths, float(likelihood[number]))
     if end is None and len(best) == len(times):
-        yield _Part(len(starts), float(sixteenths[fits[:, :, -1].max(1).argmax()]), 0, float(best[-1]))
+        yield _Part(len(starts), float(sixteenths[fits[:, -1].argmax()]), 0, float(best[-1]))
 
 
 def _follow(times: np.ndarray, eighth: int, sixteenth: float,
@@ -194,23 +196,41 @@ def _follow(times: np.ndarray, eighth: int, sixteenth: float,
         sixteenths = np.unique(np.outer(able, finer).round(12))
 
 
-def _fits(times: np.ndarray, eighth: int, sixteenths: np.ndarray, tables: tuple[np.ndarray, ...]) -> np.ndarray:
-    """How likely the notes up to each one are, for every tempo and every time in LATE.
+def _fit(times: np.ndarray, eighth: int, sixteenths: np.ndarray, tables: tuple[np.ndarray, ...]) -> np.ndarray:
+    """How likely a few notes are together, for every tempo (rows) and every time in LATE (columns).
 
     The first note is on a quarter or an `eighth` after it. Each quarter either has triplets or doesn't.
     """
-    rows = np.round(np.log(sixteenths / FASTEST) / np.log(TEMPOS[1] / TEMPOS[0])).astype(int).clip(0, len(TEMPOS) - 1)
-    quarters = (times - LATE[:, None]) / (4 * sixteenths[:, None, None]) + eighth / 2
-    places = (quarters % 1 * PARTS).astype(int) % PARTS
-    numbers = np.floor(quarters + 1 / QUARTER)  # a note that is a tick early is in the next quarter too
-    is_first = np.diff(numbers, axis=2, prepend=np.nan) != 0
-    first = np.maximum.accumulate(np.where(is_first, np.arange(len(times)), 0), axis=2)
+    places, is_first = _in_quarters(times, eighth, sixteenths)
+    firsts = np.flatnonzero(is_first[:, :, :-1])
+    straight, triplets = (np.multiply.reduceat(table[places].ravel(), firsts) for table in tables)
+    quarters = (1 - IN_TRIPLETS) * straight + IN_TRIPLETS * triplets
+    starts = np.flatnonzero(firsts % len(times) == 0)
+    return np.log(np.multiply.reduceat(quarters, starts)).reshape(len(sixteenths), len(LATE))
+
+
+def _fits(times: np.ndarray, eighth: int, sixteenths: np.ndarray, tables: tuple[np.ndarray, ...]) -> np.ndarray:
+    """The same for the notes up to each one. There can be so many that it has to add up logarithms."""
+    places, is_first = _in_quarters(times, eighth, sixteenths)
+    first = np.maximum.accumulate(np.where(is_first[:, :, :-1], np.arange(places.size).reshape(places.shape), 0), axis=2)
     kinds = []
     for table, share in zip(tables, (1 - IN_TRIPLETS, IN_TRIPLETS)):
-        each = table[rows[:, None, None], places]
+        each = np.log(table[places])
         total = np.cumsum(each, axis=2)
-        kinds.append(total - np.take_along_axis(total - each, first, axis=2) + math.log(share))
-    in_quarter = np.logaddexp(*kinds)
-    whole_quarters = np.cumsum(np.where(np.roll(is_first, -1, axis=2), in_quarter, 0), axis=2)
-    before = np.where(first > 0, np.take_along_axis(whole_quarters, np.maximum(first - 1, 0), axis=2), 0)
+        kinds.append(total - (total - each).ravel()[first] + math.log(share))
+    straight, triplets = kinds
+    in_quarter = np.maximum(straight, triplets) + np.log1p(np.exp(-abs(straight - triplets)))
+    whole_quarters = np.cumsum(np.where(is_first[:, :, 1:], in_quarter, 0), axis=2)
+    before = np.where(first % len(times) > 0, whole_quarters.ravel()[first - 1], 0)
     return before + in_quarter
+
+
+def _in_quarters(times: np.ndarray, eighth: int, sixteenths: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The place of each note in a table, and whether it's the first one in its quarter, as is what comes after them."""
+    rows = np.round(np.log(sixteenths / FASTEST) / np.log(TEMPOS[1] / TEMPOS[0])).astype(int).clip(0, len(TEMPOS) - 1)
+    quarters = (times - LATE[:, None]) / (4 * sixteenths[:, None, None]) + eighth / 2
+    places = ((quarters - np.floor(quarters)) * PARTS).astype(int) + rows[:, None, None] * (PARTS + 1)
+    numbers = np.floor(quarters + 1 / QUARTER)  # a note that is a tick early is in the next quarter too
+    is_first = np.ones((len(sixteenths), len(LATE), len(times) + 1), bool)
+    is_first[:, :, 1:-1] = numbers[:, :, 1:] != numbers[:, :, :-1]
+    return places, is_first
