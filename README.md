@@ -20,8 +20,6 @@ It'll tell you if it can't do your song. The usual reasons:
 - It's from a PAL console.
 - It's too big for the SNES's sound memory.
 
-A few rarer tricks of the FM chip don't work either.
-
 I've only tried it on ToeJam & Earl so far, so expect some surprises with other games.
 
 ## How the code is laid out
