@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
+from functools import cache
 from itertools import product
 
 import numpy as np
@@ -229,6 +230,7 @@ def _nearest_volume(full_scale: float, pan: int = PAN_CENTER) -> int:
     return min(range(1, LOUDEST + 1), key=lambda volume: abs(math.log(_full_scale(volume, pan) / full_scale)))
 
 
+@cache
 def _full_scale(volume: int, pan: int = PAN_CENTER) -> float:
     """The sample value that plays at full scale, with the driver's rounding."""
     level = (VELOCITY * min(volume, HIGHEST_VOLUME) >> 8) * SONG_VOLUME >> 8
@@ -264,9 +266,18 @@ def _resampled(wave: np.ndarray, rate: float, count: int) -> np.ndarray:
     fine_rate = SNES_RATE * UPSAMPLING
     fine = ss.resample_poly(wave, UPSAMPLING, 1)
     if rate < SNES_RATE:
-        fine = ss.sosfiltfilt(ss.butter(10, CUTOFF * rate, fs=fine_rate, output="sos"), fine)
+        fine = ss.sosfiltfilt(_without_highs(rate), fine)
     positions = np.arange(count, dtype=float) * fine_rate / rate  # as integers, these can get too big
-    return np.interp(positions, np.arange(len(fine)), fine)
+    positions = np.minimum(positions, len(fine) - 1)
+    before = positions.astype(int)
+    after = np.minimum(before + 1, len(fine) - 1)
+    return (fine[after] - fine[before]) * (positions - before) + fine[before]
+
+
+@cache
+def _without_highs(rate: float) -> np.ndarray:
+    """The filter that leaves out what a sample with this rate can't hold."""
+    return ss.butter(10, CUTOFF * rate, fs=SNES_RATE * UPSAMPLING, output="sos")
 
 
 def _best_loop(wave: np.ndarray, length: int, longest: float, rate: float, starts: np.ndarray) -> tuple[int, int]:
@@ -278,20 +289,20 @@ def _best_loop(wave: np.ndarray, length: int, longest: float, rate: float, start
     options = []
     for seconds in np.maximum(starts[starts < longest - AFTER_LOOP_START], length / rate):
         start = round(seconds * rate / BLOCK) * BLOCK
-        looped_part = power[:, round(seconds / STEP):]
-        options += [(start, _loop_error(looped_part, sustain_rate), sustain_rate)
-                    for sustain_rate in SUSTAIN_RATES]
+        errors = _loop_errors(power[:, round(seconds / STEP):])
+        options += [(start, error, sustain_rate) for sustain_rate, error in zip(SUSTAIN_RATES, errors)]
     least_error = min(error for _, error, _ in options)
     start, _, sustain_rate = min(option for option in options if option[1] <= least_error + LOOP_SLACK)
     return start, sustain_rate
 
 
-def _loop_error(power: np.ndarray, sustain_rate: int) -> float:
-    """How many dB a loop that fades this fast is off on average. Louder parts count more."""
+def _loop_errors(power: np.ndarray) -> list[float]:
+    """How many dB a loop is off on average with each of the sustain rates. Louder parts count more."""
     level = 10 * np.log10(power)
     time = np.arange(power.shape[1]) * STEP
-    off = level - level[:, :1] - decibels_per_second(sustain_rate) * time
-    return float(np.sqrt((off ** 2 * power).sum() / power.sum()))
+    fades = np.multiply.outer([decibels_per_second(rate) for rate in SUSTAIN_RATES], time)
+    off = level - level[:, :1] - fades[:, None]
+    return np.sqrt((off ** 2 * power).sum(axis=(1, 2)) / power.sum()).tolist()
 
 
 def _faded(envelope: Envelope, seconds: np.ndarray) -> np.ndarray:

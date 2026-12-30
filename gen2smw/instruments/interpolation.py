@@ -32,7 +32,13 @@ def play(samples: np.ndarray, places: np.ndarray) -> np.ndarray:
 
 def dulled(frequencies: np.ndarray) -> np.ndarray:
     """How much is left of these frequencies, which are shares of the sample rate up to a half."""
+    return np.interp(frequencies, FREQUENCIES, LEFT)
+
+
+def _left_of(frequency: float) -> float:
     distances = np.arange(MOMENTS)[:, None] / MOMENTS - np.arange(-1, MIXED - 1)
-    some = np.linspace(0, 0.5, 51)
-    left = [(SHARES * np.cos(2 * np.pi * frequency * distances)).sum() / MOMENTS for frequency in some]
-    return np.interp(frequencies, some, left)
+    return (SHARES * np.cos(2 * np.pi * frequency * distances)).sum() / MOMENTS
+
+
+FREQUENCIES = np.linspace(0, 0.5, 51)
+LEFT = [*map(_left_of, FREQUENCIES)]
