@@ -113,6 +113,18 @@ def test_the_vibrato_of_the_chip_can_start_during_a_note() -> None:
     assert not note.changes
 
 
+def test_a_vibrato_that_is_too_fast_for_addmusick_goes_on_as_it_was() -> None:
+    commands = fm(0xB4, 0xC5) + fm(0x22, 0x0B) + KEY_ON + wait(1) + fm(0x22, 0x0F) + wait(1) + KEY_OFF
+    [note] = fm_notes.read(vgm.read(vgm_file(commands)))
+    assert (note.vibrato.hz, note.later_vibratos) == (ym2612.VIBRATO_SPEEDS[3], ())
+
+
+def test_notes_of_an_instrument_share_a_vibrato_if_the_speed_is_nearly_the_same() -> None:
+    commands = fm(0xB4, 0xC5) + b"".join(fm(0x22, lfo) + KEY_ON + wait(1) + KEY_OFF for lfo in (0x0C, 0x0B, 0x0B, 0x0D))
+    notes = fm_notes.read(vgm.read(vgm_file(commands)))
+    assert [note.lfo for note in notes] == [0x0B, 0x0B, 0x0B, 0x0D]
+
+
 def test_a_part_of_a_note_starts_with_what_the_note_has_there() -> None:
     note = held_note(SOFTER + fm(0xB4, 0x80), SOFTEST)
     part = note.part(note.start + HALF, note.end, note.attenuation)

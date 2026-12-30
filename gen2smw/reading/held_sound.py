@@ -83,15 +83,32 @@ def chip_vibrato(patch: Patch, lfo: int) -> Vibrato | None:
     return Vibrato(hz, depth, 0.5 / hz)  # AddmusicK's starts by going up, and this one doesn't
 
 
+def is_too_fast(lfo: int) -> bool:
+    """Whether the LFO is on, but so fast that you can't hear it as vibrato."""
+    return bool(lfo & ym2612.LFO_ON) and lfo & 7 >= len(ym2612.VIBRATO_SPEEDS)
+
+
+def playable_lfo(patch: Patch, lfo: int, slower: int) -> int:
+    """The LFO for a voice's vibrato. AddmusicK can't play one that is too fast, so then it's the last `slower` one.
+
+    All voices share the LFO, so some games speed it up for one of them, and the others only shake faster for a moment.
+    """
+    return slower if slower and is_too_fast(lfo) and not _tremolo_hz(patch, lfo) else lfo
+
+
+def is_like(patch: Patch, lfo: int, other: int) -> bool:
+    """Whether you can't tell two LFOs apart in a voice."""
+    is_other_tremolo = _is_further(_tremolo_hz(patch, lfo), _tremolo_hz(patch, other), SAME_SPEED)
+    return not is_other_tremolo and not _are_different(chip_vibrato(patch, lfo), chip_vibrato(patch, other))
+
+
 def read_held_sound(states: list[State], end: int) -> HeldSound:
     """Everything about a note with these states but its pitch. It's silent if it never sounds."""
     pressed = states[0].time
     while len(states) > 1 and states[1].time - pressed < UNHEARD:
         now = states[1]._replace(time=pressed, struck=0)
-        before = now._replace(lfo=states[0].lfo)
-        is_same = not _are_different(*(chip_vibrato(state.patch, state.lfo) for state in (before, now))
-                                     ) and not _has_other_tremolo(before, now)
-        states = [before if is_same else now, *states[2:]]
+        is_same = is_like(now.patch, states[0].lfo, now.lfo)
+        states = [now._replace(lfo=states[0].lfo) if is_same else now, *states[2:]]
     heard = [index for index, state in enumerate(states) if not state.is_silent]
     if len(states) == 1 or not heard:
         _, patch, attenuation, lfo, speakers, _, operator_pitches, _ = states[0]

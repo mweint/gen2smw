@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from itertools import accumulate, pairwise, product
 from typing import NamedTuple
@@ -16,7 +17,10 @@ from gen2smw.reading.held_sound import (
     State,
     Volumes,
     chip_vibrato,
+    is_like,
+    is_too_fast,
     moved_pitch,
+    playable_lfo,
     read_held_sound,
 )
 from gen2smw.reading.sn76489 import SquarePatch
@@ -189,7 +193,20 @@ def read(log: Log) -> list[Note]:
         if is_heard and next_start.get(note.voice, math.inf) - note.start >= UNHEARD:
             heard.append(note)
         next_start[note.voice] = note.start
-    return heard[::-1]
+    return _with_usual_lfos(heard[::-1])
+
+
+def _with_usual_lfos(notes: list[Note]) -> list[Note]:
+    """The same notes, with the most common LFO for their instrument unless you can hear the difference."""
+    times: dict[Patch, Counter[int]] = {}
+    for note in notes:
+        times.setdefault(note.patch, Counter())[note.lfo] += 1
+    usual: dict[tuple[Patch, int], int] = {}
+    for patch, lfos in times.items():
+        for lfo, _ in lfos.most_common():
+            usual[patch, lfo] = next((other for other in lfos if usual.get((patch, other)) == other
+                                      and is_like(patch, lfo, other)), lfo)
+    return [replace(note, lfo=usual[note.patch, note.lfo]) for note in notes]
 
 
 @dataclass
@@ -238,6 +255,7 @@ class _Chip:
         # The operators of SPECIAL_VOICE that can play notes of their own, in any algorithm
         self._parts = [_Voice(SPECIAL_VOICE, operators) for operators in
                        dict.fromkeys(part for parts in ym2612.APART.values() for part in parts)]
+        self._slower_lfo = 0  # the last one that wasn't too fast to hear as vibrato
         self._drums_on = False  # whether voice 6 is playing drums
         self._covered = False  # whether a held note is waiting under them
         self._uncovered_at = -1  # when one last came back
@@ -273,6 +291,7 @@ class _Chip:
         match register:
             case ym2612.LFO:
                 self._write(time, [*self._voices, *self._parts], 0, register, value)
+                self._slower_lfo = self._slower_lfo if is_too_fast(value) else value
             case ym2612.KEY:
                 self._press_or_release(time, value)
             case ym2612.DAC_ON:
@@ -422,8 +441,8 @@ class _Chip:
         if operator_pitches:
             patch = replace(patch, apart=ym2612.semitones_apart(operator_pitches, pitch))
         speakers = ym2612.read_speakers(registers[ym2612.PANNING + place])
-        return State(time, patch, attenuation, self._registers[0][ym2612.LFO], speakers, pitch[1], operator_pitches,
-                     voice.held.struck)
+        lfo = playable_lfo(patch, self._registers[0][ym2612.LFO], self._slower_lfo)
+        return State(time, patch, attenuation, lfo, speakers, pitch[1], operator_pitches, voice.held.struck)
 
     def _touch(self, voice: _Voice, time: int) -> None:
         """Get ready to change a register of a voice. Call this before.
