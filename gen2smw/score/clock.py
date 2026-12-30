@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 from itertools import groupby, pairwise
 from typing import NamedTuple
 
@@ -92,13 +93,20 @@ def find_clock(song: Song, played: Played) -> Clock:
     If it has none, it gets a steady one that suits it best, without a beat. Every note is within a frame of some tick
     anyway.
     """
-    frame = song.frame / vgm.RATE
-    starts = np.sort([sound.start for sounds in played.values() for sound, _ in sounds if is_struck(sound)]) / song.frame
-    length = None if song.loop is None else (song.seconds - song.loop) / frame
+    starts = sorted(sound.start for sounds in played.values() for sound, _ in sounds if is_struck(sound))
+    loop = (0.0, None) if song.loop is None else (song.loop, song.seconds - song.loop)
+    return _find_clock(tuple(starts), *loop, song.frame)
+
+
+@cache  # because a song is written again if its samples don't fit
+def _find_clock(starts: tuple[int, ...], loop: float, length: float | None, frame: int) -> Clock:
+    """The clock for notes that start at these log steps. The `loop` and its `length` are in seconds."""
+    starts, frame = np.array(starts) / frame, frame / vgm.RATE
+    length = None if length is None else length / frame
     steady, share = _steady_clock(starts, length, frame)
     if share == 1 and len(starts) >= FEW:
         return steady
-    tempos, again = _tempos(starts, length, (song.loop or 0) / frame)
+    tempos, again = _tempos(starts, length, loop / frame)
     if len(tempos) < 2 or _share_that_fits(tempos, starts[-1] if length is None else again + length) < MOST:
         return steady
     good = [tempo.sixteenth for tempo in tempos if tempo.fit >= LIKELY]
