@@ -95,10 +95,12 @@ def test_the_emulator_gets_all_notes_before_a_note(monkeypatch: pytest.MonkeyPat
         return JsBuffer(np.zeros(2 * length))
 
     monkeypatch.setattr(gme, "render", render)
-    render_note(replace(NOTE, before=Before(2, 0.5, earlier=Before(1, 0.25))), held=0.5, seconds=1)
+    other = replace(PATCH, algorithm=7, feedback=2)
+    render_note(replace(NOTE, before=Before(2, 0.5, earlier=Before(1, 0.25, other))), held=0.5, seconds=1)
     notes = fm_notes.read(vgm.read(sent[0]))
     assert [round(note.start / vgm.RATE, 2) for note in notes] == [0, 1.25, 3.75]
     assert [round(note.end / vgm.RATE, 2) for note in notes] == [1, 3.25, 4.25]
+    assert [note.patch.algorithm for note in notes] == [7, PATCH.algorithm, PATCH.algorithm]
 
 
 def test_the_emulator_gets_the_changes_of_a_note(monkeypatch: pytest.MonkeyPatch) -> None:

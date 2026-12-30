@@ -450,6 +450,8 @@ def test_a_slow_attack_that_starts_too_soon_after_another_note_is_missing(monkey
     notes = [replace(NOTE, patch=slow, start=round(start * RATE), end=round((start + 0.5) * RATE))
              for start in (0, 0.5, 1, 1.5, 3)]
     assert [bool(note.before) for note in carried.carry_over({0: notes})[0]] == [False, True, True, True, False]
+    after_another = carried.carry_over({0: [NOTE, moved(notes[0], NOTE.end)]})[0][1]
+    assert after_another.before.patch == NOTE.patch
 
 
 def crawling(note: Note, held: float, seconds: float) -> np.ndarray:
@@ -468,6 +470,9 @@ def test_what_was_before_a_note_that_gets_loud_very_slowly_knows_what_was_before
     pairs = dict(zip(notes[1:], notes))
     assert carried._before(notes[1], pairs) == Before(10.24, 0)
     assert carried._before(notes[2], pairs) == Before(5.12, 0, earlier=Before(10.24, 0))
+    other = replace(notes[1], patch=replace(CRAWLS, algorithm=7))
+    assert carried._before(notes[2], {notes[2]: other, other: notes[0]}) == Before(
+        5.12, 0, other.patch, earlier=Before(10.24, 0, CRAWLS))
 
 
 def test_what_was_before_a_note_that_gets_loud_very_slowly_counts_for_seconds(monkeypatch: pytest.MonkeyPatch) -> None:

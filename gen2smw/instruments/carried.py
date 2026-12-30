@@ -24,7 +24,7 @@ from gen2smw.reading.song import Sound, Voices
 from gen2smw.reading.vgm import RATE
 from gen2smw.reading.ym2612 import Patch
 
-CLEARLY_DIFFERENT = 6  # dB that the usual note of a patch has to be off for this to be worth another sample
+CLEARLY_DIFFERENT = 6  # dB that the usual note of a patch has to be off after another for this to be worth a sample
 DIFFERENT = 5  # dB that each note may be off then
 STARTING, CRAWLING = 0.2, 2.56  # seconds of a note to compare, and of one that gets loud very slowly
 SHORTEST, STEP, LONGEST = 0.02, 2, 1.28  # seconds are rounded to SHORTEST or a STEP times as long, up to LONGEST
@@ -48,8 +48,12 @@ def carry_over(voices: Voices) -> Voices:
 
 
 def _may_go_on(earlier: Sound, note: Sound) -> bool:
-    return (isinstance(earlier, Note) and isinstance(note, Note) and earlier.patch == note.patch
-            and not isinstance(note.patch, SquarePatch) and note.patch.has_slow_attack)
+    if not isinstance(earlier, Note) or not isinstance(note, Note):
+        return False
+    if isinstance(earlier.patch, SquarePatch) or isinstance(note.patch, SquarePatch):
+        return False
+    has_one_pitch = not earlier.patch.apart and not note.patch.apart
+    return note.patch.has_slow_attack and (earlier.patch == note.patch or has_one_pitch)
 
 
 def _before(note: Note, pairs: dict[Note, Note]) -> Before:
@@ -59,9 +63,11 @@ def _before(note: Note, pairs: dict[Note, Note]) -> Before:
     """
     earlier, longest = pairs[note], _limits(note)[1]
     before = Before(rounded((earlier.end - earlier.start) / RATE, longest),
-                    rounded((note.start - earlier.end) / RATE, longest))
+                    rounded((note.start - earlier.end) / RATE, longest),
+                    earlier.patch if earlier.patch != note.patch else None)
     if note.patch.crawls and earlier in pairs:
-        return before._replace(earlier=_before(earlier, {earlier: pairs[earlier]}))
+        first = _before(earlier, {earlier: pairs[earlier]})
+        return before._replace(earlier=first._replace(patch=first.patch or before.patch))
     return before
 
 
@@ -87,20 +93,21 @@ def rounded(seconds: float, longest: float = LONGEST) -> float:
 
 def _alike(starts: Iterable[_Start]) -> dict[_Start, Before | None]:
     """What to play before each start: the same for as many as possible, and nothing if you hardly hear it."""
-    by_patch: dict[Patch, Counter[_Start]] = {}
+    by_patches: dict[tuple[Patch, Patch | None], Counter[_Start]] = {}  # its own, and the one before
     for start in starts:
-        by_patch.setdefault(start.note.patch, Counter())[start] += 1
-    alike = {}
-    for same_patch in by_patch.values():
-        options: list[Before | None] = [None]
-        if median(_apart(start, None) for start in same_patch.elements()) <= CLEARLY_DIFFERENT:
-            alike |= dict.fromkeys(same_patch)
+        by_patches.setdefault((start.note.patch, start.before.patch), Counter())[start] += 1
+    alike: dict[_Start, Before | None] = {}
+    options: dict[Patch, list[Before | None]] = {}
+    for (patch, _), same_patches in by_patches.items():
+        if median(_apart(start, None) for start in same_patches.elements()) <= CLEARLY_DIFFERENT:
+            alike |= dict.fromkeys(same_patches)
             continue
-        for start, _ in same_patch.most_common():
-            alike[start] = min(options, key=lambda before: _apart(start, before))
+        known = options.setdefault(patch, [None])
+        for start, _ in same_patches.most_common():
+            alike[start] = min(known, key=lambda before: _apart(start, before))
             if _apart(start, alike[start]) > DIFFERENT:
                 alike[start] = start.before
-                options.append(start.before)
+                known.append(start.before)
     return alike
 
 

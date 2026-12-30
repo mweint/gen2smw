@@ -32,10 +32,11 @@ PART_VOICES = 10, 11, 12  # for operators of SPECIAL_VOICE that play notes of th
 
 
 class Before(NamedTuple):
-    """An earlier note with the same patch, whose envelopes haven't ended when a note starts. They go on from there."""
+    """An earlier note whose envelopes haven't ended when a note starts. They go on from there."""
 
     held: float  # seconds
     released: float  # seconds from letting it go until the next note
+    patch: Patch | None = None  # if it isn't the note's
     earlier: Before | None = None  # what was before that one, if it gets loud so slowly that you hear that too
 
     @property

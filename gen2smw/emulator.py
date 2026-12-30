@@ -72,16 +72,15 @@ def render_note(note: Note, held: float, seconds: float) -> np.ndarray:
     """
     voice = ym2612.SPECIAL_VOICE if any(sound.operator_pitches for sound in note.instruments) else 0
     parts = _parts(note, voice)
-    first = parts[0]
-    on, off = (ym2612.KEY, first.started << 4 | voice), (ym2612.KEY, voice)
-    if note.patch.is_timed:
-        on, off = (ym2612.VOICE_3_MODE, ym2612.TIMED_MODE | ym2612.TIMER_ON), (ym2612.VOICE_3_MODE, 0)
-    commands = [Command(0, 0, register, value) for register, value in [*first.settings.items(), *first.pitches, on]]
-    pressed = 0
+    off = (ym2612.VOICE_3_MODE, 0) if note.patch.is_timed else (ym2612.KEY, voice)
+    commands, pressed = [], 0
     for before in note.before.notes if note.before else ():
+        earlier = _parts(replace(note, patch=before.patch, changes=()), voice)[0] if before.patch else parts[0]
+        commands += [Command(pressed, 0, register, value) for register, value in earlier.start]
         let_go = pressed + round(before.held * vgm.RATE)
         pressed = let_go + round(before.released * vgm.RATE)
-        commands += [Command(let_go, 0, *off), Command(pressed, 0, *on)]
+        commands.append(Command(let_go, 0, *off))
+    commands += [Command(pressed, 0, register, value) for register, value in parts[0].start]
     commands += [Command(pressed + part.after, 0, register, value)
                  for before, part in pairwise(parts) for register, value in part.writes_after(before)]
     start = pressed + note.since
@@ -100,6 +99,17 @@ class _Part(NamedTuple):
     pitches: list[tuple[int, int]]
     started: int  # the operators that are on, as the bits in KEY
     struck: int  # and those that start again
+    is_timed: bool
+
+    @property
+    def start(self) -> Iterator[tuple[int, int]]:
+        """The registers and values that start a note with it."""
+        yield from self.settings.items()
+        yield from self.pitches
+        if self.is_timed:
+            yield ym2612.VOICE_3_MODE, ym2612.TIMED_MODE | ym2612.TIMER_ON
+        else:
+            yield ym2612.KEY, self.started << 4 | self.settings[ym2612.KEY]
 
     def writes_after(self, before: _Part) -> Iterator[tuple[int, int]]:
         """The registers and values that change."""
@@ -128,7 +138,8 @@ def _parts(note: Note, voice: int) -> list[_Part]:
             **dict(ym2612.patch_writes(sound.patch, note.attenuation + sound.softer, voice)),
         }
         pitches = _pitch_writes(sound, (octave, hz), hz / note.hz, voice)
-        parts.append(_Part(after, settings, pitches, sound.patch.started, sound.struck if after in changes else 0))
+        struck = sound.struck if after in changes else 0
+        parts.append(_Part(after, settings, pitches, sound.patch.started, struck, sound.patch.is_timed))
     return parts
 
 
