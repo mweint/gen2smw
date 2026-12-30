@@ -215,6 +215,31 @@ def test_the_square_wave_chip_can_play_drums(voices: int, skips_repeats: bool) -
     assert alike > 0.9
 
 
+@pytest.mark.parametrize("skips_repeats", [False, True])
+def test_square_wave_drums_are_recognized_though_the_game_is_not_always_on_time(skips_repeats: bool) -> None:
+    """Some hits also lack a sample. Without repeats, only the time shows how many samples there are."""
+    rng = np.random.default_rng(1)
+    volumes = 10 ** (-0.1 * np.arange(15))
+    events, starts, now, last = [(0, bytes((0x50, 0x80, 0x50, 0)))], [], 0.0, -1
+    for place, number in enumerate(PATTERN * 2):
+        starts.append(now)
+        for sample, value in enumerate(DRUMS[number][:900]):
+            volume = int(abs(volumes - value / 255).argmin())
+            is_missing = place % 3 == 0 and sample == 300
+            if not is_missing and (volume != last or not skips_repeats):
+                events.append((now, bytes((0x50, 0x90 | volume))))
+                last = volume
+            now += rng.choice([3, 4, 5, 20], p=[0.2, 0.5, 0.29, 0.01]) / RATE
+    found = read(timed(events, now))
+    assert [hit.start / RATE for hit in found.hits] == pytest.approx(starts, abs=0.003)
+    assert len(found.drums) == len(set(zip(PATTERN * 2, (hit.drum for hit in found.hits)))) == 3
+    assert not any(hit.later_speeds for hit in found.hits)
+
+
+def test_a_stray_write_is_not_a_drum() -> None:
+    assert read(timed([(number / 100, fm(0x2A, 100 + number % 3 * 20)) for number in range(5)], 1)).hits == ()
+
+
 def test_a_stream_can_play_drums_on_the_square_wave_chip() -> None:
     volumes = np.clip(-10 * np.log10(np.maximum(np.frombuffer(DRUMS[2], np.uint8), 1) / 255), 0, 15).astype(np.uint8)
     stream = b"\x90\x00\x00\x00\x90\x91\x00\x00\x01\x00" + speed(HZ)

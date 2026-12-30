@@ -14,9 +14,10 @@ import numpy as np
 from gen2smw.reading import sn76489
 from gen2smw.reading.sn76489 import SILENT, STEP, VOICES, VOLUME
 from gen2smw.reading.vgm import SQUARE, UNHEARD, Log, Run
-from gen2smw.reading.written import SINGLES, STILL, find_hits, leaves_out_repeats
+from gen2smw.reading.written import STILL, find_hits, leaves_out_repeats
 
 SAMPLE_CHANGES = 8  # if there are more changes of volume than this within UNHEARD, it's a drum sample
+SINGLES = 0.1  # at least this share of the writes come one sample after the last, even if a file leaves some out
 SILENCE, FURTHEST = 128, 127  # how samples count: the middle, and how far they can be from it
 
 
