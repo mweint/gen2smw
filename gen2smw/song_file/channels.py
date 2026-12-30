@@ -18,11 +18,11 @@ from gen2smw.song_file.notes import BEND, LEGATO, NoteWriter, move_channel
 from gen2smw.song_file.song_facts import Manner, NamedSettings, Preset, SongFacts
 
 SPELLED_OUT = 1  # times that an instrument without a name can be set
-IS_LATE = "r=1 ; a tick late, so that AddmusicK has time to start all notes"
+IS_LATE = "r={} ; a bit late, so that AddmusicK has time to start all notes"
 
 
-def write_channels(song: SongFacts, late: set[int]) -> tuple[list[list[str]], dict[str, str]]:
-    """The lines of every channel, and what the words in them stand for. Some channels start late.
+def write_channels(song: SongFacts, late: list[int]) -> tuple[list[list[str]], dict[str, str]]:
+    """The lines of every channel, and what the words in them stand for. Some channels start a few ticks `late`.
 
     If every instrument is only set once, its commands are right there, without a name.
 
@@ -42,10 +42,10 @@ def write_channels(song: SongFacts, late: set[int]) -> tuple[list[list[str]], di
     return [[names.sub(lambda name: words[name[0]], line) for line in lines] for lines in channels], {}
 
 
-def _write_all(song: SongFacts, settings: list[NamedSettings], late: set[int]) -> tuple[list[list[str]], list[Event]]:
+def _write_all(song: SongFacts, settings: list[NamedSettings], late: list[int]) -> tuple[list[list[str]], list[Event]]:
     """The lines of every channel, and the notes that come right after an instrument's name."""
     written_labels: dict[str, _Needed] = {}
-    writers = [_ChannelWriter(song, settings, written_labels, number, number in late)
+    writers = [_ChannelWriter(song, settings, written_labels, number, late[number])
                for number in range(len(song.channels))]
     channels = [writer.write() for writer in writers]
     return channels, [event for writer in writers for event in writer.notes.named]
@@ -62,12 +62,12 @@ class _ChannelWriter:
     """Writes one channel. `written_labels` is for all channels. It has the phrases that are written so far."""
 
     def __init__(self, song: SongFacts, settings: list[NamedSettings], written_labels: dict[str, _Needed],
-                 number: int, is_late: bool) -> None:
+                 number: int, late: int) -> None:
         self.song = song
         self.settings = settings
         self.written_labels = written_labels
         self.number = number
-        self.is_late = is_late
+        self.late = late  # ticks
         self.parts = song.channels[number]
         self.state = ChannelState(song, self.parts)
         self.notes = NoteWriter(song, settings, self.state, self.parts)
@@ -76,7 +76,7 @@ class _ChannelWriter:
     def write(self) -> list[str]:
         """The / is where the song loops to: on its own after an intro, or else at the end of the opening line."""
         intro, loop = self.song.intro_and_loop(self.parts)
-        late = [IS_LATE] if self.is_late else []
+        late = [IS_LATE.format(self.late)] if self.late else []
         lines = [" ".join([self._opening_line(), *(late if not loop else [])]), ""]
         self.paragraphs = self.song.intro_paragraphs
         if intro:

@@ -1,14 +1,14 @@
-"""Find channels that have to start a tick late, so that AddmusicK has time for all of them.
+"""Find channels that have to start a bit late, so that AddmusicK has time for all of them.
 
 AddmusicK runs on the SNES's sound chip. If several channels start notes with other instruments on the same tick, that
 takes it longer than a tick. Once it's more than a tick behind, it leaves one out, and the rest of the song is late. You
-hear that if it happens again and again. If some of the channels are a tick late all the time, the work is spread over
-two ticks. That's too short to hear.
+hear that if it happens again and again. If some of the channels are one or two ticks late all the time, the work is
+spread over those. That's too short to hear.
 """
 
 from __future__ import annotations
 
-from itertools import combinations, pairwise
+from itertools import pairwise
 
 import numpy as np
 
@@ -22,27 +22,34 @@ NOTE = 0.9
 OTHER_INSTRUMENT, OTHER_VIBRATO = 1.7, 0.5
 CODE = 0.8  # that runs when a note starts
 VIBRATO, TREMOLO = 0.4, 0.35  # on every tick of a note
+LATEST = 2  # ticks
 SELDOM = 4.0  # seconds; if it's longer than that until AddmusicK leaves out the next tick, you don't hear it
 
 
-def late_channels(song: SongFacts, score: Score) -> set[int]:
-    """The fewest channels that spread the work best if they're late, or none if AddmusicK can keep up without that.
+def late_channels(song: SongFacts, score: Score) -> list[int]:
+    """How many ticks each channel has to be late, which is 0 for all of them if AddmusicK can keep up without that.
 
-    They're late in the loop of the song, or in all of a song that ends.
+    They're late in the loop of the song, or in all of a song that ends. One is always on time, so the loop doesn't get
+    longer.
     """
     tick = 1000 * tick_seconds(max([score.tempo, *(change.tempo for change in score.tempo_changes)]))
     channels = [loop or intro for intro, loop in map(song.intro_and_loop, song.channels)]
     work = [_work(song, parts) for parts in channels]
+    late = [0] * len(channels)
     if not _is_uneven(EACH_TICK + sum(work), tick):
-        return set()
+        return late
 
-    def too_much(late: tuple[int, ...]) -> int:
-        """How far it goes over a tick. Twice as much is four times as bad."""
-        shifted = EACH_TICK + sum(np.roll(ticks, number in late) for number, ticks in enumerate(work))
-        return round((np.maximum(shifted - tick, 0) ** 2).sum())
+    def behind(late: list[int]) -> float:
+        return _behind(EACH_TICK + sum(map(np.roll, work, late)), tick)
 
     able = [number for number, parts in enumerate(channels) if _can_be_late(song, parts)]
-    return set(min((late for size in range(len(able) + 1) for late in combinations(able, size)), key=too_much))
+    while True:  # as long as it helps to change one more channel
+        others = [other for number in able for ticks in range(LATEST + 1)
+                  if not all(other := [*late[:number], ticks, *late[number + 1:]])]
+        best = min(others, key=behind, default=late)
+        if behind(best) >= behind(late):
+            return late
+        late = best
 
 
 def _work(song: SongFacts, parts: Parts) -> np.ndarray:
@@ -62,6 +69,13 @@ def _work(song: SongFacts, parts: Parts) -> np.ndarray:
             before = song.preset_after(step.event)
         start = end
     return work
+
+
+def _behind(work: np.ndarray, tick: float) -> float:
+    """How far AddmusicK would be more than a tick behind, for all ticks together, if it never left one out."""
+    too_much = np.cumsum(work - tick)
+    behind = too_much - np.minimum(np.minimum.accumulate(too_much), 0)
+    return np.maximum(behind - tick, 0).sum()
 
 
 def _is_uneven(work: np.ndarray, tick: float) -> bool:

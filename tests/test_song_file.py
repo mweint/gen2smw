@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from itertools import accumulate, zip_longest
 
@@ -526,10 +527,10 @@ def song_of_six(tempo: int, change: int) -> str:
     return write_song_file(Tags(), "folder", score, find_loops(score), [replace(ONE, release=17), TWO], ["one", "two"])
 
 
-def test_half_of_the_channels_are_late_if_addmusick_cannot_start_all_notes_at_once() -> None:
-    late = "/ r=1 ; a tick late, so that AddmusicK has time to start all notes\n"
-    assert song_of_six(tempo=61, change=48).count(late) == 3
-    assert late not in song_of_six(tempo=30, change=48)
+def test_some_channels_are_late_if_addmusick_cannot_start_all_notes_at_once() -> None:
+    fast, slow = (re.findall("/ r=(.) ; a bit late, so that AddmusicK has time to start all notes\n", text)
+                  for text in (song_of_six(tempo=61, change=48), song_of_six(tempo=30, change=48)))
+    assert (sorted(fast), slow) == (["1", "1", "2"], [])
 
 
 def test_a_channel_that_holds_a_note_where_the_song_loops_is_not_late() -> None:
@@ -538,5 +539,5 @@ def test_a_channel_that_holds_a_note_where_the_song_loops_is_not_late() -> None:
             for number in range(2, 8)}
     score = Score(BAR, BAR // 4, 2, 61, held | busy)
     text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE, TWO], ["one", "two"])
-    late = [line for line in text.splitlines() if "r=1 ;" in line]
+    late = [line for line in text.splitlines() if "a bit late" in line]
     assert late and not any(line.startswith(("#0", "#1")) for line in late)
