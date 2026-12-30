@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import replace
 from itertools import takewhile
@@ -37,7 +38,8 @@ def write_channels(song: SongFacts, late: set[int]) -> tuple[list[list[str]], di
     words = definitions(song, settings)
     if has_names:
         return channels, words
-    return [[" ".join(words.get(word, word) for word in line.split(" ")) for line in lines] for lines in channels], {}
+    names = re.compile(rf"\b(?:{'|'.join(words)})\b")  # one can come right after a bracket
+    return [[names.sub(lambda name: words[name[0]], line) for line in lines] for lines in channels], {}
 
 
 def _write_all(song: SongFacts, settings: list[NamedSettings], late: set[int]) -> tuple[list[list[str]], list[Event]]:

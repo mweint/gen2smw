@@ -12,6 +12,7 @@ from typing import TypeVar
 from gen2smw.instruments.instrument import Instrument, Played
 from gen2smw.instruments.sample import decibels_per_second
 from gen2smw.reading import vgm
+from gen2smw.reading.drums import Hit
 from gen2smw.reading.song import Song, Sound
 from gen2smw.score.bars import find_meter, find_pickup
 from gen2smw.score.beat import FRAME_SECONDS, place_sounds
@@ -161,7 +162,7 @@ def _placed_notes(sounds: list[PlacedSound], instruments: list[Instrument], tuni
             if bend and clock.stretch_at(placed.start + len(bend.path) - 1).tick != tick:
                 raise ValueError(f"channel {channel + 1} bends a note while the tempo changes, which isn't supported")
             wanted = (instrument.let_go(sound) - sound.start) / vgm.RATE + FIRST_LATE * (placed.start == 0)
-            lasts = instrument.lasts(pitch)
+            lasts = instrument.lasts(min(bend.path) if bend and isinstance(sound, Hit) else pitch)
             vibrato, vibrato_changes = vibratos(sound, instrument, tuning, tick)
             ticks = partial(clock.ticks, placed.start)
             sides = side_changes(sound, ticks)

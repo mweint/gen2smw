@@ -72,9 +72,9 @@ def test_noise_can_follow_the_third_square_wave() -> None:
     assert (note.patch.waveform, note.hz) == (Waveform.NOISE, CLOCK / 32 / 100 / 16)
 
 
-def test_a_drum_sample_is_refused() -> None:
+def test_a_sample_that_a_note_plays_with_its_volume_is_refused() -> None:
     sample = b"".join(write(0x90 | step) + b"\x74" for step in [0, 8] * 50)
-    with pytest.raises(ValueError, match="plays a drum sample at 0.00 s"):
+    with pytest.raises(ValueError, match="with the volume of a note at 0.00 s"):
         notes(pitch(TONE_1, C5) + sample)
 
 

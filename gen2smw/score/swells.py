@@ -13,6 +13,7 @@ import numpy as np
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.reading import vgm
 from gen2smw.reading.fm_notes import Note
+from gen2smw.reading.held_sound import Volumes
 from gen2smw.reading.song import Sound
 from gen2smw.reading.ym2612 import ATTENUATION_STEP, SILENT_ATTENUATION
 from gen2smw.score.beat import FRAME_SECONDS
@@ -32,26 +33,25 @@ Ticks = Callable[[float], float]  # how many there are in so many seconds from t
 
 def side_changes(sound: Sound, ticks: Ticks) -> tuple[SideChange, ...]:
     """When a sound goes to other speakers."""
-    if not isinstance(sound, Note):
-        return ()
     changes = {}
     for after, speakers in sound.sides[1:]:
         at = ticks(after / vgm.RATE)
         on_64th = round(at / SIXTY_FOURTH) * SIXTY_FOURTH
-        changes[on_64th if abs(on_64th - at) <= ticks(FRAME_SECONDS) else round(at)] = speakers
-    return tuple(SideChange(at, speakers) for at, speakers in changes.items() if at > 0)
+        changes[max(on_64th if abs(on_64th - at) <= ticks(FRAME_SECONDS) else round(at), 1)] = speakers
+    return tuple(SideChange(at, speakers) for at, speakers in changes.items())
 
 
 def loudness(sound: Sound, instrument: Instrument, sides: tuple[SideChange, ...], ticks: Ticks,
              room: float) -> Loudness | None:
     """How loud a sound has to be on each of up to `room` ticks, if its instrument doesn't do that by itself."""
-    if not isinstance(sound, Note) or not (sound.volumes or sides or instrument.correction):
+    volumes = sound.volumes if isinstance(sound, Note) else ()
+    if not (volumes or sides or instrument.correction):
         return None
     length = max(min(room, math.ceil(ticks((sound.end - sound.start) / vgm.RATE))), 1)
     frame = ticks(FRAME_SECONDS)
     # In the middle of each tick, and from a frame before it to a frame after it
     moments = np.arange(length) + np.array([0.5, *np.linspace(-frame, 1 + frame, MOMENTS)])[:, None]
-    softer = _softer(sound, instrument, ticks, moments.clip(0, length))
+    softer = _softer(volumes, instrument, ticks, moments.clip(0, length))
     faintest = softer.min() + FAINTEST
     on_time, softest, loudest = softer[0], softer.max(axis=0), softer.min(axis=0)
     usual = np.full(length, float(instrument.volume))
@@ -63,9 +63,9 @@ def loudness(sound: Sound, instrument: Instrument, sides: tuple[SideChange, ...]
     return Loudness(path, low, high, frozenset([0, *(side.at for side in sides)]))
 
 
-def _softer(note: Note, instrument: Instrument, ticks: Ticks, moments: np.ndarray) -> np.ndarray:
+def _softer(volumes: Volumes, instrument: Instrument, ticks: Ticks, moments: np.ndarray) -> np.ndarray:
     """How many dB softer a note is than its loudest at some moments, in ticks."""
-    volumes = note.volumes or ((0, 0),)
+    volumes = volumes or ((0, 0),)
     starts = np.array([ticks(after / vgm.RATE) for after, _ in volumes])
     softer = np.array([ATTENUATION_STEP * steps if steps < SILENT_ATTENUATION else math.inf for _, steps in volumes])
     in_game = softer[np.searchsorted(starts, moments, "right").clip(1) - 1]

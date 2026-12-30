@@ -51,7 +51,7 @@ def combine_voices(played: Played, instruments: list[Instrument], loop: range | 
 def fades_at(sound: Sound, instrument: Instrument) -> float:
     """The log step from where you don't hear a sound anymore, if no other in its channel cuts it off."""
     # The song can be tuned half a semitone up at most, and a lower note lasts longer.
-    pitch = hit_pitch(sound.speed) if isinstance(sound, Hit) else midi(sound.hz) - 0.5
+    pitch = hit_pitch(min(speed for _, speed in sound.speeds)) if isinstance(sound, Hit) else midi(sound.hz) - 0.5
     return min(sound.start + instrument.lasts(pitch) * vgm.RATE, instrument.silent_from(sound))
 
 

@@ -12,7 +12,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from gen2smw.emulator import SNES_RATE, render_note
+from gen2smw.emulator import SNES_RATE, render_drum, render_note
 from gen2smw.instruments import slides as volume_slides
 from gen2smw.instruments import tremolo as tremolos
 from gen2smw.instruments.brr import BLOCK
@@ -36,6 +36,7 @@ from gen2smw.instruments.sample import (
     fade_rate,
     looped,
     quieter,
+    repeated,
     whole,
 )
 from gen2smw.instruments.tremolo import Tremolo
@@ -70,7 +71,6 @@ HIGHEST_BUZZ = 5000  # Hz
 SAME_TURN = 0.01  # share that the speed of a wave may be off, because it's measured
 AFTER_CHANGE = 0.03  # seconds after the last change of a note's tone when a loop can start
 
-DRUM_LEVEL = 0.45  # volume of a full-scale drum in the emulator (measured)
 DRUM_TOP = 0.8  # highest frequency to keep in a drum / its sample rate
 
 
@@ -273,14 +273,26 @@ def drum_instrument(drum: Drum, hits: list[Hit], gain: float, top: float) -> Ins
 
     The Genesis doesn't smooth its samples, which is what makes the drums bright.
     """
-    positions = (np.arange(int(len(drum.samples) / drum.rate * SNES_RATE)) * drum.rate / SNES_RATE).astype(int)
-    wave = (np.frombuffer(drum.samples, np.uint8)[positions] / 128 - 1) * DRUM_LEVEL
-    sample = whole(wave, len(wave) / SNES_RATE, gain, min(top, DRUM_TOP * drum.rate))
-    uses = Counter(round(hit_pitch(hit.speed)) for hit in hits)
+    seconds, top = len(drum.samples) / drum.rate, min(top, DRUM_TOP * drum.rate)
+    if drum.repeats:
+        wave = render_drum(drum, times=3)
+        sample = repeated(_second_turn(wave, seconds), seconds, gain, top)
+    else:
+        wave = render_drum(drum)
+        sample = whole(wave, seconds, gain, top)
+    uses = Counter(round(hit_pitch(speed)) for hit in hits for _, speed in hit.speeds)
     rates = {pitch: sample.rate * 2 ** ((pitch - HIT_PITCH) / 12) for pitch in uses}
     multiplier, raised = tune(rates, uses, HIT_PITCH)
-    return Instrument(sample, multiplier, raised, has_one_pitch=len(uses) == 1,
-                      audible_samples=_samples_until_gone(levels(wave), sample))
+    has_one_pitch = len(uses) == 1 and not any(hit.later_speeds for hit in hits)
+    return Instrument(sample, multiplier, raised, has_one_pitch,
+                      audible_samples=math.inf if drum.repeats else _samples_until_gone(levels(wave), sample))
+
+
+def _second_turn(wave: np.ndarray, seconds: float) -> np.ndarray:
+    """One turn of a sound that repeats after so many seconds. The first one doesn't have the end of one before it."""
+    size = seconds * SNES_RATE
+    count = math.ceil(size)
+    return np.interp(size * (1 + np.arange(count) / count), np.arange(len(wave)), wave)
 
 
 def fades_out(notes: list[Note]) -> bool:

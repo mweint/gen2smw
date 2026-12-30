@@ -6,7 +6,7 @@ another place that has the same samples.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from itertools import pairwise
 
 import numpy as np
@@ -15,6 +15,8 @@ from gen2smw.reading.vgm import FRAME, PAL_FRAME, UNHEARD, Run
 
 HEAD = 64  # how much of a drum's start is enough to recognize it, in samples; the same goes for the end
 UNHEARD_SAMPLES = UNHEARD // 5  # a sample takes about five log steps
+SILENT_HEAD = 12  # a start that moves less than this is silence
+QUIETEST = 3  # what moves less than this isn't heard
 ON_FRAMES = 0.95  # 1 if all drums start at the same moment of a frame, 0 if they start at any
 
 
@@ -35,6 +37,11 @@ def steps_per_sample(run: Run) -> float:
     """How many log steps a sample takes, leaving out the moments when the game was too busy to play any."""
     steps = np.diff(run.times)
     return float(steps[steps <= 2 * np.median(steps)].mean())
+
+
+def is_heard(samples: Collection[int]) -> bool:
+    """Whether a sound is long and loud enough to hear."""
+    return len(samples) >= UNHEARD_SAMPLES and max(samples) - min(samples) >= QUIETEST
 
 
 def _on_frames(runs: list[Run]) -> bool:

@@ -72,6 +72,10 @@ class Instrument:
         """AddmusicK's v for a volume, if $FA$03 makes the loudest one possible."""
         return min(round(volume * min(HIGHEST_VOLUME / self.loudest, 1)), HIGHEST_VOLUME)
 
+    def volume_in(self, speakers: Speakers, volume: int) -> int:
+        """AddmusicK's v to play it as loud in other speakers as with this v in its own."""
+        return min(round(volume * replace(self, speakers=speakers).volume / self.volume), HIGHEST_VOLUME)
+
     @property
     def power(self) -> float:
         """How loud it is on average, in both speakers together."""

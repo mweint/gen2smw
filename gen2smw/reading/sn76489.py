@@ -88,6 +88,17 @@ def read_sound(registers: Sequence[int], voice: int) -> tuple[Waveform, float]:
     return waveform, _frequency(waveform, period)
 
 
+def standing_level(registers: Sequence[int], voice: int) -> float | None:
+    """How high a square wave stands on average if it's too fast to hear, as a share of its volume, or else None.
+
+    With the shortest periods it doesn't move at all.
+    """
+    period = registers[register_of(voice, PITCH)]
+    if _frequency(Waveform.SQUARE, period) <= HIGHEST:
+        return None
+    return 1.0 if period <= 1 else 0.5
+
+
 def is_melodic(waveform: Waveform, hz: float) -> bool:
     """Whether a sound has a pitch that the composer chose. A buzz at one of the chip's own speeds is more of a drum."""
     is_own_speed = any(abs(hz / _frequency(waveform, period) - 1) < NEAR for period in PERIODS)

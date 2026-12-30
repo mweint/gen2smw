@@ -31,16 +31,17 @@ class _SharedBend:
 def pitch_and_bend(sound: Sound, instrument: Instrument, tuning: float, tick: float,
                    room: float) -> tuple[float, Bend | None]:
     """The pitch a sound starts at, and how it bends in the `room` ticks that it has."""
-    if isinstance(sound, Hit):
-        return _rounded(hit_pitch(sound.speed)), None
-    times, pitches = _heard_pitches(sound, instrument, tuning)
+    times, pitches = _hit_pitches(sound) if isinstance(sound, Hit) else _heard_pitches(sound, instrument, tuning)
     if np.ptp(pitches) <= PITCH_TOLERANCE:
         return min(pitches, key=lambda pitch: abs(pitch - round(pitch))), None
     length = min(room, math.ceil((sound.end - sound.start) / vgm.RATE / tick))
     offsets = np.linspace(-FRAME_SECONDS, FRAME_SECONDS, 9)  # up to a frame early or late
+    if isinstance(sound, Hit):
+        # AddmusicK plays a change a tick late. You hear that if a drum goes far at once, so it can't be later.
+        offsets = offsets[offsets >= 0]
     seconds = np.arange(length) * tick + offsets[:, None]
     paths = np.array(pitches)[np.searchsorted(times, seconds, "right").clip(1) - 1]
-    on_time = paths[len(offsets) // 2]
+    on_time = paths[np.flatnonzero(offsets == 0)[0]]
     return pitches[0], Bend(on_time, paths.min(axis=0) - PITCH_TOLERANCE, paths.max(axis=0) + PITCH_TOLERANCE)
 
 
@@ -80,6 +81,12 @@ def _heard_pitches(note: Note, instrument: Instrument, tuning: float) -> tuple[n
     heard = [(time, hz) for time, hz in note.pitches if time == note.start or time < until]
     times = (np.array([time for time, _ in heard]) - note.start) / vgm.RATE
     return times, [_middle(midi(hz) - tuning, center) for _, hz in heard]
+
+
+def _hit_pitches(hit: Hit) -> tuple[np.ndarray, list[float]]:
+    """The same for a drum hit that changes its speed."""
+    times = (np.array([time for time, _ in hit.speeds]) - hit.start) / vgm.RATE
+    return times, [_rounded(hit_pitch(speed)) for _, speed in hit.speeds]
 
 
 def _middle(pitch: float, center: float) -> float:

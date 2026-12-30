@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
-import bisect
-import math
-from collections.abc import Iterable
-from dataclasses import dataclass
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, replace
 from itertools import pairwise
+from typing import NamedTuple
+
+import numpy as np
 
 from gen2smw.reading import ym2612
-from gen2smw.reading.mending import HEAD, UNHEARD_SAMPLES, mended, steps_per_sample
+from gen2smw.reading.mending import HEAD, SILENT_HEAD, UNHEARD_SAMPLES, is_heard, mended
+from gen2smw.reading.speeds import read_speeds
+from gen2smw.reading.square_samples import read_samples
 from gen2smw.reading.vgm import RATE, SAMPLE, UNHEARD, Log, Run
-from gen2smw.reading.ym2612 import Speakers
+from gen2smw.reading.written import find_hits, leaves_out_repeats
+from gen2smw.reading.ym2612 import DRUM_VOICE, Speakers
 
-SILENT_HEAD = 12  # a start that moves less than this is silence
 PIECE = 16  # how many samples to compare at once
-SPEED_SLACK = 1.05  # hits whose speeds differ less than this have the same one
+LONG_TURN = 0.1 * RATE  # a sample that repeats is a new hit each time if it's at least this long, or else a tone
+
+Panning = list[tuple[int, Speakers]]  # when the drums go to other speakers, and which
 
 
 @dataclass(frozen=True)
@@ -24,13 +30,22 @@ class Hit:
     end: int  # when the sample ends or the next hit cuts it off
     drum: int  # index into Drums.drums
     speed: float = 1.0  # compared to the drum's fastest hits
-    speakers: Speakers = Speakers.BOTH
+    speakers: Speakers = Speakers.BOTH  # at the start
+    sides: tuple[tuple[int, Speakers], ...] = ()  # if they change: how long after the start, and the first at 0
+    later_speeds: tuple[tuple[int, float], ...] = ()  # when it goes to other ones, and those
+    voice: int = DRUM_VOICE
+
+    @property
+    def speeds(self) -> tuple[tuple[int, float], ...]:
+        return (self.start, self.speed), *self.later_speeds
 
 
 @dataclass(frozen=True)
 class Drum:
     samples: bytes  # unsigned 8-bit
     rate: float  # how fast its fastest hits play them, in Hz
+    square_voices: int = 0  # how many voices of the square-wave chip play it, or 0 if it's on the FM chip
+    repeats: bool = False  # for as long as the hit
 
 
 @dataclass(frozen=True)
@@ -39,35 +54,80 @@ class Drums:
     drums: tuple[Drum, ...]
 
 
+class _Sound(NamedTuple):
+    """What a hit plays."""
+
+    samples: bytes
+    repeats: bool
+
+
 def read(log: Log) -> Drums:
     """Find every hit and the drum it plays."""
-    _check_all_are_stored(log)
-    runs = _split(mended(log.runs))
-    different, drum_of = _different_drums(runs)
-    numbers = [drum_of[bytes(run.samples)] for run in runs]
-    rates = _rates(runs, log.runs)
-    fastest = [max(rate for rate, number in zip(rates, numbers) if number == drum) for drum in range(len(different))]
-    panning = _panning(log)
-    hits = [Hit(run.start, run.end, number, rate / fastest[number], _speakers(run, panning))
-            for run, number, rate in zip(runs, numbers, rates)]
-    return Drums(tuple(hit for hit in hits if hit.speakers), tuple(map(Drum, different, fastest)))
+    panning = read_panning(log)
+    written = _written(log)
+    hits = [part for run in sorted([*_stored(log.runs), *written], key=lambda run: run.start)
+            for part in _heard_parts(run, panning)]
+    fm_hits, fm_drums = _recognized(hits, [*log.runs, *written])
+    square = read_samples(log)
+    square_hits, square_drums = _recognized(square.hits, square.hits)
+    return Drums((*(_in_speakers(hit, panning) for hit in fm_hits),
+                  *(replace(hit, drum=hit.drum + len(fm_drums), voice=square.voices[0]) for hit in square_hits)),
+                 (*fm_drums, *(replace(drum, square_voices=len(square.voices)) for drum in square_drums)))
 
 
-def _check_all_are_stored(log: Log) -> None:
-    """Refuse drums that the file has no samples for. A few samples around a stored drum are only its edges."""
-    played = [-math.inf, *(time for time, port, _, _ in log.commands if port == SAMPLE), math.inf]
+def _stored(runs: Iterable[Run]) -> list[Run]:
+    """The hits among the runs of a log."""
+    once = [run for run in runs if not _repeats(run)]
+    hits = [*_split(mended(once)), *(turn for run in runs if _repeats(run) for turn in _turns(run))]
+    return [run for run in hits if is_heard(run.samples)]
+
+
+def _repeats(run: Run) -> bool:
+    return run.turn is not None and len(run.samples) > run.turn
+
+
+def _turns(run: Run) -> list[Run]:
+    """The hits in a run that repeats."""
+    if run.times[run.turn] - run.start < LONG_TURN:
+        return [run]
+    starts = [*range(0, len(run.samples), run.turn), len(run.samples)]
+    return [run.part(first, after) for first, after in pairwise(starts)]
+
+
+def _recognized(runs: list[Run], logged: list[Run]) -> tuple[list[Hit], list[Drum]]:
+    """A hit for each run, and the drums they play. `logged` is what the runs are part of."""
+    different, numbers = _different_sounds([_Sound(bytes(run.samples[:run.turn]), run.turn is not None) for run in runs])
+    speeds = read_speeds(runs, logged)
+    fastest = [max(rate for own, number in zip(speeds, numbers) if number == drum for _, rate in own)
+               for drum in range(len(different))]
+    hits = []
+    for run, number, own in zip(runs, numbers, speeds):
+        (_, speed), *later = ((time, rate / fastest[number]) for time, rate in own)
+        hits.append(Hit(run.start, run.end, number, speed, later_speeds=tuple(later)))
+    return hits, [Drum(sound.samples, rate, repeats=sound.repeats) for sound, rate in zip(different, fastest)]
+
+
+def _written(log: Log) -> list[Run]:
+    """The hits that the file has no samples for. A few samples around a stored drum are only its edges."""
+    times, values, are_on = [], [], False
     for time, port, register, value in log.commands:
-        if (port, register) == (0, ym2612.DAC) and abs(value - 0x80) > 1:  # 0x80 is silence
-            after = bisect.bisect_left(played, time)
-            if min(time - played[after - 1], played[after] - time) > UNHEARD:
-                raise ValueError(f"the drum at {time / RATE:.2f} s isn't stored as a sample, which isn't supported")
+        if (port, register) == (0, ym2612.DAC_ON):
+            are_on = bool(value & 0x80)
+        elif (port, register) == (0, ym2612.DAC) and are_on:
+            times.append(time)
+            values.append(value)
+    stored = np.array([-RATE, *(time for time, port, _, _ in log.commands if port == SAMPLE), log.length + RATE])
+    after = np.searchsorted(stored, times)
+    is_apart = np.minimum(times - stored[after - 1], stored[after] - times) > UNHEARD
+    times, values = np.array(times, int)[is_apart], np.array(values, int)[is_apart]
+    return find_hits(times, values, leaves_out_repeats(values))
 
 
 def _split(runs: list[Run]) -> list[Run]:
     """Split runs that hold more than one hit."""
     heads = {bytes(run.samples[:HEAD]) for run in runs}
     heads = {head for head in heads if max(head) - min(head) >= SILENT_HEAD}
-    return [Run(run.position + first, run.times[first:after], run.samples[first:after])
+    return [run.part(first, after)
             for run in runs for first, after in pairwise([*_hit_starts(bytes(run.samples), heads), len(run.samples)])]
 
 
@@ -80,20 +140,21 @@ def _hit_starts(samples: bytes, heads: set[bytes]) -> list[int]:
     return starts
 
 
-def _different_drums(runs: list[Run]) -> tuple[list[bytes], dict[bytes, int]]:
-    """The samples of every drum, and the number of the drum for each hit's samples.
+def _different_sounds(sounds: list[_Sound]) -> tuple[list[_Sound], list[int]]:
+    """Those that differ, and the number of the one that each sound is.
 
     Logs often hold several copies of a drum: cut short, starting late, or with samples missing.
     Those count as the same drum.
     """
-    drums: list[bytes] = []
-    drum_of: dict[bytes, int] = {}
-    for samples in sorted({bytes(run.samples): None for run in runs}, key=len, reverse=True):
-        drum = next((number for number, known in enumerate(drums) if _is_copy(samples, known)), len(drums))
-        if drum == len(drums):
-            drums.append(samples)
-        drum_of[samples] = drum
-    return drums, drum_of
+    different: list[_Sound] = []
+    numbers: dict[_Sound, int] = {}
+    for sound in sorted(dict.fromkeys(sounds), key=lambda sound: len(sound.samples), reverse=True):
+        number = next((number for number, known in enumerate(different) if sound.repeats == known.repeats
+                       and not sound.repeats and _is_copy(sound.samples, known.samples)), len(different))
+        if number == len(different):
+            different.append(sound)
+        numbers[sound] = number
+    return different, [numbers[sound] for sound in sounds]
 
 
 def _is_copy(samples: bytes, known: bytes) -> bool:
@@ -107,46 +168,45 @@ def _is_copy(samples: bytes, known: bytes) -> bool:
     return found > 0.9 * len(starts)
 
 
-def _panning(log: Log) -> list[tuple[int, Speakers]]:
-    """When the drums go to other speakers, and which. They're in both at first."""
+def read_panning(log: Log) -> Panning:
+    """They're in both speakers at first."""
     port, place = divmod(ym2612.DRUM_VOICE, 3)
     return [(-1, Speakers.BOTH), *((time, ym2612.read_speakers(value)) for time, at, register, value in log.commands
                                    if (at, register) == (port, ym2612.PANNING + place))]
 
 
-def _speakers(run: Run, panning: list[tuple[int, Speakers]]) -> Speakers:
-    """The speakers that a hit is in."""
-    first, last = (bisect.bisect_right(panning, time, key=lambda change: change[0]) - 1
-                   for time in (run.start + UNHEARD, run.end - UNHEARD))
-    if len({speakers for _, speakers in panning[first:last + 1]}) > 1:
-        raise ValueError(f"the drum at {run.start / RATE:.2f} s goes to another speaker, which isn't supported")
-    return panning[first][1]
+def _sides(start: int, end: int, panning: Panning) -> Panning:
+    """The speakers that a hit is in: at the start, and what they change to if you can hear that."""
+    first, last = (bisect_right(panning, time, key=lambda change: change[0]) - 1
+                   for time in (start + UNHEARD, end - UNHEARD))
+    sides = [(start, panning[first][1])]
+    for (time, speakers), (until, _) in pairwise([*panning[first + 1:last + 1], (end, None)]):
+        if until - time > UNHEARD and speakers != sides[-1][1]:
+            sides.append((time, speakers))
+    return sides
 
 
-def _rates(hits: list[Run], runs: Iterable[Run]) -> list[float]:
-    """How fast each hit plays its samples, in Hz. All hits of about the same speed get the same one."""
-    speeds: list[list[tuple[float, float]]] = []  # the runs of each speed, as their usual and their average rates
-    for rates in sorted((_usual_rate(run), _average_rate(run)) for run in runs if len(run.samples) >= UNHEARD_SAMPLES):
-        if not speeds or rates[0] > speeds[-1][-1][0] * SPEED_SLACK:
-            speeds.append([])
-        speeds[-1].append(rates)
-    usual = [_median(usual for usual, _ in speed) for speed in speeds]
-    average = [_median(average for _, average in speed) for speed in speeds]
-    return [average[_nearest(_usual_rate(hit), usual)] for hit in hits]
+def _heard_parts(run: Run, panning: Panning) -> Iterator[Run]:
+    """The parts of a hit that are in any speaker."""
+    sides = _sides(run.start, run.end, panning)
+    if all(speakers for _, speakers in sides):
+        yield run
+        return
+    for (is_on, start), (_, end) in pairwise([*_switches(sides), (False, run.end + 1)]):
+        if is_on:
+            yield run.part(bisect_left(run.times, start), bisect_left(run.times, end))
 
 
-def _usual_rate(run: Run) -> float:
-    return RATE / steps_per_sample(run)
+def _switches(sides: Panning) -> Iterator[tuple[bool, int]]:
+    """When a hit starts or stops to be in any speaker."""
+    before = None
+    for time, speakers in sides:
+        if bool(speakers) != before:
+            before = bool(speakers)
+            yield before, time
 
 
-def _average_rate(run: Run) -> float:
-    return (len(run.samples) - 1) * RATE / (run.end - run.start)
-
-
-def _median(rates: Iterable[float]) -> float:
-    rates = sorted(rates)
-    return rates[len(rates) // 2]
-
-
-def _nearest(rate: float, rates: list[float]) -> int:
-    return min(range(len(rates)), key=lambda i: abs(math.log(rates[i] / rate)))
+def _in_speakers(hit: Hit, panning: Panning) -> Hit:
+    sides = _sides(hit.start, hit.end, panning)
+    changes = tuple((time - hit.start, speakers) for time, speakers in sides) if len(sides) > 1 else ()
+    return replace(hit, speakers=sides[0][1], sides=changes)

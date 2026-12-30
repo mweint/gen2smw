@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
+from dataclasses import replace
 from itertools import pairwise
 from typing import NamedTuple
 
@@ -12,26 +13,51 @@ import numpy as np
 import scipy.signal as ss
 from pyodide.ffi import to_js
 
-from gen2smw.reading import sn76489, vgm, ym2612
+from gen2smw.reading import drums, sn76489, vgm, ym2612
+from gen2smw.reading.drums import Drum
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.held_sound import Change, moved_pitch
 from gen2smw.reading.sn76489 import Waveform
+from gen2smw.reading.square_samples import SILENCE, read_samples
 from gen2smw.reading.vgm import Command, Log
-from gen2smw.reading.ym2612 import Pitch
+from gen2smw.reading.ym2612 import Pitch, Speakers
 
 SNES_RATE = 32000  # samples per second
 SPEED = 1.0004878  # libgme plays this much too slow (measured)
+SQUARE_SAMPLES = 0.51  # how loud each voice of the square-wave chip plays samples, compared with the FM chip (measured)
 
 
 def render_loop(log: Log) -> np.ndarray:
     """Render the song in stereo from the second pass on, or all of it if it ends."""
     wave = render(log)
+    wave = wave + _square_samples(log, len(wave))[:, None] - _drums_left_out(log, len(wave))
     if log.loop is None:
         return wave
     loop_start = round(log.loop / vgm.RATE * SNES_RATE)
     second_pass = round((log.length - log.loop) / vgm.RATE * SNES_RATE)
     # The start is in the log twice. Use the second, where the end of the song still rings.
     return np.concatenate([wave[second_pass:second_pass + loop_start], wave[loop_start:second_pass]])
+
+
+def _square_samples(log: Log, count: int) -> np.ndarray:
+    """The samples that the square-wave chip plays. libgme leaves out waves that are too high to hear."""
+    samples = read_samples(log)
+    if not samples.hits:
+        return np.zeros(count)
+    writes = [write for hit in samples.hits for write in (*zip(hit.times, hit.samples), (hit.end, SILENCE))]
+    return _render_samples(writes, log.length) * len(samples.voices) * SQUARE_SAMPLES
+
+
+def _drums_left_out(log: Log, count: int) -> np.ndarray:
+    """The drums in the speakers that the game doesn't play them in. libgme always plays them in both."""
+    times, speakers = zip(*drums.read_panning(log))
+    if set(speakers) == {Speakers.BOTH}:
+        return np.zeros((count, 2))
+    is_drum = {(vgm.SAMPLE, 0), (0, ym2612.DAC), (0, ym2612.DAC_ON)}
+    commands = tuple(command for command in log.commands if (command.port, command.register) in is_drum)
+    changes = np.searchsorted(times, np.arange(count) / SNES_RATE * vgm.RATE, "right") - 1
+    is_out = np.array([[not side & Speakers.LEFT, not side & Speakers.RIGHT] for side in speakers])[changes]
+    return render(replace(log, commands=commands)) * is_out
 
 
 def render_note(note: Note, held: float, seconds: float) -> np.ndarray:
@@ -108,6 +134,21 @@ def _pitch_writes(sound: Change, pitch: Pitch, times: float, voice: int) -> list
                        for write in ym2612.pitch_writes(*one, place))]
 
 
+def render_drum(drum: Drum, times: int = 1) -> np.ndarray:
+    """Render a drum in mono, so many times in a row, as its fastest hits play it."""
+    count = times * len(drum.samples)
+    at = np.round(np.arange(count) * vgm.RATE / drum.rate).astype(int).tolist()
+    wave = _render_samples([*zip(at, drum.samples * times)], round(count * vgm.RATE / drum.rate))
+    return wave * drum.square_voices * SQUARE_SAMPLES if drum.square_voices else wave
+
+
+def _render_samples(writes: list[tuple[int, int]], length: int) -> np.ndarray:
+    """Render what the FM chip makes of samples, in mono. `writes` are log steps and unsigned 8-bit samples."""
+    commands = [Command(0, 0, ym2612.DAC_ON, 0x80), Command(0, 0, ym2612.DAC, SILENCE)]
+    commands += [Command(time, 0, ym2612.DAC, sample) for time, sample in writes]
+    return render(Log(tuple(commands), length)).mean(1)
+
+
 def render_square(waveform: Waveform, hz: float, seconds: float) -> np.ndarray:
     """Render a sound of the square-wave chip in mono, at full volume."""
     commands = tuple(Command(0, vgm.SQUARE, register, value) for register, value in sn76489.sound_writes(waveform, hz))
@@ -117,7 +158,7 @@ def render_square(waveform: Waveform, hz: float, seconds: float) -> np.ndarray:
 def render(log: Log) -> np.ndarray:
     """Render a log in stereo, at SNES_RATE."""
     stereo = np.asarray(gme.render(to_js(vgm_file(log)), vgm.RATE, log.length).to_py(), float).reshape(-1, 2)
-    scale = 2 ** 0.5 / 32768  # as loud as ffmpeg makes a mono mix, which DRUM_LEVEL was measured with
+    scale = 2 ** 0.5 / 32768  # as loud as ffmpeg makes a mono mix
     return ss.resample_poly(stereo * scale, SNES_RATE // 100, vgm.RATE // 100)
 
 

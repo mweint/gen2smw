@@ -17,7 +17,6 @@ from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.game_vibrato import with_vibrato
 from gen2smw.reading.sn76489 import SquarePatch, is_melodic
 from gen2smw.reading.vgm import FRAME, RATE, UNHEARD, Log
-from gen2smw.reading.ym2612 import DRUM_VOICE
 
 TIMING_SLACK = 0.025 * RATE  # how much two passes may differ in timing
 STARTING_UP = 0.25 * RATE  # how long the first pass may be different, because the game is still getting ready
@@ -29,7 +28,7 @@ LOWEST, HIGHEST = 1.3, 16000  # Hz; an operator can play up to 15 times as high 
 FAINTEST = 0.001  # of full scale
 
 Sound = Note | Hit
-Voices = dict[int, list[Sound]]  # the drum voice has both notes and hits
+Voices = dict[int, list[Sound]]  # some have both notes and hits
 
 
 @dataclass(frozen=True)
@@ -190,7 +189,8 @@ def same_times(sound: Sound, other: Sound) -> bool:
 def identity(sound: Sound) -> Hashable:
     """What it is, on whichever voice. The game can put it on another one the next time."""
     if isinstance(sound, Hit):
-        return sound.drum, sound.speed, sound.speakers
+        return (sound.drum, tuple(speed for _, speed in sound.speeds), sound.speakers,
+                tuple(speakers for _, speakers in sound.sides))
     return round(fm_notes.midi(sound.hz)), sound.patch, sound.attenuation, sound.speakers
 
 
@@ -225,7 +225,7 @@ def _gets_going(note: Note) -> bool:
 def _by_voice(sounds: list[Sound]) -> Voices:
     voices: Voices = {}
     for sound in sorted(sounds, key=lambda sound: sound.start):
-        voices.setdefault(DRUM_VOICE if isinstance(sound, Hit) else sound.voice, []).append(sound)
+        voices.setdefault(sound.voice, []).append(sound)
     return {voice: _without_replaced(voices[voice]) for voice in sorted(voices)}
 
 
@@ -239,7 +239,7 @@ def moved(sound: Sound, steps: int) -> Sound:
     """The same sound, so many log steps later."""
     later = replace(sound, start=sound.start + steps, end=sound.end + steps)
     if isinstance(sound, Hit):
-        return later
+        return replace(later, later_speeds=tuple((time + steps, speed) for time, speed in sound.later_speeds))
     return replace(later, pitches=tuple((time + steps, hz) for time, hz in sound.pitches),
                    later_vibratos=tuple((time + steps, vibrato) for time, vibrato in sound.later_vibratos),
                    cut=sound.cut + steps)

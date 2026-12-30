@@ -16,6 +16,7 @@ from statistics import median
 from gen2smw.reading import sn76489
 from gen2smw.reading.fm_notes import Note, Pitches, midi
 from gen2smw.reading.sn76489 import NOISE_VOICE, PITCH, SILENT, THIRD_SQUARE, VOLUME, Shape, SquarePatch, Waveform
+from gen2smw.reading.square_samples import first_sample
 from gen2smw.reading.vgm import FRAME, RATE, SQUARE, UNHEARD, Log
 
 SETUP = 64  # 1.5 ms: games set up the next note this long before starting it
@@ -25,7 +26,6 @@ HELD = 3 * FRAME  # what is held this long isn't part of a slide or a fade
 RELEASE = 6 * FRAME  # a fade at the end of a note that is no longer than this is only the note being let go
 RELEASED = 3  # steps; half as loud, which counts as the end of a note that is let go
 SLACK = FRAME + UNHEARD  # how much two notes of an instrument may differ in timing
-SAMPLE_CHANGES = 8  # if there are more changes of volume than this within UNHEARD, it's a drum sample
 
 
 @dataclass(frozen=True)
@@ -104,11 +104,15 @@ def _states(log: Log) -> dict[int, list[_State]]:
 
 
 def _heard(states: list[_State]) -> list[_State]:
-    """Leave out what is only set for a moment, while the game sets up the next note."""
+    """Leave out what is only set for a moment, while the game sets up the next note.
+
+    Samples are on waves that are too high to hear, so they're silent here.
+    """
     changes = [state.time for before, state in pairwise(states) if state.volume != before.volume]
-    for first, last in zip(changes, changes[SAMPLE_CHANGES:]):
-        if last - first < UNHEARD:
-            raise ValueError(f"the square-wave chip plays a drum sample at {first / RATE:.2f} s, which isn't supported")
+    start = first_sample(changes)
+    if start is not None:
+        raise ValueError(f"the square-wave chip plays a sample with the volume of a note at {start / RATE:.2f} s, "
+                         "which isn't supported")
     return [state for state, after in pairwise(states) if after.time - state.time > SETUP] + states[-1:]
 
 

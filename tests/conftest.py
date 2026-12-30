@@ -20,14 +20,20 @@ class JsBuffer:
 
 
 def render(file: bytes, rate: int, length: int) -> JsBuffer:
-    """Every sound is the same tone. An FM note's is over when the key is let go."""
+    """Every sound is the same tone, except for samples. An FM note's is over when the key is let go."""
     from gen2smw.reading import vgm, ym2612  # these need the stand-ins
 
     commands = [command for command in vgm.read(file).commands if command.port != vgm.SQUARE]
     keys_off = [command.time for command in commands if command.register == ym2612.KEY and command.value < 0x10]
     is_on = np.arange(length) < (keys_off[-1] if keys_off else length)
-    tone = 8000 * np.sin(2 * np.pi * 440 * np.arange(length) / rate) * is_on
-    return JsBuffer(np.repeat(tone, 2))  # left and right
+    wave = 8000 * np.sin(2 * np.pi * 440 * np.arange(length) / rate) * is_on
+    samples = [(command.time, command.value) for command in commands
+               if command.port == vgm.SAMPLE or (command.port, command.register) == (0, ym2612.DAC)]
+    if samples:
+        times, values = np.array(samples).T
+        heard = 80 * (np.append(128, values)[np.searchsorted(times, np.arange(length), "right")] - 128.0)
+        wave = heard + wave if keys_off else heard
+    return JsBuffer(np.repeat(wave, 2))  # left and right
 
 
 gme = ModuleType("gme")

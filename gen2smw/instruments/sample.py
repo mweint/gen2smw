@@ -102,6 +102,12 @@ def whole(wave: np.ndarray, seconds: float, gain: float, top: float) -> Sample:
     return _stored(samples * gain, rate)
 
 
+def repeated(wave: np.ndarray, seconds: float, gain: float, top: float) -> Sample:
+    """A sample that repeats a recording of so many seconds without a gap."""
+    count = math.ceil(RATE_RATIO * _brightest(wave, seconds, top) * seconds / BLOCK) * BLOCK
+    return _stored(_with_highs(ss.resample(wave, count)) * gain, count / seconds, loop=0)
+
+
 def piece(wave: np.ndarray, seconds: float, top: float, loops: bool = False) -> tuple[np.ndarray, float]:
     """The samples for the start of a recording, and their rate. They fade out at the end, unless they loop."""
     rate = RATE_RATIO * _brightest(wave, seconds, top)

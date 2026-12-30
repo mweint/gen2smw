@@ -5,11 +5,46 @@ import numpy as np
 import pytest
 from pyodide.ffi import JsBuffer
 
-from gen2smw.emulator import render_note
-from gen2smw.reading import fm_notes, vgm
+from gen2smw.emulator import SNES_RATE, SQUARE_SAMPLES, render, render_drum, render_loop, render_note
+from gen2smw.reading import fm_notes, sn76489, vgm, ym2612
+from gen2smw.reading.drums import Drum
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.held_sound import Change
-from gen2smw.reading.ym2612 import Patch
+from gen2smw.reading.vgm import Command, Log
+from gen2smw.reading.ym2612 import Patch, Speakers
+
+
+def drum_log(*writes: tuple[int, int, int]) -> Log:
+    """A second with a drum that isn't stored, after some writes to the chips."""
+    samples = [Command(5 * step, 0, ym2612.DAC, 64 + step * 37 % 128) for step in range(2000)]
+    return Log((Command(0, 0, ym2612.DAC_ON, 0x80), *(Command(0, *write) for write in writes), *samples), vgm.RATE)
+
+
+def test_drums_are_only_heard_in_their_speaker() -> None:
+    """The stand-in for the emulator plays them in both, like the real one."""
+    left, right = render_loop(drum_log((1, ym2612.PANNING + 2, Speakers.LEFT))).T
+    assert abs(left).max() > 0.1
+    assert abs(right).max() == pytest.approx(0)
+
+
+def test_samples_on_the_square_wave_chip_are_heard() -> None:
+    """The emulator leaves them out, so the FM chip plays them, but softer."""
+    volume = sn76489.register_of(6, sn76489.VOLUME)
+    log = Log(tuple(Command(5 * step, vgm.SQUARE, volume, 15 * (step // 100 % 2)) for step in range(2000)), vgm.RATE)
+    samples = (render_loop(log) - render(log))[:, 0]
+    whole_range = np.ptp(render(drum_log())[:, 0]) / 128 * 127  # drum_log only uses half of it
+    assert np.ptp(samples[1000:6000]) == pytest.approx(SQUARE_SAMPLES * whole_range, rel=0.1)
+    assert abs(samples[7500:]).max() < 0.001
+
+
+@pytest.mark.parametrize(("voices", "loudness"), [(0, 1), (3, 3 * SQUARE_SAMPLES)])
+def test_a_drum_is_rendered_at_its_own_speed(voices: int, loudness: float) -> None:
+    drum = Drum(bytes([28] * 1000 + [228] * 1000), 4000, voices)
+    wave = render_drum(drum)
+    assert len(wave) / SNES_RATE == pytest.approx(0.5)
+    low, high = wave[1000:7000].mean(), wave[9000:15000].mean()
+    assert -low == pytest.approx(high, rel=0.01)
+    assert high == pytest.approx(80 * 100 * 2 ** 0.5 / 32768 * loudness, rel=0.01)
 
 # Attenuation is second. The loudest operator you hear has 0, because the note's own is taken out.
 PATCH = Patch(algorithm=4, feedback=5, vibrato=2, tremolo=1, operators=(

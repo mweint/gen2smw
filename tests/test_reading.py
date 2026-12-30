@@ -14,7 +14,6 @@ from gen2smw.reading.ym2612 import Speakers
     (b"RIFF", "not a VGM file"),
     (vgm_file(b"", clock=8053975), "isn't a Genesis's"),
     (vgm_file(b"\xb2\x00\x00"), "32X"),
-    (vgm_file(b"\x90" + bytes(4)), "streamed"),
 ])
 def test_a_file_that_cannot_be_ported_is_refused(file: bytes, reason: str) -> None:
     with pytest.raises(ValueError, match=reason):
@@ -222,11 +221,10 @@ def test_a_hit_that_the_file_stores_in_two_places_is_one() -> None:
     assert [hit.drum for hit in drums.read(vgm.read(vgm_file(commands))).hits] == [0, 0]
 
 
-def test_a_drum_that_is_not_stored_is_refused() -> None:
+def test_a_single_sample_is_no_drum() -> None:
+    """Games write one when they switch the drums on or off."""
     hit_and_edge = drum_samples(random.Random(1).randbytes(300)) + DRUMS_ON + drum_hit(300) + fm(0x2A, 0x90)
-    assert len(drums.read(vgm.read(vgm_file(hit_and_edge))).hits) == 1
-    with pytest.raises(ValueError, match="isn't stored"):
-        drums.read(vgm.read(vgm_file(hit_and_edge + wait(1) + fm(0x2A, 0x90))))
+    assert len(drums.read(vgm.read(vgm_file(hit_and_edge + wait(1) + fm(0x2A, 0x90)))).hits) == 1
 
 
 def quarter_notes(count: int) -> bytes:
