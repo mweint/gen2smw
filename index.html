@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gen2smw</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#8a8f98, #6d7480); --accent: light-dark(#1f5fd0, #7fb0ff); }
+  body { margin: 0 auto; max-width: 36rem; padding: 12vh 1.25rem 2rem; font: 1.05rem/1.5 system-ui, sans-serif; }
+  h1 { margin: 0; font-size: 1.6rem; }
+  p { margin: .4rem 0 1.5rem; }
+  label { display: grid; place-items: center; min-height: 13rem; padding: 1rem; border: 2px dashed var(--line);
+          border-radius: .75rem; text-align: center; cursor: pointer; }
+  label:hover, label.over, label:focus-within { border-color: var(--accent); color: var(--accent); }
+  label.busy { opacity: .5; cursor: default; }
+  input { position: absolute; opacity: 0; pointer-events: none; }
+  #status { min-height: 3rem; margin-top: 1rem; overflow-wrap: anywhere; }
+  a { color: var(--accent); }
+</style>
+<h1>Genesis to Super Mario World</h1>
+<p>Turn a Genesis song into an AddmusicK song file with its samples.</p>
+<label id="drop">
+  <input id="file" type="file" accept=".vgm,.vgz">
+  <span>Drop a .vgm or .vgz file here, or click to pick one</span>
+</label>
+<p id="status" role="status"></p>
+<script type="module" src="page.js"></script>
+</html>
