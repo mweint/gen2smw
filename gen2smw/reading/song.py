@@ -17,6 +17,7 @@ from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.game_vibrato import with_vibrato
 from gen2smw.reading.sn76489 import SquarePatch, is_melodic
 from gen2smw.reading.vgm import FRAME, RATE, UNHEARD, Log
+from gen2smw.reading.ym2612 import Patch
 
 TIMING_SLACK = 0.025 * RATE  # how much two passes may differ in timing
 STARTING_UP = 0.25 * RATE  # how long the first pass may be different, because the game is still getting ready
@@ -163,21 +164,28 @@ def _loop_start(passes: list[Sound], logged: int, period: int) -> int:
     first = [sound for sound in passes if sound.start < logged - TIMING_SLACK]
     later = [moved(sound, -period) for sound in passes if sound.start >= period - UNHEARD]
     second = [sound for sound in later if sound.start < logged - TIMING_SLACK]
-    last_difference = max([*_starts_missing(first, later), *_starts_missing(second, passes)], default=0)
-    if last_difference <= STARTING_UP:
+    different = [*_missing(first, later), *_missing(second, passes)]
+    if max((sound.start for sound in different), default=0) <= STARTING_UP:
         return -UNHEARD
+    last_difference = max(sound.end if _changes_while_held(sound) else sound.start for sound in different)
     # Between two sounds, so that both passes are cut in the same place
-    starts = sorted(sound.start for sound in [*first, *second] if sound.start >= last_difference)
+    until = logged - TIMING_SLACK if last_difference < logged else math.inf
+    starts = sorted(sound.start for sound in [*passes, *later] if last_difference <= sound.start < until)
     return next(((before + after) // 2 for before, after in pairwise(starts) if after - before > TIMING_SLACK),
-                logged - UNHEARD)
+                max(logged - UNHEARD, last_difference))
 
 
-def _starts_missing(sounds: list[Sound], others: list[Sound]) -> list[int]:
-    """The starts of the sounds that aren't among the others."""
+def _changes_while_held(sound: Sound) -> bool:
+    """Whether a sound can need several notes on the SNES. Then the loop would play those that come after its start."""
+    return isinstance(sound, Note) and (bool(sound.changes) or isinstance(sound.patch, Patch) and sound.patch.repeats)
+
+
+def _missing(sounds: list[Sound], others: list[Sound]) -> list[Sound]:
+    """The sounds that aren't among the others."""
     alike: dict[Hashable, list[Sound]] = {}
     for sound in others:
         alike.setdefault(identity(sound), []).append(sound)
-    return [sound.start for sound in sounds
+    return [sound for sound in sounds
             if not any(same_times(sound, other) for other in alike.get(identity(sound), ()))]
 
 

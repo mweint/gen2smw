@@ -260,6 +260,18 @@ def test_an_intro_is_kept_apart_from_the_loop(intro: bytes) -> None:
     assert len(song.voices[0]) == 3 + 8
 
 
+def test_a_note_that_is_struck_again_and_again_ends_before_the_loop_starts() -> None:
+    """The loop would strike it each time, but the game only plays it once."""
+    other_voice = fm(0xB5, 0xC0) + fm(0xA5, 0x24) + fm(0xA1, 0x3B)
+    held = b"".join(fm(0x90 + 4 * operator + 1, 0x08) for operator in range(4)) + fm(0x28, 0xF1)
+    intro = SPEAKERS_ON + other_voice + quarter_notes(3) + held + quarter_notes(1)
+    looped = quarter_notes(1) + fm(0x28, 0x01) + quarter_notes(7)  # the note ends in the first pass
+    song = read_song(vgm.read(vgm_file(intro + looped, loop=len(intro))))
+    [note] = song.voices[1]
+    assert note.start / vgm.RATE == pytest.approx(1.5) and note.end / vgm.RATE == pytest.approx(2.5)
+    assert song.loop > 2.5
+
+
 def test_a_log_that_repeats_later_than_the_song_loops_to_the_start() -> None:
     """The game loops the song, but the logger only noticed two notes later."""
     noticed = SPEAKERS_ON + quarter_notes(2)
