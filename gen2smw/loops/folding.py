@@ -89,7 +89,7 @@ class _Search:
     def _saved(self, phrase: Phrase) -> float:
         """How much less there is to read if a phrase is played by its number."""
         starts = self.phrases.places[phrase]
-        written_out = sum(step.later_cost for step in self.song.steps[starts[0]:starts[0] + len(phrase)])
+        written_out = self.song.cost(phrase, starts[0])
         moves = sum(self.song.moved(phrase, start) != 0 for start in starts)
         numbers = number_cost(phrase, self.phrases) * len(starts) + MOVE * moves
         return written_out * (len(starts) - 1) - BRACKETS - numbers

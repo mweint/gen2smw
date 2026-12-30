@@ -30,8 +30,8 @@ SLIDE_WITHOUT_VIBRATO = "a slide to the same note, so that $EE can bend it while
 def common_settings(song: SongFacts, named: list[Named]) -> list[NamedSettings]:
     """What each instrument's name sets for the notes that come right after it, which are `named`.
 
-    It sets the octave, q or vibrato of most of them if much fewer notes have to say it then. But it only sets a vibrato
-    that all of them have. AddmusicK would lose time if it set one, and then the note's own.
+    It sets the octave, q or vibrato of most of them if much fewer notes have to say it then. But it only sets a q for
+    several notes, and a vibrato that all of them have. AddmusicK would lose time if it set one, and then the note's own.
     """
     settings = []
     for number in range(len(song.instruments)):
@@ -42,19 +42,19 @@ def common_settings(song: SongFacts, named: list[Named]) -> list[NamedSettings]:
         vibrato = _worth_setting([(one.vibrato, preset.vibrato) for one, preset in zip(after, presets)])
         settings.append(NamedSettings(
             _worth_setting([(one.octave, song.manner_of(one.event).octave) for one in after]),
-            _worth_setting([(one.gate, one.event.gate) for one in after]),
+            _worth_setting([(one.gate, one.event.gate) for one in after]) if len(after) > 1 else None,
             vibrato if len({preset.vibrato for preset in presets}) == 1 else None, volumes))
     return settings
 
 
 def _worth_setting(notes: list[tuple[int | str | None, int | str]]) -> int | str | None:
-    """What most notes need, if that saves at least half of the times that they'd have to say it.
+    """What most notes need, if that saves more than half of the times that they'd have to say it.
 
     `notes` has what is set before each one, and what it needs.
     """
     [(usual, times)] = Counter(needed for _, needed in notes).most_common(1)
     changes = sum(before != needed for before, needed in notes)
-    return usual if changes and len(notes) - times <= changes / 2 else None
+    return usual if changes and len(notes) - times < changes / 2 else None
 
 
 def _most_common(after_name: list[int | None], all_notes: list[int | None]) -> int | None:

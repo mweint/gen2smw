@@ -23,6 +23,7 @@ from gen2smw.loops.variants import find_variants
 from gen2smw.score.notation import PHRASE_BARS
 
 OFTEN = 3  # times
+MUCH_TO_READ = 12  # what a part of a bar costs to read if it's worth a label for two places
 MOST_MISSING = 0.5  # of the last bar that a tune can lack; it's cut where that bar starts if it lacks more
 
 Places = dict[Phrase, list[int]]  # where phrases start
@@ -94,7 +95,7 @@ def _add_possible(phrases: Phrases, channel: Channel, song: SongSteps) -> None:
         ticks = channel.snapped[end] - channel.snapped[start]
         if ticks % song.bar:
             phrases.missing[phrase] = _missing(ticks, song)
-        if _is_short(ticks, song):
+        if _is_short(ticks, song) and song.cost(phrase, channel.start + start) < MUCH_TO_READ:
             phrases.only_if_often.add(phrase)
 
 

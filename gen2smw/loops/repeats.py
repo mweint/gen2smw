@@ -1,6 +1,6 @@
 """Find what is played several times in a row: phrases, whole sections, or something short that fills up bars.
 
-Several notes that repeat again and again can also start and end anywhere.
+Several notes that repeat again and again can also start and end anywhere, and whole bars on any bar line.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from gen2smw.loops.steps import Step
 
 ROLL = 4  # the most hits that are looped inside a beat
 GOES_ON = 4  # times that several notes repeat, for at least a bar, until it's clear wherever that starts
+BARS_GO_ON = 3  # the same for up to four whole bars
 
 
 class Repeat(NamedTuple):
@@ -70,17 +71,19 @@ def _can_repeat(channel: Channel, size: int, song: SongSteps) -> np.ndarray:
 
 
 def _goes_on(channel: Channel, size: int, same: np.ndarray, song: SongSteps) -> np.ndarray:
-    """Whether the next `size` steps from each one are several notes, shorter than half a bar, that repeat for long.
+    """Whether the next `size` steps from each one are whole bars, or several notes in less than half, that go on for long.
 
     That only counts where it starts.
     """
-    steps = channel.steps
-    starts = (same >= (GOES_ON - 1) * size) & (np.append(0, same[:-1]) <= same)
-    starts &= channel.ticks[size:-1] - channel.ticks[:-1 - size] < song.half_bar
-    for start in np.flatnonzero(starts).tolist():
-        notes = {step.event for step in steps[start:start + size]} - {None}
-        starts[start] = steps[start].event is not None and len(notes) > 1
-    return starts
+    steps, start = channel.steps, channel.snapped[:-1 - size]
+    length = channel.ticks[size:-1] - channel.ticks[:-1 - size]
+    whole_bars = (start % song.bar == 0) & (length % song.bar == 0) & (length <= song.four_bars)
+    fewest = np.where(whole_bars, BARS_GO_ON, GOES_ON)
+    goes_on = (whole_bars | (length < song.half_bar)) & (same >= (fewest - 1) * size) & (np.append(0, same[:-1]) <= same)
+    for place in np.flatnonzero(goes_on).tolist():
+        notes = {step.event for step in steps[place:place + size]} - {None}
+        goes_on[place] = bool(notes) if whole_bars[place] else steps[place].event is not None and len(notes) > 1
+    return goes_on
 
 
 def _rolls(channel: Channel, size: int, song: SongSteps) -> np.ndarray:

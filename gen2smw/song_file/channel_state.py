@@ -80,7 +80,8 @@ class ChannelState:
         self.after_several = False
 
     def end_line(self) -> None:
-        self.after_several = len(self.line_instruments) > 1
+        if self.line_instruments:  # or else it's only a bracket
+            self.after_several = len(self.line_instruments) > 1
         self.line_instruments = set()
 
     def start_song_loop(self, parts: Parts) -> None:

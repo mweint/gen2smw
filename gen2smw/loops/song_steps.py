@@ -81,6 +81,10 @@ class SongSteps:
         """How many ticks a phrase that starts at some step takes."""
         return sum(step.ticks for step in self.steps[start:start + len(phrase)])
 
+    def cost(self, phrase: Phrase, start: int) -> int:
+        """What a phrase that starts at some step costs to read after something else."""
+        return sum(self.later_costs[start:start + len(phrase)])
+
     def moved(self, phrase: Phrase, start: int) -> int:
         """How many semitones higher a phrase is at one of its places than it's written."""
         return next((int(step.event.pitch - self._different[number].event.pitch)
