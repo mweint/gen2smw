@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator
 from dataclasses import replace
+from functools import lru_cache
 from itertools import pairwise
 from typing import NamedTuple
 
@@ -24,6 +25,7 @@ from gen2smw.reading.ym2612 import Pitch, Speakers
 
 SNES_RATE = 32000  # samples per second
 SPEED = 1.0004878  # libgme plays this much too slow (measured)
+LAST_NOTES = 32  # to remember; more take up a lot of memory if they're long
 SQUARE_SAMPLES = 0.51  # how loud each voice of the square-wave chip plays samples, compared with the FM chip (measured)
 
 
@@ -60,8 +62,12 @@ def _drums_left_out(log: Log, count: int) -> np.ndarray:
     return render(replace(log, commands=commands)) * is_out
 
 
+@lru_cache(LAST_NOTES)
 def render_note(note: Note, held: float, seconds: float) -> np.ndarray:
-    """Render a note in mono, held for `held` seconds, after what the chip played before it."""
+    """Render a note in mono, held for `held` seconds, after what the chip played before it.
+
+    The last ones are remembered, because the ways to make an instrument all start with the same recordings.
+    """
     voice = ym2612.SPECIAL_VOICE if any(sound.operator_pitches for sound in note.instruments) else 0
     parts = _parts(note, voice)
     first = parts[0]
@@ -79,6 +85,7 @@ def render_note(note: Note, held: float, seconds: float) -> np.ndarray:
     commands.append(Command(start + round(held * vgm.RATE), 0, *off))
     commands.sort(key=lambda command: command.time)
     wave = render(Log(tuple(commands), start + round(seconds * vgm.RATE))).mean(1)
+    wave.flags.writeable = False
     return wave[round(start / vgm.RATE * SNES_RATE):]
 
 

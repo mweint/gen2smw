@@ -51,6 +51,11 @@ PATCH = Patch(algorithm=4, feedback=5, vibrato=2, tremolo=1, operators=(
     (1, 20, 2, 3, 4, 5, 8), (7, 0, 8, 9, 10, 11, 12), (13, 30, 14, 15, 16, 17, 10), (19, 5, 21, 22, 23, 24, 15)))
 
 
+@pytest.fixture(autouse=True)
+def _nothing_is_remembered() -> None:
+    render_note.cache_clear()
+
+
 def played(note: Note, monkeypatch: pytest.MonkeyPatch) -> Note:
     """What the emulator gets if it has to play a note for half a second."""
     sent = []
@@ -104,6 +109,14 @@ def test_the_emulator_gets_a_note_that_a_timer_plays(monkeypatch: pytest.MonkeyP
     assert note.patch.is_timed
     assert note.hz == pytest.approx(440, rel=0.01)
     assert [hz for _, hz in note.operator_pitches] == pytest.approx([440, 880, 1100, 1500], rel=0.002)
+
+
+def test_the_same_note_is_rendered_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    lengths = []
+    monkeypatch.setattr(gme, "render", lambda file, rate, length: lengths.append(length) or JsBuffer(np.zeros(2 * length)))
+    for held in 0.5, 0.5, 0.25:
+        render_note(NOTE, held, seconds=1)
+    assert len(lengths) == 2
 
 
 def test_a_note_that_goes_on_is_heard_from_there(monkeypatch: pytest.MonkeyPatch) -> None:
