@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import operator
 from dataclasses import replace
 from typing import NamedTuple
 
@@ -99,11 +100,35 @@ def _collect_instruments(played: Played, instruments: list[Instrument], loop: ra
     A channel that has nothing left to play is gone.
     """
     while trades := _possible_trades(played, instruments, loop):
-        best = min((_traded(played, trade) for trade in trades), key=_instrument_count)
-        if _instrument_count(best) >= _instrument_count(played):
+        used = {channel: _Used(sounds) for channel, sounds in played.items()}
+        best = min(trades, key=lambda trade: _instruments_more(trade, used))
+        if _instruments_more(best, used) >= 0:
             break
-        played = {channel: sounds for channel, sounds in best.items() if sounds}
+        played = {channel: sounds for channel, sounds in _traded(played, best).items() if sounds}
     return played
+
+
+class _Used:
+    """The instruments that a channel uses before each of its sounds, and from there on. Each one is a bit."""
+
+    def __init__(self, sounds: PlayedSounds) -> None:
+        bits = [1 << number for _, number in sounds]
+        self.starts = [sound.start for sound, _ in sounds]
+        self.before = [*itertools.accumulate(bits, operator.or_, initial=0)]
+        self.after = [*itertools.accumulate(reversed(bits), operator.or_, initial=0)][::-1]
+
+    def around(self, time: float) -> tuple[int, int]:
+        """The ones before some time, and those after it."""
+        place = bisect.bisect_left(self.starts, time)
+        return self.before[place], self.after[place]
+
+
+def _instruments_more(trade: _Trade, used: dict[int, _Used]) -> int:
+    """How many instruments more its two channels use after a trade."""
+    before, after = used[trade.one].around(trade.time)
+    other_before, other_after = used[trade.other].around(trade.time)
+    traded = (before | other_after).bit_count() + (other_before | after).bit_count()
+    return traded - (before | after).bit_count() - (other_before | other_after).bit_count()
 
 
 def _instrument_count(played: Played) -> int:
