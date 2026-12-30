@@ -108,8 +108,8 @@ def _sections(score: Score, events: list[Event]) -> list[_Section]:
     intro = [event for event in events if event.start < score.loop]
     looped = events[len(intro):]
     first = looped[0] if looped else None
-    from_intro = max((event.start + event.length - score.loop for event in intro[-1:]), default=0)
-    from_end = max((event.start + event.length - score.end for event in looped[-1:]), default=0)
+    from_intro = max((event.length - score.ticks_between(event.start, score.loop) for event in intro[-1:]), default=0)
+    from_end = max((event.length - score.ticks_between(event.start, score.end) for event in looped[-1:]), default=0)
     held = max(from_intro, from_end, 0)
     hold = Hold(from_end > 0, looped[-1] if from_end > 0 else intro[-1]) if held else None
     loop = _Section(range(score.loop, end), score.end, looped, [*intro[-1:], *looped[-1:]], first, is_tuned, hold, held)
@@ -125,7 +125,7 @@ def _section_steps(section: _Section, score: Score) -> list[Step]:
         steps.append(Step(section.held, None, first_cost=1, later_cost=1, unbend=unbend, hold=section.hold))
     tick, before, is_tuned = first + section.held, section.before, section.is_tuned
     for event, after in zip(section.events, [*section.events[1:], section.after]):
-        ticks = min(event.length, section.seam - event.start)
+        ticks = min(event.length, score.ticks_between(event.start, section.seam))
         steps += _silence(tick, event.start, score)
         cost = _cost(event, before)
         # Without its start, the same note is equal wherever it is in the song.

@@ -304,6 +304,15 @@ def test_a_tempo_can_change_in_the_intro_and_in_the_loop() -> None:
     assert text.endswith("\nc1\nt50 d1\n\n/\n\nt60 c1\nt45 d1\n")
 
 
+def test_a_note_is_held_into_a_loop_that_starts_new_bars() -> None:
+    """The intro ends after a quarter of its second bar. The rest of that bar is left out, and the note goes on."""
+    held, looped = Event(BAR, 96, FULL_GATE, 0, 62), Event(2 * BAR + 48, 144, FULL_GATE, 0, 64)
+    score = Score(BAR, BAR // 4, 3, 60, {0: [Event(0, BAR, FULL_GATE, 0, 60), held, looped]},
+                  (range(BAR + 48, 2 * BAR),), 2 * BAR, (TempoChange(2 * BAR, 45),))
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
+    assert text.endswith("#0 one l4\n\nc1\nd\n\n/\n\nt45 ^ e2.\n")
+
+
 def test_a_note_can_bend_after_the_song_has_looped() -> None:
     held = Event(96, 192, FULL_GATE, 0, 60, (Bend(48, 24, 62), Bend(144, 24, 72)))
     text = text_in_tempos({0: [Event(48, 48, FULL_GATE, 0, 67), held]}, bars=1)
