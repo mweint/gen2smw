@@ -139,8 +139,9 @@ def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
     if not sample:
         return None
     vibrato = vibrato_of(notes)
-    instrument = Instrument(sample, *tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato), stops=stops,
-                            tremolo=tremolo, vibrato=vibrato, recorded_hz=recorded.hz)
+    instrument = Instrument(sample, *tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato),
+                            ring=_usual_short_ring(notes), stops=stops, tremolo=tremolo, vibrato=vibrato,
+                            recorded_hz=recorded.hz)
     held = [seconds for seconds in _seconds(notes) if seconds < stops]
     if not held or longest_ring <= SHORT_RING:
         return instrument
@@ -180,7 +181,7 @@ def sliding_fm_instrument(notes: list[Note], tuning: float, gain: float, top: fl
     # AddmusicK only runs one command at a time while a note plays. That's a second slide or a release.
     options = [(option, count) for instrument in looping
                for option, count in ((instrument, 1 if instrument.release else 2),
-                                     (replace(instrument, release=None, ring=0.0), 2))]
+                                     (replace(instrument, release=None, ring=_usual_short_ring(notes)), 2))]
     sliding = [replace(option, slides=volume_slides.fit(game, our_levels(option, longest, tuning), count))
                for option, count in dict.fromkeys(options)]
     return min((instrument for instrument in sliding if instrument.loudest <= LOUDEST),
@@ -511,6 +512,10 @@ def _ringing(note: Note, held: float, longest: float) -> np.ndarray:
 def short_ring(note: Note, held: float, notes: list[Note]) -> float:
     """Seconds that a note goes on for after it was held this long, before the next sound of any of these cuts it off."""
     return _until_below(_ringing(note, held, min(_longest_ring(notes), RELEASE)), SOFTER)
+
+
+def _usual_short_ring(notes: list[Note]) -> float:
+    return short_ring(_recorded(notes), float(np.median(_seconds(notes))), notes)
 
 
 def _until_below(ringing: np.ndarray, decibels: float) -> float:
