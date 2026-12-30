@@ -90,7 +90,8 @@ def _place(change: TempoChange, channel: int, steps: list[Step], start: int, sco
 def _tie(event: Event, tick: int) -> int:
     """Where a note can be tied for a change of the tempo: where its vibrato changes with that, or as soon as it can."""
     ties = (*event.changes, *(change.tick for change in event.tempos))
-    return next((change.tick for change in event.tempos if change.tick >= tick), next_free_tick(tick, event.slides, ties))
+    in_tempos = (change.tick for change in event.tempos if change.tick >= tick)
+    return next(in_tempos, next_free_tick(tick, event.slides, ties))
 
 
 def _sounds_longer(event: Event, tie: int) -> int:

@@ -15,8 +15,7 @@ Everything runs in your browser. Your song isn't uploaded anywhere.
 It'll tell you if it can't do your song. The usual reasons:
 
 - More than eight of the Genesis's ten voices sound at once. The SNES can only play eight.
-- It has no clear beat, or it changes its tempo and has an intro.
-- It's from a PAL console.
+- It has no clear beat.
 - It's too big for the SNES's sound memory.
 
 I've only tried it on ToeJam & Earl so far, so expect some surprises with other games.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from functools import cache
 from typing import NamedTuple
@@ -101,7 +101,7 @@ def write_swells(notes: list[PlacedNote]) -> list[PlacedNote]:
     return out
 
 
-def cut_swells(swells: tuple[Swell, ...], volume: int, length: int) -> Iterator[Swell]:
+def cut_swells(swells: Iterable[Swell], volume: int | None, length: int) -> Iterator[Swell]:
     """The swells of a note that is only so many ticks long. `volume` is how loud it starts."""
     for swell in swells:
         if swell.at >= length:

@@ -241,8 +241,9 @@ def _holds_other_notes(notes: list[PlacedNote]) -> bool:
     for note in notes:
         if min(note.wanted, note.lasts, note.room) > note.seam + note.frame / note.tick:
             bend = tuple(note.bend.path) if note.bend else ()
+            volumes = tuple(note.loudness.path) if note.loudness else ()
             held.setdefault(note.channel, set()).add((note.seam, note.instrument, note.pitch, note.wanted, bend,
-                                                      note.vibrato_changes))
+                                                      note.vibrato_changes, volumes, note.sides))
     return any(len(different) > 1 for different in held.values())
 
 
@@ -278,12 +279,14 @@ def _event(note: PlacedNote, length: Length) -> Event:
         ties.append(next_free_tick(tick, slides, tuple(ties)))
         return ties[-1]
 
-    vibratos, swells, sides = (tuple(moved for change in changes if (moved := replace(change, at=free(change.at))).at < length.ticks)
+    vibratos, swells, sides = ([replace(change, at=free(change.at)) for change in changes]
                                for changes in (note.vibrato_changes, note.swells, note.sides))
     tempos = [replace(change, tick=free(change.tick)) for change in note.tempos]
     return Event(note.start, length.ticks, length.gate, note.instrument, note.pitch, slides, vibrato=note.vibrato,
-                 vibrato_changes=vibratos, tempos=tuple(change for change in tempos if change.tick < length.ticks),
-                 volume=note.volume, swells=tuple(cut_swells(swells, note.volume, length.ticks)), sides=sides)
+                 vibrato_changes=tuple(change for change in vibratos if change.at < length.ticks),
+                 tempos=tuple(change for change in tempos if change.tick < length.ticks),
+                 volume=note.volume, swells=tuple(cut_swells(swells, note.volume, length.ticks)),
+                 sides=tuple(change for change in sides if change.at < length.ticks))
 
 
 def _off_the_seam(slides: tuple[Slide, ...], seam: int) -> tuple[Slide, ...]:
