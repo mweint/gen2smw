@@ -445,10 +445,10 @@ def tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: fl
 
 
 def _bends(note: Note, tuning: float) -> set[float]:
-    """The pitches that it bends to and stays at for long enough to hear."""
+    """The pitches between semitones that it has for long enough to hear."""
     ends = [*(time for time, _ in note.pitches[1:]), note.end]
-    return {round(midi(hz) - tuning, 2) for (time, hz), end in zip(note.pitches[1:], ends[1:])
-            if end - time > SHORTEST_BEND * vgm.RATE}
+    pitches = [midi(hz) - tuning for (time, hz), end in zip(note.pitches, ends) if end - time > SHORTEST_BEND * vgm.RATE]
+    return {round(pitch, 2) for pitch in pitches if abs(pitch - round(pitch)) > PITCH_TOLERANCE}
 
 
 def _true_hz(pitch: int, notes: list[Note], tuning: float) -> float:

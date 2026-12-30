@@ -21,6 +21,7 @@ THIRDS = 4, 8  # ticks after a sixteenth; only notes of a triplet start there
 # and shorter (measured).
 START_DELAY = 0.0014
 FAINT = 1 / 3  # how much it counts that a note's ring ends too early, compared with when the note is let go
+CLOSE = 0.2  # of a note's length; if a short one is further off than that, it's too loud or too soft
 FILL = 0  # stands for as long as there is room: up to the next note or the end of a bar
 
 
@@ -43,12 +44,20 @@ _Options = dict[_Option, int]  # how many ticks each one is
 _Bar = list[int]  # the indexes of its notes
 
 
+class _Fit(NamedTuple):
+    """What a note can have."""
+
+    options: _Options
+    close: list[_Option]  # those that are CLOSE
+
+
 @dataclass(frozen=True)
 class _Group:
     """Notes that should get the same length, and the options that suit them all."""
 
     indexes: list[int]  # of the notes
     options: _Options
+    close: Counter[_Option]  # for how many of the notes each one is CLOSE
 
 
 def choose_lengths(notes: list[PlacedNote], bar: int) -> list[Length]:
@@ -96,22 +105,29 @@ def _gates(group: _Group) -> set[int]:
 
 
 def _most_common_gate(groups: list[_Group]) -> int:
-    """The gate that suits the most notes, and the highest one if there's a tie."""
+    """The gate that suits the most notes. If there's a tie, the one that is close for more of them, or the highest."""
     votes: Counter[int] = Counter()
+    close: Counter[int] = Counter()
     for group in groups:
         for gate in _gates(group):
             votes[gate] += len(group.indexes)
-    return max(votes, key=lambda gate: (votes[gate], gate))
+            close[gate] += max(group.close[option] for option in group.options if option.gate == gate)
+    return max(votes, key=lambda gate: (votes[gate], close[gate], gate))
 
 
 def _most_common_option(gate: int, groups: list[_Group]) -> _Option:
-    """The option that suits the most notes. If there's a tie, the one without a rest after it, or else the longest."""
+    """The option that suits the most notes.
+
+    If there's a tie, it's the one that is close for more of them, the one without a rest after it, or the longest.
+    """
     votes: Counter[_Option] = Counter()
+    close: Counter[_Option] = Counter()
     for group in groups:
         for option in group.options:
             if option.gate == gate:
                 votes[option] += len(group.indexes)
-    return max(votes, key=lambda option: (votes[option], option.length == FILL, option.length))
+                close[option] += group.close[option]
+    return max(votes, key=lambda option: (votes[option], close[option], option.length == FILL, option.length))
 
 
 def _group(notes: list[PlacedNote], bar: int) -> list[_Group]:
@@ -120,11 +136,11 @@ def _group(notes: list[PlacedNote], bar: int) -> list[_Group]:
     A frame more or less would otherwise hide the repeats.
     """
     together = Counter(note.start for note in notes)
-    options = [_fitting_options(note, bar, START_DELAY * (together[note.start] - 1)) for note in notes]
+    fits = [_fitting_options(note, bar, START_DELAY * (together[note.start] - 1)) for note in notes]
     groups = []
     for bars in _same_bars(notes, bar):
         while bars:
-            merged, bars = _merge(bars, options)
+            merged, bars = _merge(bars, fits)
             groups += merged
     return groups
 
@@ -143,21 +159,22 @@ def _same_bars(notes: list[PlacedNote], bar: int) -> list[list[_Bar]]:
     return list(same.values())
 
 
-def _merge(bars: list[_Bar], options: list[_Options]) -> tuple[list[_Group], list[_Bar]]:
+def _merge(bars: list[_Bar], fits: list[_Fit]) -> tuple[list[_Group], list[_Bar]]:
     """Merge the first bar with all others that can have the same lengths. Returns its notes, and the other bars."""
     first, *others = bars
-    groups = [_Group([index], options[index]) for index in first]
+    groups = [_Group([index], fits[index].options, Counter(fits[index].close)) for index in first]
     left = []
     for indexes in others:
-        shared = [dict(group.options.items() & options[index].items()) for group, index in zip(groups, indexes)]
+        shared = [dict(group.options.items() & fits[index].options.items()) for group, index in zip(groups, indexes)]
         if all(shared):
-            groups = [_Group([*group.indexes, index], both) for group, index, both in zip(groups, indexes, shared)]
+            groups = [_Group([*group.indexes, index], both, group.close + Counter(fits[index].close))
+                      for group, index, both in zip(groups, indexes, shared)]
         else:
             left.append(indexes)
     return groups, left
 
 
-def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Options:
+def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Fit:
     """The plainest lengths that end within a frame of the game's, or else the closest ones.
 
     If there are none because a bar line cuts off its ring, the rest after it goes on past that. `delay` is how many
@@ -165,7 +182,8 @@ def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Options:
     """
     frame, wanted = note.frame / note.tick, min(note.wanted, note.lasts)
     room, rings = _room(note, max(wanted, note.rings) - frame + delay / note.tick, bar), min(note.rings, note.room)
-    for goes_on, grid in product((False, True) if note.rings else (False,), TRIPLET_GRIDS if _is_in_triplet(note) else GRIDS):
+    grids = TRIPLET_GRIDS if _is_in_triplet(note) else GRIDS
+    for goes_on, grid in product((False, True) if note.rings else (False,), grids):
         options = _options_ending_on(grid, note, room)
         tied = {ticks: _tied(note, ticks) for ticks in {*options.values()}}
         errors = {option: max(abs(min(tied[ticks] + key_off(ticks - tied[ticks], option.gate), note.lasts) - wanted),
@@ -174,7 +192,8 @@ def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Options:
         closest = min(errors.values())
         if closest <= frame:
             break
-    return {option: options[option] for option, error in errors.items() if error <= max(frame, closest)}
+    return _Fit({option: options[option] for option, error in errors.items() if error <= max(frame, closest)},
+                [option for option, error in errors.items() if error <= min(frame, CLOSE * wanted)])
 
 
 def _is_in_triplet(note: PlacedNote) -> bool:

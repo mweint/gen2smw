@@ -56,9 +56,9 @@ def tune(rates: dict[int, float], uses: Counter[int], highest: int, vibrato: flo
     """Find the multiplier that suits the most-played notes best, and how many semitones higher to write the notes.
 
     `rates` is how fast each pitch has to play the sample, in Hz, and `uses` how often the song plays it. `bends` is
-    like `rates`, for the pitches between semitones that notes bend to. `highest` and `lowest` are the furthest that bends go, and `vibrato` is in cents. If the rounding is too coarse, the
-    notes are written an octave or more higher, or else lower. Notes that AddmusicK doesn't have are always written
-    higher or lower.
+    like `rates`, for the pitches between semitones that notes start at or bend to. `highest` and `lowest` are the
+    furthest that bends go, and `vibrato` is in cents. If the rounding is too coarse, the notes are written an octave or
+    more higher, or else lower. Notes that AddmusicK doesn't have are always written higher or lower.
     """
     options = []
     for raised in _possible_raises(min(lowest, *uses), highest):
