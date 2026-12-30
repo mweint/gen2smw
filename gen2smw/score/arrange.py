@@ -4,6 +4,8 @@ The game plays a part on whichever voice is free, so a bass line can move to ano
 through the song, and a melody can go between the hits of a drum. Every voice starts out as a channel.
 Two channels that are both silent for a moment can trade places from there on. The SNES has two more
 channels than the Genesis has voices, so a melody can also leave the channel of a drum, one note at a time.
+
+Sound effects cut into the last two channels, so a song that needs those plays its quietest parts there.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from gen2smw.reading.fm_notes import midi
 from gen2smw.reading.song import Sound
 
 CHANNELS = 8
+EFFECT_CHANNELS = 2  # the last ones, which jumps, coins and other sound effects take over
 NEW_CHANNEL_COST = 10  # changes to or from a melody that a new channel has to save
 MELODY_PITCHES = 3  # an instrument that plays fewer, like a drum, isn't a melody
 
@@ -41,13 +44,31 @@ class _Move(NamedTuple):
 
 
 def arrange(played: Played, instruments: list[Instrument], seconds: float) -> Played:
-    """What each SNES channel plays: as few instruments as possible, and melodies apart from the rest."""
+    """What each SNES channel plays: as few instruments as possible, and melodies apart from the rest.
+
+    The channels come out in order.
+    """
     end = round(seconds * vgm.RATE)
     played = _collect_instruments(played, instruments, end)
     while trades := _trades_that_move_a_melody(played, instruments, end):
         for trade in trades:
             played = _traded(played, trade)
-    return played
+    return _quietest_last(played, instruments)
+
+
+def _quietest_last(played: Played, instruments: list[Instrument]) -> Played:
+    """Put the quietest channels where sound effects cut in, with the very quietest last."""
+    safe = CHANNELS - EFFECT_CHANNELS
+    by_power = sorted(played, key=lambda channel: _average_power(played[channel], instruments), reverse=True)
+    order = sorted(by_power[:safe], key=list(played).index) + by_power[safe:]
+    return {channel: played[channel] for channel in order}
+
+
+def _average_power(sounds: PlayedSounds, instruments: list[Instrument]) -> float:
+    """How loud a channel is while it plays."""
+    lengths = [sound.end - sound.start for sound, _ in sounds]
+    powers = [instruments[number].sample.power for _, number in sounds]
+    return sum(power * length for power, length in zip(powers, lengths)) / sum(lengths)
 
 
 def _collect_instruments(played: Played, instruments: list[Instrument], end: int) -> Played:

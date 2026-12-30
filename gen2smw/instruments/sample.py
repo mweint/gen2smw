@@ -37,6 +37,7 @@ class Sample:
     rate: float  # Hz
     volume: int  # AddmusicK's v
     sustain_rate: int  # of the S-DSP: how fast it fades while it loops, or 0
+    power: float = 0.0  # its average, at the volume it plays
 
 
 def whole(wave: np.ndarray, seconds: float, gain: float, top: float) -> Sample:
@@ -59,7 +60,8 @@ def _stored(wave: np.ndarray, rate: float, loop: int | None = None, sustain_rate
     """Encode it as loud as it fits, and pick the volume that turns it back down."""
     peak = abs(wave).max()
     volume = next((volume for volume in range(1, 256) if peak * _full_scale(volume) <= PEAK), 255)
-    return Sample(encode(wave * _full_scale(volume), loop), rate, volume, sustain_rate)
+    power = float((wave ** 2).mean())
+    return Sample(encode(wave * _full_scale(volume), loop), rate, volume, sustain_rate, power)
 
 
 def _full_scale(volume: int) -> float:
