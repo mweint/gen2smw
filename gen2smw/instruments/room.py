@@ -1,7 +1,7 @@
 """Make samples smaller where you miss the least, if they don't fit in the SNES's sound memory.
 
-A sample can lose its highest frequencies or loop earlier, and notes can use one that was recorded for others with the
-same FM patch.
+A sample can lose its highest frequencies, loop earlier or loop at all, and notes can use one that was recorded for
+others with the same FM patch.
 """
 
 from __future__ import annotations
@@ -11,11 +11,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from functools import cache
 
-from gen2smw.instruments.group import CLOSE
+from gen2smw.instruments.group import CLOSE, Group, Grouper
 from gen2smw.instruments.instrument import Instrument
-from gen2smw.instruments.listen import furthest_off, share_off, tone_off
+from gen2smw.instruments.listen import furthest_off, lacks_tremolo, share_off, tone_off
 from gen2smw.instruments.record import borrowed
 from gen2smw.instruments.sample import power_above
+from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.song import Sound
 from gen2smw.reading.vgm import RATE
 from gen2smw.reading.ym2612 import Patch
@@ -55,6 +56,7 @@ def fit(recordings: list[Recording], room: float, tuning: float, gain: float) ->
     while sum(len(recording.instrument.sample.data) for recording in recordings) > room:
         pairs = itertools.permutations(recordings, 2)
         found = [*(way(recording, tuning) for way in (_duller, _shorter) for recording in recordings),
+                 *(_looped(recording, tuning, gain) for recording in recordings),
                  *(_shared(owner, borrower, tuning, gain) for owner, borrower in pairs)]
         ways = [way for way in found if way]
         if not ways:
@@ -102,17 +104,56 @@ def _shorter(recording: Recording, tuning: float) -> _Way | None:
 
 
 @cache
+def _looped(recording: Recording, tuning: float, gain: float) -> _Way | None:
+    """Repeat a piece of a sound that was recorded until it's silent, and let the envelope fade."""
+    if recording.instrument.sample.loop is not None or recording.smaller or not isinstance(recording.sounds[0], Note):
+        return None
+    notes = _as_loud(recording.sounds, recording.attenuation)
+    group = _with_a_loop(tuple(notes), tuning, gain)
+    instrument = group.make(recording.top) if group.off <= CLOSE else None
+    if not instrument or lacks_tremolo(instrument, notes, tuning):
+        return None
+    looped = replace(recording, instrument=instrument, make=group.make)
+    saved = len(recording.instrument.sample.data) - len(instrument.sample.data)
+    if saved <= 0 or not all(_lent(looped, borrower, tuning, gain) for borrower in recording.borrowers):
+        return None
+    closer = share_off(tone_off(instrument, notes, tuning, gain)) - share_off(
+        tone_off(recording.instrument, notes, tuning, gain))
+    return _Way(saved, _heard(recording) * max(closer, 0), (recording,), looped)
+
+
+@cache
+def _with_a_loop(notes: tuple[Note, ...], tuning: float, gain: float) -> Group:
+    has_commands = any(note.volumes or note.sides for note in notes)
+    return Grouper(tuning, gain, TOPS[0], has_commands).with_a_loop(list(notes))
+
+
+@cache
 def _shared(owner: Recording, borrower: Recording, tuning: float, gain: float) -> _Way | None:
     """Let one recording's notes use the other one's sample."""
     if not owner.patch or owner.patch != borrower.patch or borrower.borrowers:
         return None
-    as_loud = [replace(note, attenuation=owner.attenuation) for note in borrower.sounds]
-    instrument = borrowed(owner.instrument, borrower.sounds, tuning)
-    if not instrument or furthest_off(instrument, as_loud, tuning, gain) > CLOSE:
+    instrument = _lent(owner, borrower, tuning, gain)
+    if not instrument:
         return None
-    missed = _loudness(borrower) * share_off(tone_off(instrument, as_loud, tuning, gain))
+    notes = _as_loud(borrower.sounds, owner.attenuation)
+    missed = _loudness(borrower) * share_off(tone_off(instrument, notes, tuning, gain))
     return _Way(len(borrower.instrument.sample.data), missed, (owner, borrower),
                 replace(owner, borrowers=(*owner.borrowers, borrower)))
+
+
+def _lent(owner: Recording, borrower: Recording, tuning: float, gain: float) -> Instrument | None:
+    """One recording's instrument for the notes of another one, if they're CLOSE with it."""
+    if owner.instrument.slides and any(note.volumes or note.sides for note in borrower.sounds):
+        return None  # AddmusicK can't slide a volume that the note has commands for
+    instrument = borrowed(owner.instrument, borrower.sounds, tuning)
+    notes = _as_loud(borrower.sounds, owner.attenuation)
+    return instrument if instrument and furthest_off(instrument, notes, tuning, gain) <= CLOSE else None
+
+
+def _as_loud(notes: list[Note], attenuation: int) -> list[Note]:
+    """The notes as loud as the instrument was recorded."""
+    return [replace(note, attenuation=attenuation) for note in notes]
 
 
 def _heard(recording: Recording) -> float:

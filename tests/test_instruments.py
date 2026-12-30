@@ -423,7 +423,9 @@ def test_an_envelope_that_restarts_the_wave_makes_the_pitch(monkeypatch: pytest.
     notes = [replace(NOTE, patch=patch, start=start, end=start + 2 * RATE, pitches=((start, hz),))
              for start, hz in ((0, 440.0), (3 * RATE, 550.0))]
     assert record.buzzes(notes) and not record.buzzes([NOTE])
-    instruments, _ = record_song(Song(6.0, {0: notes}, ()), gain=1.0).instruments()
+    recorded = record_song(Song(6.0, {0: notes}, ()), gain=1.0)
+    assert not any(recording.patch for recording in recorded.recordings)  # neither can use the other one's sample
+    instruments, _ = recorded.instruments()
     assert len(instruments) == 2
     for instrument in instruments:
         loop = len(instrument.sample.samples) - instrument.sample.loop
@@ -509,6 +511,26 @@ def test_samples_that_dont_fit_lose_highs_or_give_way_to_another() -> None:
     assert len(shared.borrowers) == 1
     with pytest.raises(ValueError, match="don't fit"):
         fit(recordings, 9, tuning=0.0, gain=1.0)
+
+
+def test_a_sound_that_fades_away_gets_a_loop_if_it_doesnt_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: 10 ** (-40 * time / 20))
+    make = partial(record.fm_instrument, [NOTE], 0.0, 1.0)
+    whole = Recording([NOTE], make(9600), make, NOTE.patch)
+    size = len(whole.instrument.sample.data)
+    [looped_one] = fit([whole], size // 5, tuning=0.0, gain=1.0)
+    assert whole.instrument.sample.loop is None and looped_one.instrument.sample.loop is not None
+    assert listen.furthest_off(looped_one.instrument, [NOTE], 0.0, 1.0) < 0.65
+
+
+def test_later_parts_of_an_envelope_share_a_sample_if_they_dont_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: 1)
+    parts = [replace(NOTE, start=start, end=start + RATE, pitches=((start, hz),), since=round(since * RATE))
+             for start, hz, since in ((0, 440.0, 1.28), (RATE, 440.0, 2.56))]
+    recorded = record_song(Song(2.0, {0: parts}, ()), gain=1.0)
+    first, second = (len(recording.instrument.sample.data) for recording in recorded.recordings)
+    instruments, _ = recorded.instruments(room=max(first, second))
+    assert len({instrument.sample.data for instrument in instruments}) == 1
 
 
 def test_notes_that_only_differ_in_volume_share_a_sample() -> None:

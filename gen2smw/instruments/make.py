@@ -158,8 +158,9 @@ def _fm_recordings(ranges: list[list[Note]], tuning: float, gain: float) -> list
     recordings = []
     for group in _groups(as_loud, tuning, gain):
         same = [originals[note] for note in group.notes]
-        is_plain = not (notes[0].patch.tone_depends_on_volume or notes[0].since or any(note.changes for note in notes))
-        patch = notes[0].patch if is_plain else None
+        # A sound that an envelope restarts has the same pitch at every key, so another key's sample is no use
+        cant_share = notes[0].patch.tone_depends_on_volume or any(note.changes for note in notes) or buzzes(notes)
+        patch = None if cant_share else notes[0].patch
         recording = Recording(same, group.instrument, group.make, patch, least)
         if group.smaller:
             closer = share_off(group.smaller.tone_off) - share_off(group.tone_off)

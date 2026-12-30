@@ -70,6 +70,10 @@ class Grouper:
                 return trembling
         return best
 
+    def with_a_loop(self, notes: list[Note]) -> Group:
+        """The same if its sample has to loop, which makes it short."""
+        return self._closest(notes, self.looping)
+
     def average_tone_off(self, group: Group) -> float:
         """How far off the tone of its notes is on average, going by the pitches that come most often."""
         if not group.instrument:
