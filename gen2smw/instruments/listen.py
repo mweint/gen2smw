@@ -89,14 +89,21 @@ def alone(note: Note) -> Note:
     if note.cut < math.inf:
         heard = min(heard, round((note.cut - note.start) / step))
     pitches = tuple((time - note.start, hz) for time, hz in note.pitches)
-    return replace(note, voice=0, start=0, end=round(held * step), pitches=pitches, cut=round(heard * step),
-                   patch=replace(note.patch, vibrato=0), own_vibrato=None, later_vibratos=())  # AddmusicK adds it
+    lone = replace(note, voice=0, start=0, end=round(held * step), pitches=pitches, cut=round(heard * step),
+                   own_vibrato=None, later_vibratos=(), volumes=(), sides=())
+    return lone.without("vibrato")  # AddmusicK adds it
 
 
 @cache
 def game_levels(note: Note) -> np.ndarray:
     """The volume in the game of a note from `alone`."""
     return levels(render_note(note, note.end / RATE, note.cut / RATE))
+
+
+def held_apart(note: Note, other: Note) -> float:
+    """How far apart the volumes of two notes are in the game until they're let go. Above 1 they clearly are."""
+    held = [game_levels(lone)[:max(round(lone.end / RATE / STEP), 1)] for lone in map(alone, (note, other))]
+    return _apart(*held)
 
 
 def our_levels(instrument: Instrument, note: Note, tuning: float) -> np.ndarray:

@@ -121,6 +121,12 @@ def split(shape: Shape, end: int) -> list[Part]:
     return []
 
 
+def shape_after(shape: Shape, start: int) -> Part:
+    """What is left of a shape after a while."""
+    now = [step for time, step in shape if time <= start][-1]
+    return _part(((start, now), *((time, step) for time, step in shape if time > start)))
+
+
 def _part(shape: Shape) -> Part:
     start, quieter = shape[0][0], min(step for _, step in shape)
     return Part(start, tuple((time - start, step - quieter) for time, step in shape), quieter)

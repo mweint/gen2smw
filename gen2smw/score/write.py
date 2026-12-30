@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator
 from dataclasses import replace
+from functools import partial
 from itertools import count, groupby, pairwise
+from typing import TypeVar
 
 from gen2smw.instruments.instrument import Instrument, Played
 from gen2smw.instruments.sample import decibels_per_second
@@ -22,15 +24,20 @@ from gen2smw.score.notation import (
     SLOWEST_TICK,
     Event,
     Score,
+    SideChange,
     Slide,
+    Swell,
     TempoChange,
     VibratoChange,
     ticks_to_settle,
 )
 from gen2smw.score.placed_note import PlacedNote, PlacedSound
+from gen2smw.score.swells import cut_swells, loudness, side_changes, write_swells
 
 FADED = 24  # dB; what is this much softer than when a note was let go isn't heard anymore
 FIRST_LATE = 0.010  # seconds; about how late AddmusicK starts the first notes, because it sets up all channels then
+
+_Change = TypeVar("_Change", VibratoChange, Swell, SideChange)
 
 
 def write_score(song: Song, played: Played, instruments: list[Instrument]) -> Score:
@@ -49,6 +56,7 @@ def write_score(song: Song, played: Played, instruments: list[Instrument]) -> Sc
         skips = _with_skip(skips, loop.stop, bar)
     notes = [replace(note, start=_counted(note.start, skips)) for note in notes]
     notes = write_bends(notes, bar, [instrument.wait(clock.shortest_tick) for instrument in instruments])
+    notes = write_swells(notes)
     channels = _events(notes, bar, instruments, has_changes=bool(clock.changes))
     end = _counted(loop.stop, skips) if loop else max(
         *(events[-1].start + events[-1].length for events in channels.values()),
@@ -155,10 +163,13 @@ def _placed_notes(sounds: list[PlacedSound], instruments: list[Instrument], tuni
             wanted = (instrument.let_go(sound) - sound.start) / vgm.RATE + FIRST_LATE * (placed.start == 0)
             lasts = instrument.lasts(pitch)
             vibrato, vibrato_changes = vibratos(sound, instrument, tuning, tick)
+            ticks = partial(clock.ticks, placed.start)
+            sides = side_changes(sound, ticks)
             notes.append(PlacedNote(channel, placed.start, placed.instrument, pitch, bend, room,
                                     clock.ticks(placed.start, wanted), clock.ticks(placed.start, lasts), tick,
                                     clock.ticks(placed.start, _rings_until(sound, instrument)),
                                     vibrato=vibrato, vibrato_changes=vibrato_changes,
+                                    loudness=loudness(sound, instrument, sides, ticks, room), sides=sides,
                                     seam=_ticks_to_seam(placed.start, loop)))
     return notes
 
@@ -215,8 +226,8 @@ def _events(notes: list[PlacedNote], bar: int, instruments: list[Instrument],
     return {channel: mark_lowered(events) for channel, events in channels.items()}
 
 
-def _after_slides(changes: tuple[VibratoChange, ...], slides: tuple[Slide, ...]) -> list[VibratoChange]:
-    """The changes of a vibrato, a bit later if AddmusicK wouldn't have read the slide before yet."""
+def _after_slides(changes: tuple[_Change, ...], slides: tuple[Slide, ...]) -> list[_Change]:
+    """The changes of something else, a bit later if AddmusicK wouldn't have read the slide before yet."""
     settled = {slide.at: slide.at + ticks_to_settle(slides[:count]) for count, slide in enumerate(slides, 1)}
     return [replace(change, at=max([change.at, *(until for at, until in settled.items() if at < change.at)]))
             for change in changes]
@@ -226,11 +237,13 @@ def _event(note: PlacedNote, length: Length) -> Event:
     """Give a note its length, without the slides that would be too close to its end."""
     slides = tuple(slide for count, slide in enumerate(note.slides, 1)
                    if slide.at <= length.ticks - ticks_to_settle(note.slides[:count]))
-    changes = tuple(change for change in _after_slides(note.vibrato_changes, slides) if change.at < length.ticks)
+    changes, swells, sides = (tuple(change for change in _after_slides(changes, slides) if change.at < length.ticks)
+                              for changes in (note.vibrato_changes, note.swells, note.sides))
+    swells = tuple(cut_swells(swells, note.volume, length.ticks)) if swells else ()
     if any(slide.at < change.at < slide.at + ticks_to_settle(slides[:count], changes)
            for count, slide in enumerate(slides, 1) for change in (*changes, *slides[count:])):
         raise ValueError(f"channel {note.channel + 1} changes a vibrato during quick slides, which isn't supported")
     if length.ticks > note.seam and slides and slides[-1].at > note.seam - ticks_to_settle(slides):
         raise ValueError(f"channel {note.channel + 1} bends a note while the song loops, which isn't supported")
     return Event(note.start, length.ticks, length.gate, note.instrument, note.pitch, slides, vibrato=note.vibrato,
-                 vibrato_changes=changes)
+                 vibrato_changes=changes, volume=note.volume, swells=swells, sides=sides)

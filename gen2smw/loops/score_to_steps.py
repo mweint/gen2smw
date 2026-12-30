@@ -78,9 +78,10 @@ def _section_steps(section: _Section, score: Score) -> list[Step]:
         ticks = min(event.length, section.seam - event.start)
         steps += _silence(tick, event.start, score)
         cost = _cost(event, before)
-        changes = tuple(change for change in event.vibrato_changes if change.at < ticks)
+        changes, swells, sides = (tuple(change for change in changes if change.at < ticks)
+                                  for changes in (event.vibrato_changes, event.swells, event.sides))
         # Without its start, the same note is equal wherever it is in the song.
-        anywhere = replace(event, start=0, length=ticks, vibrato_changes=changes)
+        anywhere = replace(event, start=0, length=ticks, vibrato_changes=changes, swells=swells, sides=sides)
         steps.append(Step(ticks, anywhere, cost, cost, bend=event.lowered and is_tuned,
                           unbend=event.lowered and after is not None and not after.lowered,
                           hold=section.hold if ticks < event.length else None))
@@ -92,8 +93,9 @@ def _cost(event: Event, before: list[Event]) -> int:
     """How much there is to read. What one of the notes `before` has too isn't written again."""
     new_instrument = any(event.instrument != other.instrument for other in before)
     new_gate = any(event.gate != other.gate for other in before)
-    new_volume = any(event.instrument == other.instrument and event.volume != other.volume for other in before)
-    return 1 + new_instrument + new_gate + new_volume + len(event.slides) + len(event.vibrato_changes)
+    new_volume = any(event.instrument == other.instrument and event.volume != other.volume_after for other in before)
+    in_note = len(event.slides) + len(event.vibrato_changes) + len(event.swells) + len(event.sides)
+    return 1 + new_instrument + new_gate + new_volume + in_note
 
 
 def _silence(start: int, end: int, score: Score) -> Iterator[Step]:

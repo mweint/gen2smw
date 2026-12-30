@@ -9,19 +9,22 @@ import pytest
 from build_vgm import A4, KEY_OFF, KEY_ON, SPEAKERS_ON, fm, vgm_file, wait
 
 from gen2smw.emulator import SNES_RATE
-from gen2smw.instruments import carried, interpolation, listen, record
+from gen2smw.instruments import carried, changing, interpolation, listen, record
 from gen2smw.instruments.brr import encode
+from gen2smw.instruments.changing import split_changes, with_all_changes
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.make import record_song
+from gen2smw.instruments.record import pitch_ranges
 from gen2smw.instruments.room import Recording, fit
 from gen2smw.instruments.sample import Sample, decibels_per_second, looped
 from gen2smw.instruments.slides import fit as fit_slides
 from gen2smw.instruments.split import split
 from gen2smw.instruments.strikes import split_strikes
-from gen2smw.instruments.tuning import HIGHEST, LOWEST, RECORDED_PITCH, dsp_pitch, tune
+from gen2smw.instruments.tuning import HIGHEST, LOWEST, REACH, RECORDED_PITCH, dsp_pitch, tune
 from gen2smw.instruments.volume import STEP
 from gen2smw.reading import vgm
-from gen2smw.reading.fm_notes import Note, frequency
+from gen2smw.reading.fm_notes import Note, frequency, midi
+from gen2smw.reading.held_sound import Change
 from gen2smw.reading.song import Song, read_song
 from gen2smw.reading.vgm import RATE
 from gen2smw.reading.vibrato import Vibrato
@@ -222,10 +225,103 @@ def test_an_instrument_is_as_loud_as_most_of_its_notes(monkeypatch: pytest.Monke
     assert listen.too_loud(group.instrument, high, tuning=0.0, gain=1.0) == pytest.approx(0, abs=0.7)
 
 
-def test_a_sound_that_changes_too_often_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0.01))
-    with pytest.raises(ValueError, match="louder and softer in a way that isn't supported"):
-        record_song(Song(3.0, {0: [NOTE]}, ()), gain=1.0)
+def test_the_notes_of_a_sound_that_changes_too_often_for_slides_correct_its_volume(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0.1))
+    [instrument], _ = record_song(Song(3.0, {0: [NOTE]}, ()), gain=1.0).instruments()
+    loud, soft, loud_again = instrument.corrected_by(np.array([0.12, 0.38, 0.62]))
+    assert not instrument.slides
+    assert (loud - soft, loud_again - soft) == (pytest.approx(20, abs=3), pytest.approx(20, abs=3))
+
+
+OTHER = replace(PATCH, algorithm=7)
+
+
+def play_overtone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the emulator play a note with an overtone while it has the OTHER patch."""
+    listen.game_levels.cache_clear()
+    changing._held.cache_clear()
+
+    def render(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        starts = [(change.after - note.since) / RATE for change in note.instruments]
+        now = np.searchsorted(starts, time, "right").clip(1) - 1
+        has_overtone = np.array([change.patch.algorithm == 7 for change in note.instruments])[now]
+        softer = 10 ** (-0.75 * np.array([change.softer for change in note.instruments])[now] / 20)
+        wave = np.sin(2 * np.pi * note.hz * time) + np.sin(2 * np.pi * 3 * note.hz * time) * has_overtone
+        return 0.1 * wave * softer * (time < held)
+
+    for module in (record, listen, changing):
+        monkeypatch.setattr(module, "render_note", render)
+
+
+def test_a_note_with_another_tone_after_a_while_goes_on_as_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    play_overtone(monkeypatch)
+    after = RATE // 2
+    first, second = split_changes({0: [replace(NOTE, changes=(Change(after, OTHER, 0),))]})[0]
+    assert (first.patch, first.end, first.changes) == (PATCH, after, ())
+    assert (second.patch, second.start, second.end, second.changes) == (OTHER, after, NOTE.end, ())
+    assert second.strikes_again and not first.strikes_again
+
+
+def test_a_change_right_after_the_start_is_in_the_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    play_overtone(monkeypatch)
+    after = RATE // 10
+    voices = {0: [replace(NOTE, changes=(Change(after, OTHER, 0),))]}
+    [note] = split_changes(voices)[0]
+    assert [change.after for change in note.changes] == [after]
+    [instrument], _ = record_song(Song(3.0, voices, ()), gain=1.0).instruments()
+    assert instrument.sample.loop / instrument.sample.rate > 0.1
+
+
+def test_a_change_that_you_cannot_hear_does_not_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    play_overtone(monkeypatch)
+    same = replace(PATCH, feedback=2)
+    [note] = split_changes({0: [replace(NOTE, changes=(Change(RATE // 2, same, 0),))]})[0]
+    assert not note.changes
+
+
+def test_only_notes_that_are_long_enough_need_a_recording_with_a_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same goes for one that is let go before it."""
+    changes = Change(RATE // 10, OTHER, 0), Change(RATE // 5, PATCH, 0)
+    longest, longer = (replace(NOTE, changes=changes[:count]) for count in (2, 1))
+    shorter, longer = replace(NOTE, end=RATE // 20), replace(longer, end=RATE // 6)
+    assert set(with_all_changes([shorter, longest, longer]).values()) == {changes}
+    assert with_all_changes([NOTE, longest]) == {NOTE: (), longest: changes}
+
+
+def test_a_volume_that_many_notes_have_is_in_their_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    play_overtone(monkeypatch)
+    fading = [replace(NOTE, start=start * 3 * RATE, end=(3 * start + 2) * RATE, volumes=((0, 0), (RATE, 8)),
+                      pitches=((start * 3 * RATE, 440.0),)) for start in range(4)]
+    alike, few = (split_changes({0: notes})[0] for notes in (fading, fading[:2]))
+    assert [change.softer for change in alike[0].changes] == [0, 8] and not alike[0].volumes
+    assert few == fading[:2]
+
+
+def test_the_notes_that_the_game_changes_the_volume_of_do_not_slide_by_themselves(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """AddmusicK can only do one at a time."""
+    play(monkeypatch, lambda time, note: np.interp(time, (0, 1.4), (0.1, 1)))
+    fading = replace(NOTE, start=3 * RATE, end=5 * RATE, pitches=((3 * RATE, 440.0),), volumes=((0, 0), (RATE, 8)))
+    instruments, played = record_song(Song(6.0, {0: [NOTE, fading]}, ()), gain=1.0).instruments()
+    assert [bool(instruments[number].slides) for _, number in played[0]] == [True, False]
+
+
+def test_a_note_that_slides_further_than_addmusick_can_is_several() -> None:
+    pitches = tuple((round(step * RATE / 10), frequency(110 - 10 * step)) for step in range(9))
+    voices = split_changes({0: [replace(NOTE, pitches=pitches)]})
+    assert [round(midi(hz)) for note in voices[0] for _, hz in note.pitches] == [*range(110, 20, -10)]
+    assert all(max(note.pitches[0][1], 0) <= note.pitches[-1][1] * 2 ** (REACH / 12) for note in voices[0])
+    assert [note.end for note in voices[0]] == [voices[0][1].start, NOTE.end]
+
+
+def test_notes_that_slide_far_in_other_directions_have_their_own_instruments() -> None:
+    up, down = (replace(NOTE, start=start, pitches=((start, frequency(60)), (start + 100, frequency(to))))
+                for start, to in ((0, 100), (1, 28)))
+    assert pitch_ranges([up, down], [60], 0.0) == {down: 0, up: 1}
+    assert pitch_ranges([up, replace(down, pitches=up.pitches)], [60], 0.0) == dict.fromkeys(
+        [up, replace(down, pitches=up.pitches)], 0)
 
 
 def test_the_notes_that_can_be_furthest_off_are_long_for_their_pitch() -> None:
@@ -255,6 +351,16 @@ def test_an_envelope_that_repeats_is_several_notes(monkeypatch: pytest.MonkeyPat
     strikes = split_strikes({0: [repeating]})[0]
     assert [round(strike.start / RATE, 1) for strike in strikes] == [0, 0.5, 1, 1.5]
     assert [strike.attenuation for strike in strikes] == [0, 8, 8, 8]  # half as loud, in steps of 0.75 dB
+
+
+def test_an_envelope_that_stays_loud_after_its_first_strike_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    def volume(time: np.ndarray, note: Note) -> np.ndarray:
+        pressed = time + note.since / RATE
+        return np.where(pressed < 0.4, 10 ** (-pressed * 5), 1)
+
+    play(monkeypatch, volume)
+    first, after = split_strikes({0: [replace(NOTE, patch=replace(PATCH, operators=((0,) * 6 + (11,),) * 4))]})[0]
+    assert not first.since and after.since / RATE == pytest.approx(0.4, abs=0.1)
 
 
 def test_a_tremolo_that_a_loop_would_lose_is_played_by_addmusick(monkeypatch: pytest.MonkeyPatch) -> None:

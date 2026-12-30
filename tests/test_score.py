@@ -9,11 +9,22 @@ from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.song import Song, Sound
 from gen2smw.reading.vgm import FRAME, RATE
 from gen2smw.reading.vibrato import Vibrato
-from gen2smw.reading.ym2612 import Patch
+from gen2smw.reading.ym2612 import Patch, Speakers
 from gen2smw.score.arrange import arrange
 from gen2smw.score.lengths import Length, choose_lengths
-from gen2smw.score.notation import SIXTEENTH, Event, Score, Slide, TempoChange, VibratoChange, ticks_to_settle
+from gen2smw.score.notation import (
+    SIXTEENTH,
+    Event,
+    Score,
+    SideChange,
+    Slide,
+    Swell,
+    TempoChange,
+    VibratoChange,
+    ticks_to_settle,
+)
 from gen2smw.score.placed_note import PlacedNote
+from gen2smw.score.swells import cut_swells
 from gen2smw.score.write import write_score
 
 STEP = 5512  # a sixteenth note at 120 BPM, in log steps
@@ -142,6 +153,48 @@ def test_a_vibrato_starts_and_stops_with_the_games() -> None:
     event = score({0: [*(note(start, (0, 440.0)) for start in range(0, 56, 8)), held]})[0][-1]
     assert event.vibrato == VibratoChange(2 * SIXTEENTH, VIBRATO.hz, VIBRATO.cents)
     assert event.vibrato_changes == (VibratoChange(4 * SIXTEENTH, 0, 0),)
+
+
+def changing(**changes: tuple) -> Event:
+    """How a note of eight sixteenths is written whose volume or speakers change."""
+    plain = [note(start, (0, 440.0)) for start in range(0, 56, 8)]
+    return score({0: [*plain, replace(note(56, (0, 440.0)), **changes)]})[0][-1]
+
+
+def test_a_note_that_gets_softer_at_once_has_a_new_volume() -> None:
+    event = changing(volumes=((0, 0), (4 * STEP, 8)))  # 6 dB, which is a v that is about 0.7 times as high
+    [swell] = event.swells
+    assert (swell.at, swell.ticks) == (4 * SIXTEENTH, 0)
+    assert swell.volume / event.volume == pytest.approx(0.71, abs=0.06)
+
+
+def test_a_note_that_fades_step_by_step_slides() -> None:
+    event = changing(volumes=tuple((frame * FRAME, frame // 3) for frame in range(0, 60, 3)))  # 15 dB in a second
+    assert len(event.swells) <= 2 and all(swell.ticks for swell in event.swells)
+    assert event.swells[-1].volume / event.volume == pytest.approx(0.44, abs=0.06)
+
+
+def test_a_note_that_goes_to_one_speaker_is_as_loud_there() -> None:
+    """AddmusicK makes a sound louder when it moves it there."""
+    event = changing(speakers=Speakers.BOTH, sides=((0, Speakers.BOTH), (4 * STEP, Speakers.LEFT)))
+    assert event.sides == (SideChange(4 * SIXTEENTH, Speakers.LEFT),)
+    [swell] = event.swells
+    assert (swell.at, swell.ticks) == (4 * SIXTEENTH, 0)
+    assert swell.volume / event.volume == pytest.approx(0.8, abs=0.06)
+
+
+def test_notes_that_fade_alike_are_written_alike() -> None:
+    """One of them does it a frame later."""
+    fades = [tuple((max(step, 0), quieter) for step, quieter in ((0, 0), (2 * STEP + late, 8), (4 * STEP + late, 16)))
+             for late in (0, FRAME)]
+    notes = [replace(note(start, (0, 440.0)), volumes=fades[start // 8 % 2]) for start in range(0, 64, 8)]
+    events = score({0: notes})[0]
+    assert len({(event.volume, event.swells) for event in events}) == 1
+
+
+def test_a_swell_that_is_cut_short_stops_on_its_way() -> None:
+    swells = Swell(0, 24, 100), Swell(48, 48, 200), Swell(96, 0, 50)
+    assert [*cut_swells(swells, 200, 72)] == [Swell(0, 24, 100), Swell(48, 24, 150)]
 
 
 def test_the_bar_is_the_one_that_repeats() -> None:

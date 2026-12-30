@@ -9,7 +9,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from gen2smw.instruments.listen import alone, game_levels
+from gen2smw.instruments.carried import rounded
+from gen2smw.instruments.listen import alone, game_levels, held_apart
 from gen2smw.instruments.volume import GONE, STEP
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.song import Voices
@@ -20,6 +21,7 @@ RISE = 9  # how many dB louder it gets when it strikes again
 QUICKLY = 5  # STEPs that takes
 NEARLY = 6  # dB below its peak: a strike has started
 FAINTEST = 17  # dB below the loudest one
+SAME = 0.5  # how far apart the volumes of two strikes may be, as in `held_apart`
 VOLUME_STEP = 3  # dB; strikes that are closer together get the same volume
 
 
@@ -46,8 +48,17 @@ def _split(note: Note) -> Iterator[Note]:
         return
     for strike in strikes:
         start, end = (note.start + round(seconds * RATE) for seconds in (strike.start, strike.end))
-        part = note.part(start, min(end, note.end), note.attenuation + strike.quieter)
-        yield replace(part, strikes_again=strike.start > 0)
+        end = min(end, note.end)
+        part = note.part(start, end, note.attenuation + strike.quieter)
+        yield _going_on(note.held_on(start, end), part) if strike.start > 0 else part
+
+
+def _going_on(held: Note, struck: Note) -> Note:
+    """A later strike as a new note, if that sounds the same. Some envelopes don't repeat but stay loud from then on."""
+    later = replace(held, since=round(rounded(held.since / RATE) * RATE))  # others can share a recording with this one
+    options = [struck] if held.changes else [struck, later]
+    note = next((option for option in options if held_apart(held, option) <= SAME), held)
+    return replace(note, strikes_again=True)
 
 
 def _strikes(note: Note) -> list[_Strike]:

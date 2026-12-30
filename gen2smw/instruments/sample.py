@@ -43,6 +43,7 @@ SHORTEST_LOOPED = 0.1  # seconds; shorter notes don't get a loop
 LOOP_CYCLES = 2  # a loop is this long, and starts no earlier than that, to crossfade
 AFTER_LOOP_START = 0.03  # seconds of the longest note that have to be left where the loop starts
 SETTLED = 0.99  # seconds; later on, notes hardly change their tone, only their volume
+LEAST_COMPARED = 0.15  # seconds of a loop
 LOOP_SLACK = 1  # dB a loop may be worse than the best one, if it starts earlier
 
 
@@ -64,6 +65,7 @@ class TooLoudError(ValueError):
 
 BEST_LOOP = Loop()
 UNLOOPED = Loop(math.inf)
+WHOLE = Loop(math.inf, averages=True)  # the same, also for a sound that is long
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,8 @@ def looped(wave: np.ndarray, hz: float, longest: float, gain: float, top: float,
     rate = hz * cycle
     length = LOOP_CYCLES * cycle
     starts = LOOP_STARTS if loop.start is None else np.array([loop.start])
-    start, best_rate = _best_loop(wave, length, min(longest, SETTLED), rate, starts)
+    settled = SETTLED if starts[0] < SETTLED - LEAST_COMPARED else starts[0] + LEAST_COMPARED
+    start, best_rate = _best_loop(wave, length, min(longest, settled), rate, starts)
     if envelope is None:
         if longest > SETTLED:
             level = levels(wave)

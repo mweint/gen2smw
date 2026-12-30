@@ -127,7 +127,8 @@ def _same_bars(notes: list[PlacedNote], bar: int) -> list[list[_Bar]]:
     same: dict[tuple, list[_Bar]] = {}
     for indexes in bars.values():
         bar_notes = [notes[index] for index in indexes]
-        content = tuple((note.start % bar, note.instrument, note.pitch, note.slides) for note in bar_notes)
+        content = tuple((note.start % bar, note.instrument, note.pitch, note.slides, note.volume, note.swells, note.sides)
+                        for note in bar_notes)
         same.setdefault(content, []).append(indexes)
     return list(same.values())
 
@@ -179,12 +180,12 @@ def _room(note: PlacedNote, shortest: float, bar: int) -> int:
 def _options_ending_on(grid: int, note: PlacedNote, room: int) -> _Options:
     """Every gate with every length that ends on a multiple of `grid` ticks or fills the room."""
     settled = note.slides[-1].at + ticks_to_settle(note.slides) if note.slides else 0
-    shortest = max([settled, *(change.at + 1 for change in note.vibrato_changes)])
+    shortest = max([settled, note.last_change + 1, *(swell.at + swell.ticks for swell in note.swells)])
     ends = range(grid - note.start % grid, room + 1, grid)
     lengths = {FILL: room} | {length: length for length in ends if length >= shortest}
     # A note that rests after a fifth of its length is a shorter note.
     return {_Option(gate, length): ticks for gate in range(len(GATES)) for length, ticks in lengths.items()
-            if gate > 0 or note.slides or length == FILL}
+            if gate > 0 or note.slides or note.swells or length == FILL}
 
 
 def _sounding(note: PlacedNote, length: int, gate: int) -> float:
@@ -204,10 +205,9 @@ def _last_tie(note: PlacedNote, length: int) -> int:
     """The tick where the last tie of a note is written, or 0 if there's none."""
     slides = () if _is_one_length(note, length) else note.slides
     last_slide = slides[-1].at if slides else 0
-    last_change = note.vibrato_changes[-1].at if note.vibrato_changes else 0
-    if slides and last_slide >= last_change and slides[-1].has_command and length - last_slide > LONGEST_NOTE:
+    if slides and last_slide >= note.last_change and slides[-1].has_command and length - last_slide > LONGEST_NOTE:
         return last_slide + LONGEST_NOTE  # the slide is written after this much of it
-    return max(last_slide, last_change)
+    return max(last_slide, note.last_change)
 
 
 def _is_one_length(note: PlacedNote, length: int) -> bool:

@@ -13,11 +13,11 @@ from itertools import pairwise
 import numpy as np
 
 from gen2smw.emulator import SNES_RATE, render_square
-from gen2smw.instruments.envelope import Envelope, Part, average_powers, fit, split
+from gen2smw.instruments.envelope import Envelope, Part, average_powers, fit, shape_after, split
 from gen2smw.instruments.instrument import Instrument
-from gen2smw.instruments.record import semitone, tune_to_notes
+from gen2smw.instruments.record import highest_top, pitch_ranges, semitone, tune_to_notes
 from gen2smw.instruments.sample import one_turn, piece, shared
-from gen2smw.instruments.tuning import range_starts
+from gen2smw.instruments.tuning import far_slides, range_starts
 from gen2smw.reading.fm_notes import Note, midi
 from gen2smw.reading.sn76489 import STEP, Shape, SquarePatch, Waveform, is_melodic
 from gen2smw.reading.song import Sound, Voices
@@ -39,7 +39,7 @@ class SquareKind:
     envelope: Envelope
     decibels: float  # how loud they are, below full
     vibrato: Vibrato | None
-    lowest: int  # where the pitch range starts
+    pitch_range: int  # which one, by number
 
 
 def is_square(sound: Sound) -> bool:
@@ -48,6 +48,8 @@ def is_square(sound: Sound) -> bool:
 
 def split_notes(voices: Voices) -> Voices:
     """Split the square-wave notes with a volume that one envelope can't follow. Leaves everything else alone."""
+    voices = {voice: [part for sound in sounds for part in (_within_reach(sound) if is_square(sound) else [sound])]
+              for voice, sounds in voices.items()}
     parts = {}
     for shape, note in _longest([sound for sounds in voices.values() for sound in sounds if is_square(sound)]).items():
         parts[shape] = split(shape, note.end - note.start)
@@ -57,6 +59,18 @@ def split_notes(voices: Voices) -> Voices:
     return {voice: [part for sound in sounds
                     for part in (_split(sound, parts[sound.patch.shape]) if is_square(sound) else [sound])]
             for voice, sounds in voices.items()}
+
+
+def _within_reach(note: Note) -> Iterator[Note]:
+    """The note, or parts of it if it slides further than AddmusicK can."""
+    starts = far_slides(note.pitches)
+    if not starts:
+        yield note
+        return
+    for start, end in pairwise([note.start, *starts, note.end]):
+        rest = shape_after(note.patch.shape, start - note.start)
+        yield replace(note.part(start, end, note.attenuation + rest.quieter), strikes_again=start > note.start,
+                      patch=replace(note.patch, shape=rest.shape))
 
 
 def _longest(notes: list[Note]) -> dict[Shape, Note]:
@@ -90,10 +104,10 @@ def square_kinds(notes: list[Note], tuning: float) -> dict[Note, SquareKind]:
         pitches = {semitone(note, tuning) for note in same}
         is_melody = any(is_melodic(waveform, note.hz) for note in same)
         starts = range_starts(pitches, SPREAD) if is_melody else sorted(pitches)
+        ranges = pitch_ranges(same, starts, tuning)
         for note in same:
             decibels = fits[note.patch.shape].louder - STEP * note.attenuation
-            lowest = max(start for start in starts if start <= semitone(note, tuning))
-            kinds[note] = SquareKind(waveform, envelope, decibels, note.own_vibrato, lowest)
+            kinds[note] = SquareKind(waveform, envelope, decibels, note.own_vibrato, ranges[note])
     return kinds
 
 
@@ -109,7 +123,8 @@ def square_instruments(notes_by_kind: dict[SquareKind, list[Note]], tuning: floa
         middle = sorted(note.hz for note in notes)[len(notes) // 2]
         if kinds[0].waveform == Waveform.NOISE:
             wave, rate, loop = _noise(middle, max(_sounding(note, kind.envelope) * note.hz / middle
-                                                  for kind in kinds for note in notes_by_kind[kind]), top)
+                                                  for kind in kinds for note in notes_by_kind[kind]),
+                                      min(top, highest_top(notes, middle)))
         else:
             wave, rate, loop = _turn(kinds[0].waveform, middle, max(hz for note in notes for _, hz in note.pitches))
         powers = [average_powers(notes_by_kind[kind], kind.envelope) for kind in kinds]

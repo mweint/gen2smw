@@ -6,6 +6,7 @@ Every sample is stored at full strength; the instrument's volume brings it back 
 from __future__ import annotations
 
 import math
+from bisect import bisect
 from collections import Counter
 from dataclasses import replace
 
@@ -27,6 +28,7 @@ from gen2smw.instruments.sample import (
     NO_FADE,
     RATE_RATIO,
     SHORTEST_LOOPED,
+    WHOLE,
     Loop,
     Sample,
     decibels_per_second,
@@ -37,7 +39,7 @@ from gen2smw.instruments.sample import (
     whole,
 )
 from gen2smw.instruments.tremolo import Tremolo
-from gen2smw.instruments.tuning import HIGHEST_MULTIPLIER, HIT_PITCH, hit_pitch, tune, tune_one_pitch
+from gen2smw.instruments.tuning import HIGHEST_MULTIPLIER, HIT_PITCH, REACH, hit_pitch, tune, tune_one_pitch
 from gen2smw.instruments.volume import GONE, STEP, last_above, levels
 from gen2smw.reading import vgm
 from gen2smw.reading.drums import Drum, Hit
@@ -61,6 +63,9 @@ SHORTEST_SILENCE = 0.05  # seconds of a held note after the sound has stopped
 RELEASED = 12  # below where the note was let go: it no longer counts as sounding
 SOFTER = 8  # the same for a short ring, which is played by holding the note: longer is too loud, shorter ends too soon
 
+SMOOTHED = 2  # STEPs before and after each, for commands that follow a volume
+AFTER_CHANGE = 0.03  # seconds after the last change of a note's tone when a loop can start
+
 DRUM_LEVEL = 0.45  # volume of a full-scale drum in the emulator (measured)
 DRUM_TOP = 0.8  # highest frequency to keep in a drum / its sample rate
 
@@ -73,7 +78,7 @@ def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
     If it needs a loop, `loop` says which. Returns None if it gets louder again after the loop starts.
     """
     recorded = _recorded(notes)
-    top = min(top, _highest_top(notes, recorded.hz))
+    top = min(top, highest_top(notes, recorded.hz))
     seconds = _seconds(notes)
     usual, longest = float(np.median(seconds)), max(seconds)
     ringing = _ringing(recorded, usual, max(_longest_ring(notes), RELEASE))
@@ -103,14 +108,15 @@ def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
     fits best if it isn't given. Returns None if the loop doesn't fit.
     """
     recorded = _recorded(notes)
-    top = min(top, _highest_top(notes, recorded.hz))
+    top = min(top, highest_top(notes, recorded.hz))
     if tremolo:
-        recorded = replace(recorded, patch=replace(recorded.patch, tremolo=0))
+        recorded = recorded.without("tremolo")
     longest, longest_ring = max(_seconds(notes)), _longest_ring(notes)
     wave = _record(recorded, max(HELD, longest))[round(skipped * SNES_RATE):]
     level = levels(wave)
     longest -= skipped
     stops = _stops(level, longest)
+    loop = _after_changes(recorded, loop)
     is_heard = level[:round(LOOP_STARTS[-1] / STEP)].max() > level.max() - SILENT
     if not is_heard or not _can_loop(recorded, min(longest, stops), loop):
         return None
@@ -155,6 +161,35 @@ def fading_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
 def sliding_fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
                           tremolo: Tremolo | None = None, loop: Loop = BEST_LOOP) -> Instrument | None:
     """The same with volume slides, for a sound that gets louder and softer while it's held."""
+    longest, game, looping = _to_follow(notes, tuning, gain, top, tremolo, loop)
+    # AddmusicK only runs one command at a time while a note plays. That's a second slide or a release.
+    options = [(option, count) for instrument in looping
+               for option, count in ((instrument, 1 if instrument.release else 2),
+                                     (replace(instrument, release=None, ring=0.0), 2))]
+    sliding = [replace(option, slides=volume_slides.fit(game, our_levels(option, longest, tuning), count))
+               for option, count in dict.fromkeys(options)]
+    return min((instrument for instrument in sliding if instrument.loudest <= LOUDEST),
+               key=lambda instrument: furthest_off(instrument, notes, tuning, gain), default=None)
+
+
+def corrected_fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
+                            tremolo: Tremolo | None = None, loop: Loop = BEST_LOOP) -> Instrument | None:
+    """The same if each note has commands of its own that make it louder and softer, wherever two slides can't."""
+    longest, game, looping = _to_follow(notes, tuning, gain, top, tremolo, loop)
+    corrected = []
+    for instrument in looping:
+        off = game - our_levels(instrument, longest, tuning)
+        off[game < game.max() - GONE] = off[game >= game.max() - GONE].min()
+        smooth = np.convolve(np.pad(off, SMOOTHED, "edge"), np.ones(2 * SMOOTHED + 1) / (2 * SMOOTHED + 1), "valid")
+        points = tuple((float(step * STEP), float(smooth[step] - smooth.max())) for step in range(0, len(smooth), SMOOTHED))
+        corrected.append(replace(instrument, sample=quieter(instrument.sample, -smooth.max()), correction=points))
+    return min((instrument for instrument in corrected if instrument.loudest <= LOUDEST),
+               key=lambda instrument: furthest_off(instrument, notes, tuning, gain), default=None)
+
+
+def _to_follow(notes: list[Note], tuning: float, gain: float, top: float, tremolo: Tremolo | None,
+               loop: Loop) -> tuple[Note, np.ndarray, list[Instrument]]:
+    """The longest note, how loud it is, and the instruments with a loop to make as loud as that."""
     longest, game = _longest_held(notes)
     game = game + 20 * np.log10(gain)
     swells_until = (game > game.max() - SOFT).argmax() * STEP
@@ -162,14 +197,7 @@ def sliding_fm_instrument(notes: list[Note], tuning: float, gain: float, top: fl
     evenly = np.linspace(game.max(), game[-ENDING:].max(), len(game))
     looping = [looped_fm_instrument(notes, tuning, gain, top, tremolo, skipped, envelope, loop)
                for envelope in (None, Envelope(sustain_rate=fade_rate(evenly, -math.inf)))]
-    # AddmusicK only runs one command at a time while a note plays. That's a second slide or a release.
-    options = [(option, count) for instrument in looping if instrument
-               for option, count in ((instrument, 1 if instrument.release else 2),
-                                     (replace(instrument, release=None, ring=0.0), 2))]
-    sliding = [replace(option, slides=volume_slides.fit(game, our_levels(option, longest, tuning), count))
-               for option, count in dict.fromkeys(options)]
-    return min((instrument for instrument in sliding if instrument.loudest <= LOUDEST),
-               key=lambda instrument: furthest_off(instrument, notes, tuning, gain), default=None)
+    return longest, game, [instrument for instrument in looping if instrument]
 
 
 def tremolo_of(notes: list[Note]) -> Tremolo | None:
@@ -207,8 +235,10 @@ def _longest_held(notes: list[Note]) -> tuple[Note, np.ndarray]:
 
 
 def _recorded(notes: list[Note]) -> Note:
+    """The note to record for some: the one with the median pitch, with every change that comes in any of them."""
     middle = _middle(notes).where_it_stays()
-    return replace(middle, patch=replace(middle.patch, vibrato=0))  # AddmusicK adds it
+    most = max(notes, key=lambda note: len(note.changes)).where_it_stays()
+    return middle.with_changes_of(most).without("vibrato")  # AddmusicK adds it
 
 
 def _longest_ring(notes: list[Note]) -> float:
@@ -221,7 +251,7 @@ def _vibrato(notes: list[Note], ring: float = 0.0, audible: float = math.inf) ->
 
     They also ring for `ring` seconds after they're let go if nothing cuts them off, up to `audible` after their start.
     """
-    vibrato = notes[0].vibrato
+    vibrato = next((note.vibrato for note in notes if note.vibrato), None)
     if not vibrato:
         return None
     until_cut = max(min(note.end + ring * vgm.RATE, note.cut) - note.start for note in notes) / vgm.RATE
@@ -261,6 +291,22 @@ def semitone(note: Note, tuning: float) -> int:
     return round(midi(note.hz) - tuning)
 
 
+def pitch_ranges(notes: list[Note], starts: list[int], tuning: float) -> dict[Note, int]:
+    """Which range each note is in, by number, if they start at these semitones.
+
+    A range is several if its notes slide so far in other directions that AddmusicK can't play them all.
+    """
+    ranges, last_start, low = {}, 0, 0.0
+    in_order = sorted(notes, key=lambda note: (bisect(starts, semitone(note, tuning)), min(hz for _, hz in note.pitches)))
+    number = -1
+    for note in in_order:
+        start, pitches = bisect(starts, semitone(note, tuning)), [hz for _, hz in note.pitches]
+        if start != last_start or max(pitches) > low * 2 ** (REACH / 12):
+            number, last_start, low = number + 1, start, min(pitches)
+        ranges[note] = number
+    return ranges
+
+
 def _fm_sample(note: Note, wave: np.ndarray, longest: float, ring: float, speedup: float, gain: float, top: float,
                loop: Loop) -> tuple[Sample, float, float] | None:
     """The sample, how many of its samples it takes to be GONE, and the seconds until the sound suddenly stops.
@@ -271,13 +317,17 @@ def _fm_sample(note: Note, wave: np.ndarray, longest: float, ring: float, speedu
     `speedup` times as fast.
     """
     level = levels(wave)
+    loop = _after_changes(note, loop)
     if _needs_loop(note, level, longest, loop):
         stops = _stops(level, longest)
-        if _climb(level, longest) > LARGEST_CLIMB or not _can_loop(note, min(longest, stops), loop):
+        climb = _climb(level[round(note.last_change / vgm.RATE / STEP):], longest)
+        if climb > LARGEST_CLIMB or not _can_loop(note, min(longest, stops), loop):
             return None
         sample = looped(wave, note.hz, min(longest, stops), gain, top, loop=loop)
         return (sample, math.inf, stops) if sample else None
-    sounding = (longest if note.operator_pitches else min(longest, LONGEST_UNLOOPED)) + ring
+    changes = note.last_change and not _can_loop(note, longest, loop)
+    never_loops = note.operator_pitches or changes or loop == WHOLE
+    sounding = (longest if never_loops else min(longest, LONGEST_UNLOOPED)) + ring
     sample = whole(wave, min(last_above(level, SILENT) * STEP, sounding * speedup), gain, top)
     return sample, _samples_until_gone(level, sample), math.inf
 
@@ -288,7 +338,7 @@ def _stops(level: np.ndarray, longest: float) -> float:
     return stops if stops < longest - SHORTEST_SILENCE else math.inf
 
 
-def _highest_top(notes: list[Note], recorded_hz: float) -> float:
+def highest_top(notes: list[Note], recorded_hz: float) -> float:
     """The highest frequency to keep in a sample, so that the S-DSP can still play it as high as the notes go."""
     rate = FASTEST * recorded_hz / _highest(notes)
     return (rate - BLOCK / 2 * recorded_hz) / RATE_RATIO  # a loop is up to half a block longer for each turn
@@ -310,8 +360,6 @@ def tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: fl
 
     Returns the same as tune(), whether they all have one pitch, and the keys.
     """
-    if _is_too_high(notes, recorded_hz, rate):
-        raise ValueError("a note goes higher than the SNES can play its sample, which isn't supported")
     uses = Counter(semitone(note, tuning) for note in notes)
     cents = min((vibrato.cents for vibrato in _all_vibratos(notes, vibrato)), default=0.0)
     if len(uses) == 1 and all(len(note.pitches) == 1 for note in notes):
@@ -320,8 +368,8 @@ def tune_to_notes(notes: list[Note], tuning: float, recorded_hz: float, rate: fl
     bent = {semitone(note, tuning) for note in notes if len(note.pitches) > 1}  # bends are written from notes in tune
     rates = {pitch: rate * ((frequency(pitch + tuning) if pitch in bent else _true_hz(pitch, notes, tuning))
                             / recorded_hz) for pitch in uses}
-    highest = math.ceil(max(midi(hz) for note in notes for _, hz in note.pitches) - tuning)
-    multiplier, raised = tune(rates, uses, highest, cents)
+    pitches = [midi(hz) - tuning for note in notes for _, hz in note.pitches]
+    multiplier, raised = tune(rates, uses, math.ceil(max(pitches)), cents, math.floor(min(pitches)))
     return multiplier, raised, False, frozenset(pitch + raised for pitch in uses)
 
 
@@ -349,7 +397,14 @@ def _can_loop(note: Note, longest: float, loop: Loop) -> bool:
     """
     earliest = LOOP_STARTS[0] if loop.start is None else loop.start
     shortest = max(SHORTEST_LOOPED, (LOOP_CYCLES + 1) / note.hz, earliest + AFTER_LOOP_START)
-    return not note.operator_pitches and longest > shortest
+    repeats = note.patch.is_timed or not note.instruments[-1].operator_pitches
+    return repeats and longest > shortest
+
+
+def _after_changes(note: Note, loop: Loop) -> Loop:
+    """A loop that starts after the last change of the note's tone, if there is one."""
+    settled = note.last_change / vgm.RATE + AFTER_CHANGE
+    return loop if not note.last_change or (loop.start or 0) > settled else replace(loop, start=settled)
 
 
 def _climb(level: np.ndarray, longest: float) -> float:

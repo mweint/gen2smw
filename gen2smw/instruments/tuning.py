@@ -11,8 +11,10 @@ from collections import Counter
 import numpy as np
 
 from gen2smw.emulator import SNES_RATE
+from gen2smw.reading.fm_notes import Pitches
 
 LOWEST, HIGHEST = 24, 93  # AddmusicK's range, o1 c to o6 a
+REACH = HIGHEST - LOWEST - 2  # semitones between the lowest and the highest pitch of an instrument, before rounding
 # From AddmusicK's main.asm
 PITCH_TABLE = np.array([0x85F, 0x8DE, 0x965, 0x9F4, 0xA8C, 0xB2C, 0xBD6, 0xC8B, 0xD4A, 0xE14, 0xEEA, 0xFCD, 0x10BE])
 HIGHEST_MULTIPLIER, HIGHEST_DSP_PITCH = 0xFFFF, 0x3FFF
@@ -48,16 +50,17 @@ def vibrato_strength(key: int, multiplier: int, cents: float, early: float = 0.0
     return float(heard @ wanted / (wanted @ wanted))
 
 
-def tune(rates: dict[int, float], uses: Counter[int], highest: int, vibrato: float = 0.0) -> tuple[int, int]:
+def tune(rates: dict[int, float], uses: Counter[int], highest: int, vibrato: float = 0.0,
+         lowest: float = math.inf) -> tuple[int, int]:
     """Find the multiplier that suits the most-played notes best, and how many semitones higher to write the notes.
 
     `rates` is how fast each pitch has to play the sample, in Hz, and `uses` how often the song plays it.
-    `highest` is the highest pitch, bends included, and `vibrato` is in cents. If the rounding is too coarse, the
+    `highest` and `lowest` are the furthest that bends go, and `vibrato` is in cents. If the rounding is too coarse, the
     notes are written an octave or more higher, or else lower. Notes that AddmusicK doesn't have are always written
     higher or lower.
     """
     options = []
-    for raised in _possible_raises(min(uses), highest):
+    for raised in _possible_raises(min(lowest, *uses), highest):
         cents_off, multiplier = _best_multiplier(rates, uses, raised)
         strengths = [vibrato_strength(pitch + raised, multiplier, vibrato) for pitch in uses] if vibrato else []
         spoils_vibrato = any(not WEAKEST <= strength <= STRONGEST for strength in strengths)
@@ -76,6 +79,18 @@ def tune_one_pitch(rate: float, vibrato: float) -> tuple[int, int]:
 def hit_pitch(speed: float) -> float:
     """The pitch of a drum hit, by its speed compared to the drum's fastest hits."""
     return HIT_PITCH + 12 * math.log2(speed)
+
+
+def far_slides(pitches: Pitches) -> list[int]:
+    """When a note slides further away from where it has been than AddmusicK can go."""
+    times: list[int] = []
+    low, high = math.inf, 0.0
+    for time, hz in pitches:
+        low, high = min(low, hz), max(high, hz)
+        if high > low * 2 ** (REACH / 12):
+            times.append(time)
+            low = high = hz
+    return times
 
 
 def range_starts(pitches: set[int], spread: int) -> list[int]:

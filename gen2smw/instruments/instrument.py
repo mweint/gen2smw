@@ -40,6 +40,8 @@ class Instrument:
     ring: float = 0.0  # seconds it keeps sounding after the game lets it go
     release: int | None = None  # the S-DSP's sustain rate while it rings; None if it goes on as if it's still held
     slides: tuple[Slide, ...] = ()  # of its volume, at the start of each note and later on
+    # What the notes have to change its volume by to sound right: decibels, and the seconds after their start
+    correction: tuple[tuple[float, float], ...] = ()
     tremolo: Tremolo | None = None
     stops: float = math.inf  # seconds until the game's sound is suddenly gone, though it's held
     vibrato: Vibrato | None = None  # None if no note is long enough for a full turn
@@ -59,7 +61,7 @@ class Instrument:
     @property
     def without_volume(self) -> Instrument:
         """What it has in common with those that only differ in volume. Slides have the volume in them, so none do."""
-        return self if self.slides else replace(self, sample=replace(self.sample, volume=0, power=0.0))
+        return self if self.slides else replace(self, sample=replace(self.sample, volume=0, power=0.0), correction=())
 
     @property
     def amplification(self) -> int:
@@ -116,9 +118,18 @@ class Instrument:
             share = 10 ** (curves([envelope], seconds)[0] / 20) * (seconds <= let_go)
         if self.slides:
             share *= volume(self.slides, seconds)
+        if self.correction:
+            share *= 10 ** (self.corrected_by(seconds) / 20)
         if self.tremolo:
             share *= strength(self.tremolo, seconds)
         return share
+
+    def corrected_by(self, seconds: np.ndarray) -> np.ndarray:
+        """How many decibels its notes have to be louder than usual at some times. None are."""
+        if not self.correction:
+            return np.zeros(np.shape(seconds))
+        times, decibels = zip(*self.correction)
+        return np.interp(seconds, times, decibels)
 
     def vibrato_speed(self, tick: float) -> int:
         """AddmusicK's speed for its vibrato: 256ths of a turn on each tick."""

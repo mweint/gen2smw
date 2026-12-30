@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from itertools import pairwise
 
+from gen2smw.reading.ym2612 import Speakers
+
 # Note lengths, in ticks
 SIXTEENTH = 12
 QUARTER = 4 * SIXTEENTH
@@ -41,6 +43,23 @@ class VibratoChange:
     at: int  # ticks into the note
     hz: float
     cents: float  # 0 if it only stops
+
+
+@dataclass(frozen=True, order=True)
+class Swell:
+    """A change of volume within a note."""
+
+    at: int  # ticks into the note
+    ticks: int  # how long it takes, or 0 if it's there at once
+    volume: int  # AddmusicK's v that it goes to
+
+
+@dataclass(frozen=True, order=True)
+class SideChange:
+    """Other speakers for the rest of a note."""
+
+    at: int  # ticks into the note
+    speakers: Speakers
 
 
 def ticks_to_settle(slides: tuple[Slide, ...], changes: tuple[VibratoChange, ...] = ()) -> int:
@@ -95,7 +114,9 @@ class Event:
     vibrato: VibratoChange | None = None  # one that it waits for, instead of its instrument's
     vibrato_changes: tuple[VibratoChange, ...] = ()  # after its first vibrato has started
     tempo: int | None = None  # that it's played in, if it has vibrato and the song changes its tempo
-    volume: int | None = None  # AddmusicK's v, if not all notes of its instrument have the same
+    volume: int | None = None  # AddmusicK's v at the start, if not all notes of its instrument have the same
+    swells: tuple[Swell, ...] = ()
+    sides: tuple[SideChange, ...] = ()
 
     @property
     def pitches(self) -> list[float]:
@@ -106,6 +127,16 @@ class Event:
     def slides_far(self) -> bool:
         """Whether it slides over whole semitones."""
         return any(slide.ticks for slide in self.slides)
+
+    @property
+    def changes(self) -> list[int]:
+        """The ticks into it where its vibrato, its volume or its speakers change, in order."""
+        return sorted({change.at for change in (*self.vibrato_changes, *self.swells, *self.sides) if change.at})
+
+    @property
+    def volume_after(self) -> int | None:
+        """AddmusicK's v at the end of it."""
+        return self.swells[-1].volume if self.swells else self.volume
 
 
 @dataclass(frozen=True)

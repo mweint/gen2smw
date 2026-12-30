@@ -9,11 +9,10 @@ from gen2smw.loops.steps import events_in, loops_in, steps_in
 from gen2smw.reading.ym2612 import Speakers
 from gen2smw.score.notation import Event
 from gen2smw.song_file.codes import STOP_SLIDE, number_codes, run_codes, stop_slide
-from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND
+from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND, pan
 from gen2smw.song_file.song_facts import TREMOLO_OFF, VIBRATO_STILL, Manner, NamedSettings, SongFacts
 
 FIRST_INSTRUMENT = 30  # AddmusicK's number for the first of a song's own instruments
-PANS = {Speakers.RIGHT: 0, Speakers.BOTH: 10, Speakers.LEFT: 20}  # AddmusicK's y
 COMMANDS = {BEND: "$FA$02$FF $EE$FF", UNBEND: "$FA$02$00 $EE$00", LEGATO: "$F4$01"}
 AMPLIFY = "$FA$03"
 EXPLANATIONS = {
@@ -108,7 +107,7 @@ def _instrument(song: SongFacts, number: int, settings: NamedSettings) -> str:
     if any(song.instruments[other].amplification for other in nearby):
         words.append(f"{AMPLIFY}${instrument.amplification:02X}")
     if any(song.instruments[other].speakers != Speakers.BOTH for other in nearby):
-        words.append(f"y{PANS[instrument.speakers]}")
+        words.append(pan(instrument.speakers))
     if number not in song.set_by_channel:
         words.append(str(settings.manner))
     if number in song.set_fraction:

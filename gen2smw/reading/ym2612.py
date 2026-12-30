@@ -12,11 +12,14 @@ from dataclasses import dataclass
 from enum import IntEnum
 
 CLOCK = 7670453  # Hz, NTSC consoles
+SAMPLE_CLOCKS = 144  # how many of those the chip takes for a sample
 SPECIAL_VOICE = 2  # voices count from 0; in its special mode, each of its operators has its own pitch
 DRUM_VOICE = 5
 
 # Registers for the whole chip, on port 0
 LFO = 0x22
+LFO_ON = 8  # and its speed in the bits below
+TIMER_HIGH, TIMER_LOW = 0x24, 0x25  # how long the first timer takes, as 10 bits; the highest number is the shortest
 VOICE_3_MODE = 0x27
 KEY = 0x28  # a voice, and a bit for each operator that starts; the others are let go
 DAC = 0x2A
@@ -30,6 +33,10 @@ ATTACK = 0x50  # the same
 ATTACK_BITS = 0x1F
 INSTANT_ATTACK = 20  # nobody hears that it takes some time
 QUICK_ATTACK = 16  # takes about as long as a frame
+RELEASE = 0x80  # also one of the above, with the level that it holds
+RELEASE_BITS = 0xF
+DECAY = 0x60  # also one of the above
+TREMOLO_ON = 0x80  # the bit in it that lets the LFO change the operator's volume
 REPEATING_ENVELOPE = 0x90  # also one of the above
 REPEATS = 8  # the bit that turns it on
 OPERATOR_BITS = dict(zip(OPERATOR_REGISTERS, (0x7F, 0x7F, 0xDF, 0x9F, 0x1F, 0xFF, 0x0F)))  # those that the chip reads
@@ -46,13 +53,20 @@ PANNING = 0xB4  # and tremolo and vibrato
 # The operators you hear, by algorithm; the rest only modulate them
 CARRIERS = {0: (3,), 1: (3,), 2: (3,), 3: (3,), 4: (1, 3), 5: (1, 2, 3), 6: (1, 2, 3), 7: (0, 1, 2, 3)}
 
+# The operators that don't change each other, by algorithm: they can play notes of their own in SPECIAL_MODE
+APART = {4: ((0, 1), (2, 3)), 5: ((0, 1), (0, 2), (0, 3)), 6: ((0, 1), (2,), (3,)), 7: ((0,), (1,), (2,), (3,))}
+
 SPECIAL_MODE = 0x40  # the bits in VOICE_3_MODE
-TIMED_MODE = 0x80  # the same, and a timer starts the notes
+TIMED_MODE = 0x80  # the same, and the first timer starts all operators again each time that it's over
 BOTH_MODES = SPECIAL_MODE | TIMED_MODE
+TIMER_ON = 1  # also a bit in VOICE_3_MODE
+TIMER_STEPS = 1024
+ALL_ON = 0xF  # the bits of all operators in KEY
 
 SILENT_ATTENUATION = 127  # the lowest volume
 
-VIBRATO_SPEEDS = 3.98, 5.56, 6.02, 6.37, 6.88, 9.63  # Hz; 48 and 72 are left out, too fast to hear as vibrato
+LFO_SPEEDS = 3.98, 5.56, 6.02, 6.37, 6.88, 9.63, 48.1, 72.2  # Hz
+VIBRATO_SPEEDS = LFO_SPEEDS[:6]  # the others are too fast to hear as vibrato
 VIBRATO_DEPTHS = 0, 3.4, 6.7, 10, 14, 20, 40, 80  # cents
 
 
@@ -78,13 +92,19 @@ class Patch:
     tremolo: int
     # Each one's OPERATOR_REGISTERS, with the note's attenuation taken out. Empty for one that the note doesn't start.
     operators: tuple[tuple[int, ...], ...]
-    # Semitones from operator 4 up to operators 1 to 3, if they have their own pitches
+    # Semitones from the note's pitch up to operators 1 to 3, if they have their own pitches. If a timer makes the
+    # note's pitch, operator 4 has its own too.
     apart: tuple[float, ...] = ()
 
     @property
     def started(self) -> int:
         """The operators that a note starts, as the bits in KEY."""
         return sum(1 << number for number, settings in enumerate(self.operators) if settings)
+
+    @property
+    def is_timed(self) -> bool:
+        """Whether a timer starts it again and again, so fast that you hear that as its pitch."""
+        return len(self.apart) == len(OPERATOR_OFFSETS)
 
     @property
     def starts_slowly(self) -> bool:
@@ -103,6 +123,16 @@ class Patch:
         """Whether an operator's envelope starts again by itself."""
         return any(settings and settings[-1] for settings in self.operators)
 
+    def has_same_envelopes(self, other: Patch) -> bool:
+        """Whether the operators get louder and softer just like another instrument's."""
+        first = OPERATOR_REGISTERS.index(ATTACK)
+        return [settings[first:] for settings in self.operators] == [settings[first:] for settings in other.operators]
+
+    @property
+    def has_tremolo_on(self) -> bool:
+        """Whether the LFO changes the volume of any operator, if it does that at all."""
+        return any(settings[OPERATOR_REGISTERS.index(DECAY)] & TREMOLO_ON for settings in self.operators if settings)
+
     @property
     def tone_depends_on_volume(self) -> bool:
         """Whether it doesn't sound the same at every volume, because you hear an operator that modulates itself."""
@@ -114,6 +144,17 @@ def heard_bits(register: int, value: int) -> int:
     kind = register & 0xF0
     heard = value & OPERATOR_BITS[kind]
     return 0 if kind == REPEATING_ENVELOPE and not heard & REPEATS else heard
+
+
+def with_attack_and_release(settings: tuple[int, ...], attack: tuple[int, ...],
+                            release: tuple[int, ...]) -> tuple[int, ...]:
+    """An operator's settings with the attack and the release of others. All of them can be empty, as in a Patch."""
+    changed = list(settings)
+    for register, bits, other in ((ATTACK, ATTACK_BITS, attack), (RELEASE, RELEASE_BITS, release)):
+        place = OPERATOR_REGISTERS.index(register)
+        if settings and other:
+            changed[place] = settings[place] & ~bits | other[place] & bits
+    return tuple(changed)
 
 
 def read_patch(registers: Sequence[int], place: int, started: int) -> tuple[Patch, int]:
@@ -142,17 +183,38 @@ def semitones_apart(operators: Sequence[Pitch], pitch: Pitch) -> tuple[float, ..
     return tuple(round(12 * (math.log2(hz) - math.log2(pitch[1])), 1) for _, hz in operators)
 
 
+def is_cut_off(registers: Sequence[int], place: int, operator: int, patch: Patch) -> bool:
+    """Whether an operator of a voice is silent, or fades at once though it didn't when the voice had this patch."""
+    settings, offset = patch.operators[operator], OPERATOR_OFFSETS[operator] + place
+    if not settings or registers[ATTENUATION + offset] >= SILENT_ATTENUATION:
+        return True
+    release = settings[OPERATOR_REGISTERS.index(RELEASE)] & RELEASE_BITS
+    return release < RELEASE_BITS == registers[RELEASE + offset] & RELEASE_BITS
+
+
 def patch_writes(patch: Patch, attenuation: int, place: int) -> list[tuple[int, int]]:
     """The registers and values that set a voice to an instrument."""
     writes = []
     for operator, offset in enumerate(OPERATOR_OFFSETS):
         settings = dict(zip(OPERATOR_REGISTERS, patch.operators[operator]))
         if settings and operator in CARRIERS[patch.algorithm]:
-            settings[ATTENUATION] += attenuation
+            settings[ATTENUATION] = min(settings[ATTENUATION] + attenuation, SILENT_ATTENUATION)
         writes += [(register + offset + place, value) for register, value in settings.items()]
     writes.append((ALGORITHM + place, patch.feedback << 3 | patch.algorithm))
     writes.append((PANNING + place, Speakers.BOTH | patch.tremolo << 4 | patch.vibrato))
     return writes
+
+
+def read_timer(registers: Sequence[int]) -> float:
+    """How often the first timer is over, in Hz."""
+    number = registers[TIMER_HIGH] << 2 | registers[TIMER_LOW] & 3
+    return CLOCK / SAMPLE_CLOCKS / (TIMER_STEPS - number)
+
+
+def timer_writes(hz: float) -> list[tuple[int, int]]:
+    """The registers and values that set the first timer to a pitch."""
+    number = TIMER_STEPS - max(round(CLOCK / SAMPLE_CLOCKS / hz), 1)
+    return [(TIMER_HIGH, number >> 2), (TIMER_LOW, number & 3)]
 
 
 def read_speakers(panning: int) -> Speakers:
@@ -174,5 +236,5 @@ def pitch_writes(octave: int, hz: float, place: int) -> list[tuple[int, int]]:
 
 
 def _frequency(number: int, octave: int) -> float:
-    """The pitch in Hz of a chip frequency number."""
-    return number * CLOCK / 144 / (1 << (21 - octave))
+    """The pitch in Hz of a chip frequency number. An operator with 0 stands still, which is as good as the lowest."""
+    return max(number, 1) * CLOCK / SAMPLE_CLOCKS / (1 << (21 - octave))

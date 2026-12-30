@@ -16,13 +16,14 @@ from gen2smw.instruments.envelope import RATE_STEPS
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.listen import furthest_off, lacks_tremolo, tone_off, too_loud
 from gen2smw.instruments.record import (
+    corrected_fm_instrument,
     fading_fm_instrument,
     fm_instrument,
     looped_fm_instrument,
     sliding_fm_instrument,
     tremolo_of,
 )
-from gen2smw.instruments.sample import LOUDEST, UNLOOPED, Loop, decibels_per_second, quieter
+from gen2smw.instruments.sample import LOUDEST, UNLOOPED, WHOLE, Loop, decibels_per_second, quieter
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.vgm import FRAME
 
@@ -49,11 +50,15 @@ class Group(NamedTuple):
 
 
 _Key = Callable[[Note], float]  # what to split notes by
+_Maker = Callable[..., Instrument | None]
 
 
-def split(notes: list[Note], tuning: float, gain: float, top: float) -> list[Group]:
-    """Notes with the same patch and volume, by instrument. The arguments are those of `fm_instrument`."""
-    splitter = _Splitter(tuning, gain, top)
+def split(notes: list[Note], tuning: float, gain: float, top: float, with_commands: bool = False) -> list[Group]:
+    """Notes with the same patch and volume, by instrument. The arguments are those of `fm_instrument`.
+
+    `with_commands` is whether the notes have commands of their own for their volume. Then the instruments have none.
+    """
+    splitter = _Splitter(tuning, gain, top, with_commands)
     groups = splitter.split(notes, (_frames, _pitch))
     return [splitter.with_its_tone(part) for group in groups for part in splitter.by_tone(group)]
 
@@ -98,10 +103,14 @@ def _with_best_release(instrument: Instrument | None, notes: list[Note], tuning:
 class _Splitter:
     """Remembers what instruments of the same song have in common."""
 
-    def __init__(self, tuning: float, gain: float, top: float) -> None:
+    def __init__(self, tuning: float, gain: float, top: float, with_commands: bool) -> None:
         self.tuning = tuning
         self.gain = gain
         self.top = top
+        # What makes an instrument, in the order to try them
+        self.looping: tuple[_Maker, ...] = (looped_fm_instrument, fading_fm_instrument,
+                                            corrected_fm_instrument if with_commands else sliding_fm_instrument)
+        self.unlooped: tuple[_Maker, ...] = (partial(fm_instrument, loop=WHOLE),) if with_commands else ()
 
     def split(self, notes: list[Note], keys: tuple[_Key, ...]) -> list[Group]:
         """As few groups as it takes for the notes to be CLOSE, split by any of the keys."""
@@ -183,11 +192,10 @@ class _Splitter:
 
     def _group(self, notes: list[Note]) -> Group:
         """Some notes with the instrument that is closest to them. The usual one is better if it's CLOSE."""
-        looping = looped_fm_instrument, fading_fm_instrument, sliding_fm_instrument
-        best = self._closest(notes, (fm_instrument, *looping))
+        best = self._closest(notes, (fm_instrument, *self.looping, *self.unlooped))
         if best.instrument and lacks_tremolo(best.instrument, notes, self.tuning):
             tremolo = tremolo_of(notes)
-            trembling = self._closest(notes, tuple(partial(maker, tremolo=tremolo) for maker in looping))
+            trembling = self._closest(notes, tuple(partial(maker, tremolo=tremolo) for maker in self.looping))
             if trembling.off <= max(best.off, CLOSE):
                 return trembling
         return best

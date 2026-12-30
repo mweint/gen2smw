@@ -25,6 +25,7 @@ SWITCHED_ON = 0.001 * RATE  # how briefly games switch a voice on when they only
 LONGEST_CLICK = 0.012  # seconds
 FAINTEST_RING = 0.03  # of the peak of the same note when it's held
 LISTENING = 0.1  # seconds
+LOWEST, HIGHEST = 1.3, 16000  # Hz; an operator can play up to 15 times as high as its voice
 FAINTEST = 0.001  # of full scale
 
 Sound = Note | Hit
@@ -107,12 +108,15 @@ def _second_pass(passes: list[Sound], times: range) -> list[Sound]:
 
 
 def _with_cuts(song: Song, logged: int) -> Voices:
-    """The voices, whose notes know when the next sound cuts them off. If none does, that's where the log ends."""
+    """The voices, whose notes know when the next sound cuts them off, if the game doesn't do that before.
+
+    If none does, that's where the log ends.
+    """
     voices: Voices = {}
     for voice, sounds in song.voices.items():
         starts = [sound.start for sound in sounds]
         nexts = [*starts[1:], logged if song.loop is None else starts_again(starts, song.loop_steps)]
-        voices[voice] = [sound if isinstance(sound, Hit) else replace(sound, cut=cut)
+        voices[voice] = [sound if isinstance(sound, Hit) else replace(sound, cut=min(sound.cut, cut))
                          for sound, cut in zip(sounds, nexts)]
     return voices
 
@@ -192,6 +196,8 @@ def identity(sound: Sound) -> Hashable:
 
 def _is_audible(note: Note) -> bool:
     """Whether you hear a note. One that is let go right away has to ring on, and a slow one has to get going."""
+    if not any(LOWEST <= hz <= HIGHEST for hz in (note.hz, *(hz for _, hz in note.operator_pitches))):
+        return False
     alone = replace(moved(note, -note.start), voice=0, cut=0)  # so that equal notes are only rendered once
     if note.end - note.start < SWITCHED_ON:
         return _rings(alone)

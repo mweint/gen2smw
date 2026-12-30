@@ -71,9 +71,54 @@ def test_the_next_instrument_is_set_just_before_a_note_ends() -> None:
     assert first.patch != second.patch
 
 
-def test_an_instrument_that_changes_during_a_note_is_refused() -> None:
-    with pytest.raises(ValueError, match="in the middle of a note"):
-        note_changed_before_its_end(vgm.FRAME)
+def test_an_instrument_can_change_during_a_note() -> None:
+    first, second = note_changed_before_its_end(vgm.FRAME)
+    [change] = first.changes
+    assert (change.after, change.patch) == (vgm.RATE, second.patch)
+    assert first.patch != second.patch and not second.changes
+
+
+def held_note(*later: bytes) -> fm_notes.Note:
+    """A note where something else is set every half a second."""
+    commands = SPEAKERS_ON + LOUD + A4 + KEY_ON + b"".join(wait(0.5) + command for command in later)
+    [note] = fm_notes.read(vgm.read(vgm_file(commands + wait(0.5) + KEY_OFF)))
+    return note
+
+
+HALF = vgm.RATE // 2
+LOUD = fm(0xB0, 7) + b"".join(fm(0x40 + operator, 10) for operator in (0, 4, 8, 12))  # you hear all four
+SOFTER, SOFTEST = (b"".join(fm(0x40 + operator, level) for operator in (0, 4, 8, 12)) for level in (20, 30))
+
+
+def test_operators_that_all_get_softer_change_the_volume_and_not_the_instrument() -> None:
+    note = held_note(SOFTER, SOFTEST)
+    assert note.volumes == ((0, 0), (HALF, 10), (2 * HALF, 20))
+    assert (note.attenuation, note.changes) == (10, ())
+
+
+def test_a_note_can_go_to_another_speaker() -> None:
+    note = held_note(fm(0xB4, 0x80), fm(0xB4, 0x40))
+    assert note.sides == ((0, Speakers.BOTH), (HALF, Speakers.LEFT), (2 * HALF, Speakers.RIGHT))
+    assert not note.changes
+
+
+def test_a_note_ends_when_the_game_silences_it() -> None:
+    silent = b"".join(fm(0x40 + operator, 127) for operator in (0, 4, 8, 12))
+    assert held_note(silent, b"").end == HALF
+
+
+def test_the_vibrato_of_the_chip_can_start_during_a_note() -> None:
+    note = held_note(fm(0x22, 0x08), fm(0xB4, 0xC5))
+    [(start, vibrato)] = note.later_vibratos
+    assert (note.own_vibrato, start, vibrato.hz) == (None, 2 * HALF, ym2612.VIBRATO_SPEEDS[0])
+    assert not note.changes
+
+
+def test_a_part_of_a_note_starts_with_what_the_note_has_there() -> None:
+    note = held_note(SOFTER + fm(0xB4, 0x80), SOFTEST)
+    part = note.part(note.start + HALF, note.end, note.attenuation)
+    assert (part.attenuation, part.speakers, part.sides) == (20, Speakers.LEFT, ())
+    assert part.volumes == ((0, 0), (HALF, 10))
 
 
 def test_what_the_chip_ignores_is_not_in_the_instrument() -> None:
@@ -93,9 +138,10 @@ def test_an_operator_that_is_not_started_is_not_in_the_instrument() -> None:
     assert one.patch.started == 0xE
 
 
-def test_operators_that_start_during_a_note_are_refused() -> None:
-    with pytest.raises(ValueError, match="in the middle of a note"):
-        fm_notes.read(vgm.read(vgm_file(ALL_BUT_FIRST_ON + wait(1) + KEY_ON + wait(1))))
+def test_operators_can_start_during_a_note() -> None:
+    [note] = fm_notes.read(vgm.read(vgm_file(ALL_BUT_FIRST_ON + wait(1) + KEY_ON + wait(1))))
+    [change] = note.changes
+    assert (note.patch.started, change.patch.started, change.struck) == (0xE, 0xF, 1)
 
 
 def test_operators_of_voice_3_can_have_their_own_pitches() -> None:
@@ -108,9 +154,26 @@ def test_operators_of_voice_3_can_have_their_own_pitches() -> None:
     assert (round(fm_notes.midi(note.hz)), note.patch.apart) == (69, (12, 24, 0))
 
 
-def test_a_timer_that_starts_notes_is_refused() -> None:
-    with pytest.raises(ValueError, match="timer"):
-        fm_notes.read(vgm.read(vgm_file(fm(0x27, 0x80) + fm(0x28, 0xF2) + wait(1))))
+def test_operators_of_voice_3_can_play_several_notes() -> None:
+    """Each starts and stops its own one."""
+    a4, a5 = (0x24, 0x3B), (0x2C, 0x3B)
+    pitches = b"".join(fm(0xAC + place, high) + fm(0xA8 + place, low) for place, (high, low) in ((1, a4), (0, a5)))
+    commands = (fm(0x27, 0x40) + fm(0xB2, 7) + pitches + fm(0x28, 0x12) + wait(0.5) + fm(0x28, 0x32) + wait(0.5)
+                + fm(0x28, 0x22) + wait(0.5) + fm(0x28, 0x02))
+    notes = fm_notes.read(vgm.read(vgm_file(commands)))
+    assert len({note.voice for note in notes}) == 2
+    assert [(note.start // HALF, note.end // HALF) for note in notes] == [(0, 2), (1, 3)]
+
+
+def test_a_timer_can_play_notes() -> None:
+    """It starts all operators again so often that you hear a pitch."""
+    every = 1024 - 121  # samples of the chip, which are 1 / 440 s
+    timer = fm(0x24, every >> 2) + fm(0x25, every & 3)
+    commands = timer + fm(0x27, 0x81) + wait(1) + fm(0x27, 0) + wait(1)
+    [note] = fm_notes.read(vgm.read(vgm_file(commands)))
+    assert (note.voice, note.start, note.end) == (2, 0, vgm.RATE)
+    assert note.hz == pytest.approx(440, rel=0.01)
+    assert note.patch.is_timed and len(note.operator_pitches) == 4
 
 
 def test_a_drum_that_is_cut_short_is_still_the_same_drum() -> None:

@@ -54,11 +54,12 @@ def _may_go_on(earlier: Sound, note: Sound) -> bool:
 def _start(note: Note, earlier: Note, example: Note) -> _Start:
     """The start of a note, played at the pitch of the `example`."""
     seconds = min((note.end - note.start) / RATE, STARTING)
-    before = Before(_rounded((earlier.end - earlier.start) / RATE), _rounded((note.start - earlier.end) / RATE))
-    return _Start(alone(replace(example, end=example.start + round(_rounded(seconds) * RATE))), before)
+    before = Before(rounded((earlier.end - earlier.start) / RATE), rounded((note.start - earlier.end) / RATE))
+    return _Start(alone(replace(example, end=example.start + round(rounded(seconds) * RATE))), before)
 
 
-def _rounded(seconds: float) -> float:
+def rounded(seconds: float) -> float:
+    """About as many seconds, but one of a few numbers."""
     if seconds < SHORTEST / 2:
         return 0.0
     steps = max(round(math.log(seconds / SHORTEST, STEP)), 0)

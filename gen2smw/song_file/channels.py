@@ -98,7 +98,7 @@ class _ChannelWriter:
         after their last note.
         """
         last = steps_in(loop)[-1]
-        return self.notes.undo_bend(last.event, last.unbend) if last.event and not last.hold else []
+        return self.notes.set_back(last.event, last.unbend) if last.event and not last.hold else []
 
     def _opening_line(self) -> str:
         """What only has to be set once."""
@@ -203,7 +203,7 @@ class _ChannelWriter:
         is_only = len(instruments_in(loop.body)) == 1 and self.song.preset_of(first) == self.song.preset_after(last)
         if is_only and self.notes.needs_preset(first):
             words.append(self.notes.set_preset(first))
-        if self.state.preset == self.song.preset_of(first) and first.volume == last.volume:
+        if self.state.preset == self.song.preset_of(first) and first.volume == last.volume_after:
             words += self.notes.volume(first)
         if first.gate == last.gate:
             words += self.notes.gate(first)

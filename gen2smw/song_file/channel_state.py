@@ -73,7 +73,7 @@ class ChannelState:
             self.octave = None
         if self.gate != last.gate:
             self.gate = None
-        if self.volume != last.volume:
+        if self.volume != last.volume_after:
             self.volume = None
 
     def start_loop(self, body: Parts, has_label: bool) -> None:
@@ -91,7 +91,7 @@ class ChannelState:
             self.gate = None
         if self.song.manner_of(events[0]).octave != self.song.pitches_of(events[-1])[-1].octave:
             self.octave = None
-        volumes = self.song.volumes_before[body] if has_label else {events[-1].volume}
+        volumes = self.song.volumes_before[body] if has_label else {events[-1].volume_after}
         if volumes != {self.volume}:
             self.volume = None
 
@@ -111,7 +111,7 @@ class ChannelState:
         instruments = instruments_in(body)
         if events:
             self.preset = self.song.preset_after(events[-1])
-            self.volume = events[-1].volume
+            self.volume = events[-1].volume_after
         if is_written_out:
             self.after_several = False
             self.line_instruments = instruments

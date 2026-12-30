@@ -3,27 +3,30 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import cache, partial
 
 from gen2smw.instruments.carried import carry_over
+from gen2smw.instruments.changing import split_changes, with_all_changes
 from gen2smw.instruments.instrument import Instrument, Played
 from gen2smw.instruments.listen import share_off
-from gen2smw.instruments.record import drum_instrument, fades_out, semitone
+from gen2smw.instruments.record import drum_instrument, fades_out, pitch_ranges, semitone
 from gen2smw.instruments.room import TOPS, Recording, fit, played_by
 from gen2smw.instruments.sample import quieter
-from gen2smw.instruments.split import split
+from gen2smw.instruments.split import Group, split
 from gen2smw.instruments.square import SquareKind, is_square, split_notes, square_instruments, square_kinds
 from gen2smw.instruments.strikes import split_strikes
 from gen2smw.instruments.tuning import HIGHEST, LOWEST, range_starts
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.fm_notes import Before, Note, Patch
+from gen2smw.reading.held_sound import Change
 from gen2smw.reading.song import Song, Sound, Voices
-from gen2smw.reading.vgm import RATE
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import ATTENUATION_STEP
 
 SPREAD = 18  # semitones per sample; pitching one further up makes it fade too fast
+CHANGING_SPREAD = 5  # the same if the tone changes during the notes, which is faster further up too
 WIDEST = HIGHEST - LOWEST - 11  # semitones that AddmusicK always has, in one octave or another
 UNSUPPORTED = 3  # how far off an instrument may be if there is no better way, as in `furthest_off`
 
@@ -39,9 +42,11 @@ class _FmKind:
 
     patch: Patch
     vibrato: Vibrato | None
-    lowest: int  # where the pitch range starts
+    pitch_range: int  # which one, by number
     attenuation: int | None  # only if it changes the tone
     before: Before | None
+    changes: tuple[Change, ...]  # of the instrument, in the longest note
+    since: int  # as in Note
 
 
 _Kind = _DrumKind | _FmKind | SquareKind
@@ -100,7 +105,7 @@ def record_song(song: Song, gain: float) -> RecordedSong:
 
 def split_sounds(voices: Voices) -> Voices:
     """The same voices, where a sound that the SNES needs several notes for is as many."""
-    return split_strikes(split_notes(voices))
+    return split_strikes(split_changes(split_notes(voices)))
 
 
 @cache
@@ -120,13 +125,16 @@ def _for_sound(instrument: Instrument, sound: Sound, attenuation: int) -> Instru
 def _kinds(sounds: list[Sound], tuning: float) -> dict[Sound, _Kind]:
     """What kind each sound is."""
     fm_notes = [sound for sound in sounds if isinstance(sound, Note) and not is_square(sound)]
-    starts = _range_starts(fm_notes, tuning)
+    all_changes = with_all_changes(fm_notes)
+    ranges = _ranges(fm_notes, all_changes, tuning)
     kinds: dict[Sound, _Kind] = {sound: _DrumKind(sound.drum) for sound in sounds if isinstance(sound, Hit)}
     kinds |= square_kinds([sound for sound in sounds if is_square(sound)], tuning)
-    for note in fm_notes:
-        lowest = max(start for start in starts[note.patch] if start <= semitone(note, tuning))
+    with_other_vibrato: dict[_FmKind, _FmKind] = {}
+    for note in sorted(fm_notes, key=lambda note: note.has_own_vibrato):  # which can use the instrument of any others
         attenuation = note.attenuation if note.patch.tone_depends_on_volume else None
-        kinds[note] = _FmKind(note.patch, note.vibrato, lowest, attenuation, note.before)
+        kind = _FmKind(note.patch, note.vibrato, ranges[note], attenuation, note.before, all_changes[note], note.since)
+        any_vibrato = with_other_vibrato.setdefault(replace(kind, vibrato=None), kind)
+        kinds[note] = any_vibrato if note.has_own_vibrato else kind
     return kinds
 
 
@@ -135,12 +143,10 @@ def _fm_recordings(notes: list[Note], tuning: float, gain: float) -> list[Record
     least = min(note.attenuation for note in notes)
     originals = {replace(note, attenuation=least): note for note in notes}
     recordings = []
-    for group in split(list(originals), tuning, gain, TOPS[0]):
+    for group in _groups(list(originals), tuning, gain):
         same = [originals[note] for note in group.notes]
-        if group.off > UNSUPPORTED:
-            raise ValueError(f"the sound at {min(note.start for note in same) / RATE:.2f} s gets louder and softer "
-                             "in a way that isn't supported")
-        patch = None if notes[0].patch.tone_depends_on_volume else notes[0].patch
+        is_plain = not (notes[0].patch.tone_depends_on_volume or notes[0].since or any(note.changes for note in notes))
+        patch = notes[0].patch if is_plain else None
         recording = Recording(same, group.instrument, group.make, patch, least)
         if group.smaller:
             closer = share_off(group.smaller.tone_off) - share_off(group.tone_off)
@@ -150,14 +156,36 @@ def _fm_recordings(notes: list[Note], tuning: float, gain: float) -> list[Record
     return recordings
 
 
-def _range_starts(notes: list[Note], tuning: float) -> dict[Patch, list[int]]:
-    """Where each patch's pitch ranges start. Those that fade out or play very many notes need more than one."""
-    notes_by_patch: dict[Patch, list[Note]] = {}
+def _groups(notes: list[Note], tuning: float, gain: float) -> Iterator[Group]:
+    """The notes by instrument. Those that an instrument can't follow by itself have commands for their volume.
+
+    So do those whose volume the game changes. Then their instrument can't slide.
+    """
+    for group in split(notes, tuning, gain, TOPS[0]):
+        slides = group.instrument is not None and group.instrument.slides
+        needs_commands = [note for note in group.notes
+                          if group.off > UNSUPPORTED or slides and (note.volumes or note.sides)]
+        if len(needs_commands) < len(group.notes):
+            yield group._replace(notes=[note for note in group.notes if note not in needs_commands])
+        if needs_commands:
+            yield from split(needs_commands, tuning, gain, TOPS[0], with_commands=True)
+
+
+def _ranges(notes: list[Note], all_changes: dict[Note, tuple[Change, ...]], tuning: float) -> dict[Note, int]:
+    """The pitch range that each note is in, by number.
+
+    Sounds that change, fade out or play very many notes need more than one.
+    """
+    notes_by_sound: dict[tuple, list[Note]] = {}
     for note in notes:
-        notes_by_patch.setdefault(note.patch, []).append(note)
-    starts = {}
-    for patch, patch_notes in notes_by_patch.items():
-        pitches = {semitone(note, tuning) for note in patch_notes}
-        fades_too_fast = max(pitches) - min(pitches) > SPREAD and fades_out(patch_notes)
-        starts[patch] = range_starts(pitches, SPREAD if fades_too_fast else WIDEST)
-    return starts
+        notes_by_sound.setdefault((note.patch, all_changes[note], note.since), []).append(note)
+    ranges = {}
+    for same in notes_by_sound.values():
+        pitches = {semitone(note, tuning) for note in same}
+        if any(note.last_change for note in same):
+            spread = CHANGING_SPREAD
+        else:
+            fades_too_fast = max(pitches) - min(pitches) > SPREAD and fades_out(same)
+            spread = SPREAD if fades_too_fast else WIDEST
+        ranges |= pitch_ranges(same, range_starts(pitches, spread), tuning)
+    return ranges

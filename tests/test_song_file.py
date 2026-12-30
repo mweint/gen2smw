@@ -12,7 +12,7 @@ from gen2smw.loops.steps import Loop, Step
 from gen2smw.reading.vgm import Tags
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import Speakers
-from gen2smw.score.notation import FULL_GATE, Event, Score, TempoChange, VibratoChange
+from gen2smw.score.notation import FULL_GATE, Event, Score, SideChange, Swell, TempoChange, VibratoChange
 from gen2smw.score.notation import Slide as Bend
 from gen2smw.score.volumes import share_instruments
 from gen2smw.song_file import channels
@@ -278,6 +278,30 @@ def test_a_vibrato_can_change_after_the_song_has_looped() -> None:
     score = Score(BAR, BAR // 4, 2, 60, {0: [Event(96, 96, FULL_GATE, 0, 62), held]})
     text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
     assert text.endswith("\nlegato ^4 $DE$00$00$01 ^4 one d2\nlegato c2 $DE$00$0D$33 ^2\n")
+
+
+def changing(*events: Event, bars: int = 2) -> str:
+    """The file of a song with these notes, which change while they're held."""
+    score = Score(BAR, BAR // 4, bars, 60, {0: [*events]})
+    return write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
+
+
+def test_a_note_can_get_louder_and_softer() -> None:
+    held = Event(0, 192, FULL_GATE, 0, 60, volume=200, swells=(Swell(0, 48, 100), Swell(96, 0, 150)))
+    text = changing(held, Event(192, 192, FULL_GATE, 0, 60, volume=200))
+    assert text.endswith("\n$E8$30$64 c2 v150 ^2\nv200 c1\n")
+
+
+def test_a_note_can_go_to_other_speakers_and_the_next_one_is_back() -> None:
+    held = Event(0, 192, FULL_GATE, 0, 60, sides=(SideChange(48, Speakers.LEFT), SideChange(96, Speakers.RIGHT)))
+    assert changing(held, Event(192, 192, FULL_GATE, 0, 60)).endswith("\nc y20 ^ y0 ^2 y10\nc1\n")
+
+
+def test_a_note_that_is_held_into_the_loop_can_change_there() -> None:
+    held = Event(192, 288, FULL_GATE, 0, 60, volume=200, swells=(Swell(240, 0, 100),), sides=(
+        SideChange(240, Speakers.LEFT),))
+    text = changing(Event(96, 96, FULL_GATE, 0, 62, volume=200), held)
+    assert text.endswith("\nlegato ^4 y20 v100 ^4 y10 v200 d2\nlegato c1\n")
 
 
 def test_an_instrument_that_fades_when_let_go_has_two_codes() -> None:

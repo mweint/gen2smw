@@ -7,7 +7,7 @@ from itertools import pairwise
 from typing import NamedTuple
 
 from gen2smw.instruments.instrument import Instrument, sample_names
-from gen2smw.loops.steps import Loop, Parts, events_in, instruments_in, split_at
+from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, split_at
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import Speakers
 from gen2smw.score.notation import Event, Score, VibratoChange, tick_seconds
@@ -213,8 +213,10 @@ class SongFacts:
         """Fill in `presets_before` and `volumes_before`. `preset` and `volume` are set before these parts."""
         for part in parts:
             events = events_in((part,))
+            is_held = isinstance(part, Step) and part.hold and not part.event  # from before the loop point
+            last = part.hold.event if is_held else events[-1] if events else None
             before = preset, volume
-            after = (self.preset_after(events[-1]), events[-1].volume) if events else before
+            after = (self.preset_after(last), last.volume_after) if last else before
             if isinstance(part, Loop):
                 if part.times > 1 and events and after[0] != self.preset_of(events[0]):
                     self.preset_changers.add(part.body)

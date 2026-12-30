@@ -88,9 +88,7 @@ def _is_at_key_on(code: Code) -> bool:
 
 
 def _slide(instrument: Instrument, slide: Slide, tick: float) -> str:
-    ticks = round(slide.seconds / tick)
-    if ticks > LONGEST_SLIDE:
-        raise ValueError("a sound gets louder or softer for too long, which isn't supported")
+    ticks = min(round(slide.seconds / tick), LONGEST_SLIDE)
     return f"$E8${ticks:02X}${_volume(instrument, slide):02X}"
 
 
