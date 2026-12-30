@@ -116,6 +116,14 @@ def test_a_line_is_a_bar_and_a_note_only_says_what_changes() -> None:
     assert channel(*notes) == ["one o4 c d two c2", "one o5 c2 o3 c2"]  # "two" also sets its octave
 
 
+def test_a_phrase_that_names_its_drum_also_turns_off_the_vibrato_of_what_is_before_it() -> None:
+    drum, vibrating = replace(TWO, has_one_pitch=True), replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.0))
+    phrase = [(96, 1, 60), (48, 1, 60), (48, 1, 60)]
+    text = song_file((144, 0, 60), (48, 1, 60), *phrase, (192, 2, 64), *phrase, (192, 0, 65),
+                     sounds=(("one", ONE), ("drum", drum), ("two", vibrating)))
+    assert "\n(00)[drum c2 c c]\ntwo e1\n(00)\n" in text and '"drum = @31 v200 $DF"\n' in text
+
+
 def test_an_instrument_has_a_name_for_each_speaker() -> None:
     """The one in a single speaker has a lower v, because AddmusicK makes a sound louder when it moves it there."""
     left = replace(ONE, speakers=Speakers.LEFT)

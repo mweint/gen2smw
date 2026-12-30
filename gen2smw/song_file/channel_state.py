@@ -53,6 +53,13 @@ class ChannelState:
         """Whether you can tell the octave of an instrument's next note from the last one that you see in the line."""
         return self.octave_set_by in (None, instrument) or self.octave == self.seen_octave == octave
 
+    def is_unclear(self, instrument: int) -> bool:
+        """Whether an instrument is named even if it's still set.
+
+        The notes of one with a single pitch, such as a drum, all look the same after a line with several instruments.
+        """
+        return self.after_several and self.song.instruments[instrument].has_one_pitch
+
     def set_gate(self, gate: int) -> None:
         self.gate = gate
 
@@ -119,7 +126,9 @@ class ChannelState:
         elif not needs_preset and self.preset != self.song.preset_after(events[-1]):
             self.preset = None
         vibratos = self.song.vibratos_before[body]
-        self.vibrato = self.preset.vibrato if self.preset else next(iter(vibratos)) if len(vibratos) == 1 else None
+        # If it names its first instrument, nothing has to be set before it, so its vibrato can be any of these.
+        is_set_before = self.preset and not self.is_unclear(events[0].instrument)
+        self.vibrato = self.preset.vibrato if is_set_before else next(iter(vibratos)) if len(vibratos) == 1 else None
 
     def end_loop(self, body: Parts, is_written_out: bool) -> None:
         """After the notes of a loop, or after the number of a phrase."""

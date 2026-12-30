@@ -136,13 +136,8 @@ class NoteWriter:
         return [f"q{event.gate}f"]
 
     def needs_preset(self, event: Event) -> bool:
-        """Whether the instrument or its vibrato has to be written.
-
-        The notes of an instrument with one pitch, such as a drum, all look the same. So after a line with several
-        instruments, its name is written even if it's still set.
-        """
-        is_unclear = self.state.after_several and self.song.instruments[event.instrument].has_one_pitch
-        return is_unclear or self.song.preset_of(event) != self.state.preset
+        """Whether the instrument or its vibrato has to be written."""
+        return self.state.is_unclear(event.instrument) or self.song.preset_of(event) != self.state.preset
 
     def _pitch_and_slides(self, step: Step, pitches: list[WrittenPitch]) -> list[str]:
         """A note up to the end of its step, which is where the song loops if it's held longer."""
