@@ -55,10 +55,10 @@ def _square_samples(log: Log, count: int) -> np.ndarray:
 def _drums_left_out(log: Log, count: int) -> np.ndarray:
     """The drums in the speakers that the game doesn't play them in. libgme always plays them in both."""
     times, speakers = zip(*drums.read_panning(log))
-    if set(speakers) == {Speakers.BOTH}:
-        return np.zeros((count, 2))
     is_drum = {(vgm.SAMPLE, 0), (0, ym2612.DAC), (0, ym2612.DAC_ON)}
     commands = tuple(command for command in log.commands if (command.port, command.register) in is_drum)
+    if set(speakers) == {Speakers.BOTH} or not commands:
+        return np.zeros((count, 2))
     changes = np.searchsorted(times, np.arange(count) / SNES_RATE * vgm.RATE, "right") - 1
     is_out = np.array([[not side & Speakers.LEFT, not side & Speakers.RIGHT] for side in speakers])[changes]
     return render(replace(log, commands=commands)) * is_out

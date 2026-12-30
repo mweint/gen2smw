@@ -188,10 +188,10 @@ def _starts(pieces: list[_Piece]) -> list[list[int]]:
 
 def _repeated_sounds(pieces: list[_Piece]) -> Iterator[list[_Place]]:
     """The places where the same CHANGES come after a different sound. The pieces only have the changes of the value."""
-    if not pieces:
+    sizes = [len(piece.times) for piece in pieces]
+    if sum(sizes) < CHANGES:
         return
     values, times = (np.concatenate(both) for both in zip(*((piece.values, piece.times) for piece in pieces)))
-    sizes = [len(piece.times) for piece in pieces]
     numbers = np.repeat(np.arange(len(pieces)), sizes)  # of their pieces
     starts = np.arange(len(values)) - np.repeat(np.cumsum(sizes) - sizes, sizes)
     marks = _marks(values, CHANGES)
