@@ -7,9 +7,10 @@ from itertools import pairwise
 from gen2smw.loops.steps import Parts, Step, events_in
 from gen2smw.score.notation import LONGEST_NOTE, Event, Slide
 from gen2smw.song_file.channel_state import ChannelState
+from gen2smw.song_file.codes import stop_slide
 from gen2smw.song_file.note_lengths import best_default, single_length, tied_length
 from gen2smw.song_file.pitches import WrittenPitch
-from gen2smw.song_file.song_facts import NamedSettings, SongFacts, stop_slide
+from gen2smw.song_file.song_facts import NamedSettings, SongFacts
 
 # $EE only goes up. A semitone down and all the way up again leaves room to go down. These words stand for that.
 BEND, UNBEND = "bend", "unbend"

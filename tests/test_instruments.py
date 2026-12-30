@@ -174,6 +174,14 @@ def test_a_volume_never_slides_for_longer_than_addmusick_can_count() -> None:
     assert slides and all(max(slide.start, slide.seconds) / shortest_tick <= 255 for slide in slides)
 
 
+def test_a_slide_that_you_would_hardly_hear_is_left_out() -> None:
+    seconds = np.arange(0, 1, STEP)
+    own = np.zeros(len(seconds))
+    assert not fit_slides(np.interp(seconds, (0, 1), (0, 0.4)), own, 2)
+    [start, later] = fit_slides(np.interp(seconds, (0, 0.5, 1), (0, 0.2, 12)), own, 2)
+    assert later.start == pytest.approx(0.5, abs=0.1) and later.share > start.share
+
+
 def test_a_loop_has_the_tone_of_the_whole_note(monkeypatch: pytest.MonkeyPatch) -> None:
     listen.game_levels.cache_clear()
 

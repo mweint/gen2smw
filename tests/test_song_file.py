@@ -289,6 +289,13 @@ def test_an_instrument_that_swells_slides_from_a_quieter_start() -> None:
     assert '"one = @30 (!800,-1) (!801,1,=238)"\n"two = @31 $E8$01$C8 (!800,0)"\n' in text
 
 
+def test_a_slide_that_starts_later_is_stopped_by_the_next_note() -> None:
+    swelling = replace(ONE, slides=(Slide(0, 0, 0.5), Slide(1, 1, 1)))
+    text = song_file((96, 0, 60), sounds=(("one", swelling),))
+    assert "\n(!800)[$E8$01$64]\n" in text and "\n(!801)[$E8$77$C8]\n" in text
+    assert '(!800,-1) (!801,1,=119)"\n' in text
+
+
 def test_an_instrument_only_turns_off_what_the_one_before_it_leaves_on() -> None:
     swelling, ringing = replace(ONE, slides=(Slide(0, 0, 0.5), Slide(0, 1, 1))), replace(TWO, release=17)
     plain = Instrument(Sample(b"3", 32000, 200, 0), 0x0400, 0)

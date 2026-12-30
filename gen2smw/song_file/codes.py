@@ -12,6 +12,7 @@ FIRST_CODE = 800
 AT_KEY_ON, LATER, AT_KEY_OFF = -1, 1, 3  # when to run a code
 NO_LATER, NO_KEY_ON, NONE = 7, 8, 0  # what turns off the codes for later or key off, the ones for key on, or both
 OWN_ENVELOPE = "$F4$09"  # the command for it
+STOP_SLIDE = "$E8$01"  # it slides for one tick, to a volume that comes after it
 LONGEST_SLIDE = 255  # ticks
 
 
@@ -27,8 +28,14 @@ def instrument_codes(instrument: Instrument, tick: float) -> list[Code]:
     if instrument.slides:
         start, first, *later = instrument.slides
         restore = f"{OWN_ENVELOPE} " if instrument.release else ""
-        codes.append(Code("when a note starts: its volume, and where that slides to",
-                          f"{restore}v{_volume(instrument, start)} {_slide(instrument, first, tick)}", str(AT_KEY_ON)))
+        volume = _volume(instrument, start)
+        if first.start:
+            codes.append(Code("when a note starts: its volume, which stops the slide of the note before",
+                              f"{restore}{stop_slide(volume)}", str(AT_KEY_ON)))
+            later = [first, *later]
+        else:
+            codes.append(Code("when a note starts: its volume, and where that slides to",
+                              f"{restore}v{volume} {_slide(instrument, first, tick)}", str(AT_KEY_ON)))
         codes += [Code("later in a note: where the volume slides to then", _slide(instrument, slide, tick),
                        f"{LATER},={round(slide.start / tick)}") for slide in later]
     elif instrument.release:
@@ -38,6 +45,11 @@ def instrument_codes(instrument: Instrument, tick: float) -> list[Code]:
         codes.append(Code("when a note is let go: how fast it fades then", f"$ED${attack & 0x7F:02X}${sustain:02X}",
                           str(AT_KEY_OFF)))
     return codes
+
+
+def stop_slide(volume: int) -> str:
+    """The command that stops a slide of the volume, and sets that."""
+    return f"{STOP_SLIDE}${volume:02X}"
 
 
 def number_codes(codes: list[list[Code]]) -> dict[str, int]:
