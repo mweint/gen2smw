@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from dataclasses import dataclass, replace
 from functools import cache, partial
 from itertools import chain
@@ -23,7 +23,7 @@ from gen2smw.instruments.tuning import WIDEST, range_starts
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.fm_notes import Before, Note, Patch
 from gen2smw.reading.held_sound import Change
-from gen2smw.reading.song import Song, Sound, Voices
+from gen2smw.reading.song import Song, Sound, Voices, identity, moved, same_times
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import ATTENUATION_STEP
 
@@ -97,7 +97,7 @@ def _not_amplified(instruments: dict[Sound, Instrument]) -> dict[Sound, Instrume
 
 def record_song(song: Song, gain: float) -> RecordedSong:
     """Record all sounds of a song. `gain` turns the original up or down."""
-    voices = split_sounds(carry_over(song.voices))
+    voices = _in_one_loop(split_sounds(carry_over(song.voices)), song.loop_steps)
     every_sound = sorted((sound for sounds in voices.values() for sound in sounds), key=lambda sound: sound.start)
     kinds = _kinds(every_sound, song.tuning)
     sounds_by_kind: dict[_Kind, list[Sound]] = {}
@@ -120,6 +120,25 @@ def record_song(song: Song, gain: float) -> RecordedSong:
 def split_sounds(voices: Voices) -> Voices:
     """The same voices, where a sound that the SNES needs several notes for is as many."""
     return split_strikes(split_changes(split_notes(voices)))
+
+
+def _in_one_loop(voices: Voices, loop: range | None) -> Voices:
+    """The parts of a sound that start after the end of the loop belong to its start.
+
+    If the song has an intro, they can be there already, because it ends with the same sound.
+    """
+    if not loop:
+        return voices
+    inside = {voice: [sound for sound in sounds if sound.start < loop.stop] for voice, sounds in voices.items()}
+    known: dict[Hashable, list[Sound]] = {}
+    for sound in chain(*inside.values()):
+        known.setdefault(identity(sound), []).append(sound)
+    for voice, sounds in voices.items():
+        later = [moved(sound, -len(loop)) for sound in sounds if sound.start >= loop.stop]
+        inside[voice] += [sound for sound in later
+                          if not any(same_times(sound, other) for other in known.get(identity(sound), []))]
+        inside[voice].sort(key=lambda sound: sound.start)
+    return inside
 
 
 @cache

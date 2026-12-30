@@ -25,7 +25,7 @@ from gen2smw.instruments.volume import STEP
 from gen2smw.reading import vgm
 from gen2smw.reading.fm_notes import Note, frequency, midi
 from gen2smw.reading.held_sound import Change
-from gen2smw.reading.song import Song, read_song
+from gen2smw.reading.song import Song, moved, read_song
 from gen2smw.reading.vgm import RATE
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import Patch
@@ -398,6 +398,17 @@ def test_an_envelope_that_repeats_is_several_notes(monkeypatch: pytest.MonkeyPat
     strikes = split_strikes({0: [repeating]})[0]
     assert [round(strike.start / RATE, 1) for strike in strikes] == [0, 0.5, 1, 1.5]
     assert [strike.attenuation for strike in strikes] == [0, 8, 8, 8]  # half as loud, in steps of 0.75 dB
+
+
+def test_strikes_after_the_end_of_the_loop_come_at_its_start_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0))
+    repeating = replace(NOTE, patch=replace(PATCH, operators=((0,) * 6 + (10,),) * 4))
+    last = moved(repeating, 3 * RATE)  # until a second after the end
+    for loop, voices in (0.0, {0: [last]}), (1.0, {0: [repeating, last]}):  # with and without an intro
+        song = Song(4.0, voices, (), loop)
+        strikes = [strike.start / RATE - loop for strike in record_song(song, gain=1.0).voices[0]]
+        assert [round(start, 1) for start in strikes if 0 <= start < 1] == [0, 0.5]
+        assert max(strikes) < 4 - loop
 
 
 def test_an_envelope_that_stays_loud_after_its_first_strike_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
