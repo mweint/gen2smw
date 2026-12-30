@@ -133,12 +133,14 @@ def _repeated_sounds(pieces: list[_Piece]) -> Iterator[list[_Place]]:
     lasts = np.concatenate([np.diff(own, append=len(piece.values)) for piece, own in zip(pieces, changes)])
     numbers = np.repeat(np.arange(len(pieces)), [*map(len, changes)])  # of their pieces
     samples = np.concatenate(changes)
-    marks = _marks(values * (LONGEST_KNOWN + 1) + lasts.clip(max=LONGEST_KNOWN), CHANGES)
+    stays = values * (LONGEST_KNOWN + 1) + lasts.clip(max=LONGEST_KNOWN)  # a value and how long
+    marks = _marks(stays, CHANGES)
     places = np.flatnonzero(numbers[:len(marks)] == numbers[len(numbers) - len(marks):])
     places = places[np.argsort(marks[places], kind="stable")]
     is_same = np.append(False, np.diff(marks[places]) == 0)
     comes_again = is_same & np.append(False, (np.diff(numbers[places]) == 0) & (np.diff(times[places]) < AGAIN))
-    before = np.where(samples[places] == 0, -1, values[places - 1])
+    # A sound can start with the value that the one before it ends with. Then that value only stays for longer.
+    before = np.where(samples[places] == 0, -1, stays[places - 1])
     groups = [*np.flatnonzero(~is_same).tolist(), len(places)]
     differs = np.append(False, is_same[1:] & (np.diff(before) != 0))
     for number in np.unique(np.searchsorted(groups, np.flatnonzero(differs), "right") - 1).tolist():

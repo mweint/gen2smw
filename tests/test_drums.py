@@ -108,6 +108,17 @@ def test_the_same_drums_are_found_however_the_file_plays_them(file: bytes) -> No
         assert found.drums[own].samples[:900] in heard
 
 
+def test_a_written_drum_is_found_after_itself_if_it_ends_with_the_value_it_starts_with() -> None:
+    sounds = [bytes([100 + number]) + sound[1:899] + bytes([last]) for number, (sound, last) in
+              enumerate(zip(DRUMS, [90, 91, 102]))]
+    written = b"".join(sounds[number] for number in PATTERN * 2)
+    hits = read(timed([(place / HZ, fm(0x2A, value)) for place, value in enumerate(written)], len(written) / HZ)).hits
+    assert [hit.start / RATE for hit in hits] == pytest.approx(
+        [place * 900 / HZ for place in range(len(PATTERN) * 2)], abs=0.001)
+    drums_of = dict(zip(PATTERN, (hit.drum for hit in hits)))
+    assert [hit.drum for hit in hits] == [drums_of[number] for number in PATTERN * 2]
+
+
 def test_a_stream_plays_the_part_of_the_samples_that_it_should() -> None:
     def hit(command: bytes, before: bytes = b"") -> bytes:
         [only] = read(timed([(0, before + command), (0.2, STOP)], 1, set_up())).drums
