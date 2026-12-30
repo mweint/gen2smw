@@ -289,7 +289,7 @@ def _event(note: PlacedNote, length: Length) -> Event:
                  vibrato_changes=tuple(change for change in vibratos if change.at < length.ticks),
                  tempos=tuple(change for change in tempos if change.tick < length.ticks),
                  volume=note.volume, swells=tuple(cut_swells(swells, note.volume, length.ticks)),
-                 sides=tuple(change for change in sides if change.at < length.ticks))
+                 sides=tuple(change for change in sides if change.at < length.ticks), rest=length.rest)
 
 
 def _off_the_seam(slides: tuple[Slide, ...], seam: int) -> tuple[Slide, ...]:

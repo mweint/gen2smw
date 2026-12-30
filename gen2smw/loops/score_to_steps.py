@@ -124,17 +124,17 @@ def _section_steps(section: _Section, score: Score) -> list[Step]:
     if section.held:
         unbend = section.hold.event.lowered and section.after is not None and not section.after.lowered
         steps.append(Step(section.held, None, first_cost=1, later_cost=1, unbend=unbend, hold=section.hold))
-    tick, before, is_tuned = first + section.held, section.before, section.is_tuned
+    tick, before, is_tuned, rest = first + section.held, section.before, section.is_tuned, 0
     for event, after in zip(section.events, [*section.events[1:], section.after]):
         ticks = min(event.length, score.ticks_between(event.start, section.seam))
-        steps += _silence(tick, event.start, score)
+        steps += _silence(tick, event.start, score, rest)
         cost = _cost(event, before)
         # Without its start, the same note is equal wherever it is in the song.
         steps.append(Step(ticks, replace(event, start=0), cost, cost, bend=event.lowered and is_tuned,
                           unbend=event.lowered and after is not None and not after.lowered,
                           hold=section.hold if ticks < event.length else None))
-        tick, before, is_tuned = event.start + ticks, [event], not event.lowered
-    return [*steps, *_silence(tick, section.ticks.stop, score)]
+        tick, before, is_tuned, rest = event.start + ticks, [event], not event.lowered, event.rest
+    return [*steps, *_silence(tick, section.ticks.stop, score, rest)]
 
 
 def _cost(event: Event, before: list[Event]) -> int:
@@ -146,19 +146,25 @@ def _cost(event: Event, before: list[Event]) -> int:
     return 1 + new_instrument + new_gate + new_volume + in_note
 
 
-def _silence(start: int, end: int, score: Score) -> Iterator[Step]:
-    """Rests, and the skips between them. A note that is held over a skip comes before it."""
+def _silence(start: int, end: int, score: Score, first: int = 0) -> Iterator[Step]:
+    """Rests, and the skips between them. A note that is held over a skip comes before it.
+
+    The `first` rest has at least so many ticks, even if there is a bar line in it.
+    """
     for skip in score.skips:
         if start < skip.stop <= end:
-            yield from _rests(start, skip.start, score.bar)
+            yield from _rests(start, skip.start, score.bar, first)
             yield Step(len(skip), None, first_cost=0, later_cost=0, is_skip=True)
-            start = max(start, skip.start) + len(skip)
-    yield from _rests(start, end, score.bar)
+            start, first = max(start, skip.start) + len(skip), 0
+    yield from _rests(start, end, score.bar, first)
 
 
-def _rests(start: int, end: int, bar: int) -> Iterator[Step]:
+def _rests(start: int, end: int, bar: int, first: int) -> Iterator[Step]:
     """Whole bars of rest, and the others split into sixteenths, so that loops can start and end in them."""
     tick = start
+    if first and start < end:
+        tick += min(first, end - start)
+        yield Step(tick - start, None, first_cost=1, later_cost=1)
     while tick < end:
         on_bar_line = tick % bar == 0
         whole_bar = on_bar_line and end - tick >= bar

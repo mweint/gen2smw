@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass
+from itertools import product
 from typing import NamedTuple
 
 from gen2smw.score.notation import LONGEST_NOTE, SIXTEENTH, SIXTY_FOURTH, THIRTY_SECOND, ticks_to_settle
@@ -28,6 +29,7 @@ class Length(NamedTuple):
 
     ticks: int
     gate: int
+    rest: int = 0  # as in Event
 
 
 class _Option(NamedTuple):
@@ -59,13 +61,22 @@ def choose_lengths(notes: list[PlacedNote], bar: int) -> list[Length]:
             gate = _most_common_gate(left)
             lengths |= _lengths_with(gate, [group for group in left if gate in _gates(group)])
             left = [group for group in left if gate not in _gates(group)]
-    return _let_go_together(notes, [lengths[index] for index in range(len(notes))])
+    together = _let_go_together(notes, [lengths[index] for index in range(len(notes))])
+    return [_with_rest(note, length, bar) for note, length in zip(notes, together)]
 
 
 def _let_go_together(notes: list[PlacedNote], lengths: list[Length]) -> list[Length]:
     """A note that is held into the loop from the intro and from the loop's end gets the same length both times."""
     held = {note.channel: length for note, length in zip(notes, lengths) if length.ticks > note.seam}
     return [held[note.channel] if length.ticks > note.seam else length for note, length in zip(notes, lengths)]
+
+
+def _with_rest(note: PlacedNote, length: Length, bar: int) -> Length:
+    """The same with a rest that goes on past the bar line, if its ring would be cut off too soon there."""
+    cut = min(note.rings, note.room) - _ringing_until(note, *length[:2], bar)
+    rest = _rest(note, *length[:2], bar, goes_on=True)
+    is_longer = rest > _rest(note, *length[:2], bar)
+    return length._replace(rest=int(rest)) if is_longer and FAINT * cut > note.frame / note.tick else length
 
 
 def _lengths_with(gate: int, groups: list[_Group]) -> dict[int, Length]:
@@ -149,15 +160,16 @@ def _merge(bars: list[_Bar], options: list[_Options]) -> tuple[list[_Group], lis
 def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Options:
     """The plainest lengths that end within a frame of the game's, or else the closest ones.
 
-    `delay` is how many seconds later than usual the note starts.
+    If there are none because a bar line cuts off its ring, the rest after it goes on past that. `delay` is how many
+    seconds later than usual the note starts.
     """
     frame, wanted = note.frame / note.tick, min(note.wanted, note.lasts)
     room, rings = _room(note, max(wanted, note.rings) - frame + delay / note.tick, bar), min(note.rings, note.room)
-    for grid in TRIPLET_GRIDS if _is_in_triplet(note) else GRIDS:
+    for goes_on, grid in product((False, True) if note.rings else (False,), TRIPLET_GRIDS if _is_in_triplet(note) else GRIDS):
         options = _options_ending_on(grid, note, room)
         tied = {ticks: _tied(note, ticks) for ticks in {*options.values()}}
         errors = {option: max(abs(min(tied[ticks] + key_off(ticks - tied[ticks], option.gate), note.lasts) - wanted),
-                              FAINT * (rings - _ringing_until(note, ticks, option.gate, bar)))
+                              FAINT * (rings - _ringing_until(note, ticks, option.gate, bar, goes_on)))
                   for option, ticks in options.items()}
         closest = min(errors.values())
         if closest <= frame:
@@ -193,11 +205,19 @@ def _tied(note: PlacedNote, length: int) -> float:
     return note.seam if length > note.seam else _last_tie(note, length)
 
 
-def _ringing_until(note: PlacedNote, length: int, gate: int, bar: int) -> int:
-    """The tick where a note with a release is cut off. The gate also counts for the rest after it, up to the next bar."""
-    end = note.start + length
-    rest = min(note.room - length, bar - end % bar)
+def _ringing_until(note: PlacedNote, length: int, gate: int, bar: int, goes_on: bool = False) -> int:
+    """The tick where a note with a release is cut off. The gate also counts for the rest after it."""
+    rest = _rest(note, length, gate, bar, goes_on)
     return length + key_off(rest, gate) if rest else length
+
+
+def _rest(note: PlacedNote, length: int, gate: int, bar: int, goes_on: bool = False) -> int:
+    """How long the rest after a note is: up to the next bar line, or if it `goes_on`, the one where the ring is over."""
+    most = note.room - length
+    rest = min(bar - (note.start + length) % bar, most)
+    while goes_on and rest < most and length + key_off(rest, gate) < note.rings:
+        rest = min(rest + bar, most)
+    return rest
 
 
 def _last_tie(note: PlacedNote, length: int) -> int:

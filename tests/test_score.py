@@ -89,6 +89,17 @@ def test_a_note_with_a_release_rings_until_the_next_one() -> None:
     assert choose_lengths([note], 192) == [Length(40, 0)]
 
 
+def test_a_ring_goes_on_in_a_rest_past_the_bar_line() -> None:
+    """It bends until shortly before it's let go, so its q can't be low enough to let it ring in its own length."""
+    slides = (Slide(at=3, ticks=33, pitch=65, early=False), Slide(at=36, ticks=33, pitch=70, early=False))
+    note = PlacedNote(0, start=30, instrument=0, pitch=60, bend=None, room=342, wanted=168, lasts=1000, tick=0.00828,
+                      frame=FRAME / RATE, rings=338, slides=slides)
+    [length] = choose_lengths([note], 144)
+    assert length.ticks + length.rest == 342
+    assert 36 + 96 + key_off(length.ticks - 36 - 96, length.gate) == pytest.approx(168, abs=2)
+    assert length.ticks + key_off(length.rest, length.gate) >= 330
+
+
 def test_a_new_tempo_starts_new_bars_and_the_first_one_comes_back_with_the_loop() -> None:
     """Five and a half bars at 120 BPM, and then eight at 109."""
     rhythm = [16 * bar + place for bar in range(8) for place in (0, 3, 4, 6, 8, 11, 12, 14)]

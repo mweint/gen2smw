@@ -133,6 +133,7 @@ class Event:
     volume: int | None = None  # AddmusicK's v at the start, if not all notes of its instrument have the same
     swells: tuple[Swell, ...] = ()
     sides: tuple[SideChange, ...] = ()
+    rest: int = 0  # how long the rest after it is, if that goes on past a bar line so that the note can ring
 
     @property
     def pitches(self) -> list[float]:

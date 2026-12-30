@@ -145,6 +145,14 @@ def test_a_shorter_note_gets_its_own_q() -> None:
     assert channel(*notes, gates=(7, 3, 3)) == ["c q3f d e q7f f"]
 
 
+@pytest.mark.parametrize("rest, lines", [(0, ["c2 r2", "r2 c2"]), (192, ["c2 r1", "c2"])])
+def test_a_rest_that_a_note_rings_in_is_not_split_at_the_bar_line(rest: int, lines: list[str]) -> None:
+    events = [Event(0, 96, FULL_GATE, 0, 60, rest=rest), Event(288, 96, FULL_GATE, 0, 60)]
+    score = Score(BAR, BAR // 4, 2, 60, {0: events})
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
+    assert text.split(" /\n\n")[1].splitlines() == lines
+
+
 def test_a_phrase_is_written_once_and_then_played_by_its_number() -> None:
     phrase = [(48, 0, pitch) for pitch in (60, 62, 64, 72)]
     assert channel(*phrase, (192, 0, 74), *phrase, (192, 0, 48)) == ["(00)[o4 c d e >c]", "d1", "(00)", "o3 c1"]
