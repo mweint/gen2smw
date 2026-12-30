@@ -11,6 +11,8 @@ All times here are in the game's frames.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
+from itertools import accumulate
 from typing import NamedTuple
 
 import numpy as np
@@ -138,12 +140,15 @@ def _place_next(best: dict[int, _Placement], start: float, offsets: tuple[int, .
                 limit: float) -> dict[int, _Placement]:
     """Add a note to the best placement before each tick that it can be on."""
     placements = {}
+    lasts = sorted(best)
+    best_up_to = [*accumulate((best[last] for last in lasts), min)]
     sixteenth = int(start / (tick * SIXTEENTH))
     for rank, offset in enumerate(offsets):
         for near in (sixteenth - 1, sixteenth, sixteenth + 1):
             at = max(near, 0) * SIXTEENTH + offset
-            before = min((placement for last, placement in best.items() if last < at), default=None)
-            if before is not None and at < limit:
+            earlier = bisect_left(lasts, at)
+            if earlier and at < limit:
+                before = best_up_to[earlier - 1]
                 miss = abs(start - at * tick)
                 cost = before.cost + miss + rank + TOO_FAR * (miss > 1)
                 placements[at] = _Placement(cost, [*before.ticks, at])

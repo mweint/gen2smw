@@ -152,11 +152,12 @@ def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Options:
     `delay` is how many seconds later than usual the note starts.
     """
     frame, wanted = note.frame / note.tick, min(note.wanted, note.lasts)
-    room = _room(note, max(wanted, note.rings) - frame + delay / note.tick, bar)
+    room, rings = _room(note, max(wanted, note.rings) - frame + delay / note.tick, bar), min(note.rings, note.room)
     for grid in TRIPLET_GRIDS if _is_in_triplet(note) else GRIDS:
         options = _options_ending_on(grid, note, room)
-        errors = {option: max(abs(_sounding(note, ticks, option.gate) - wanted),
-                              FAINT * (min(note.rings, note.room) - _ringing_until(note, ticks, option.gate, bar)))
+        tied = {ticks: _tied(note, ticks) for ticks in {*options.values()}}
+        errors = {option: max(abs(min(tied[ticks] + key_off(ticks - tied[ticks], option.gate), note.lasts) - wanted),
+                              FAINT * (rings - _ringing_until(note, ticks, option.gate, bar)))
                   for option, ticks in options.items()}
         closest = min(errors.values())
         if closest <= frame:
@@ -187,10 +188,9 @@ def _options_ending_on(grid: int, note: PlacedNote, room: int) -> _Options:
             if gate > 0 or note.slides or note.swells or length == FILL}
 
 
-def _sounding(note: PlacedNote, length: int, gate: int) -> float:
-    """Ticks that a note sounds. The gate only counts after the last tie, which comes with a bend or where it loops."""
-    tied = note.seam if length > note.seam else _last_tie(note, length)
-    return min(tied + key_off(length - tied, gate), note.lasts)
+def _tied(note: PlacedNote, length: int) -> float:
+    """The tick from where the gate of a note counts: after its last tie, which comes with a bend or where it loops."""
+    return note.seam if length > note.seam else _last_tie(note, length)
 
 
 def _ringing_until(note: PlacedNote, length: int, gate: int, bar: int) -> int:
