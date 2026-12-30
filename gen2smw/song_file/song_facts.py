@@ -202,10 +202,14 @@ class SongFacts:
         return after_intro if after_intro == self.preset_after(events_in(parts)[-1]) else None
 
     def _usual_fractions(self) -> list[int]:
-        """How far $EE bends most notes of each instrument that has vibrato, because that isn't around their pitch."""
-        used: list[Counter[int]] = [Counter() for _ in self.instruments]
+        """How far $EE bends most notes of each instrument that has vibrato, because that isn't around their pitch.
+
+        Notes that can bend down don't count. Those start out all the way up.
+        """
+        used: list[Counter[int]] = [Counter({0: 0}) for _ in self.instruments]
         for event in self.events:
-            used[event.instrument][self.pitches_of(event)[0].fraction] += 1
+            if not event.lowered:
+                used[event.instrument][self.pitches_of(event)[0].fraction] += 1
         have_vibrato = {event.instrument for event in self.events
                         if event.vibrato or self.instruments[event.instrument].vibrato}
         return [fractions.most_common(1)[0][0] if number in have_vibrato else 0 for number, fractions in enumerate(used)]
