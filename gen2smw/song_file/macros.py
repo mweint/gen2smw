@@ -7,7 +7,7 @@ from collections import Counter
 
 from gen2smw.loops.steps import events_in, loops_in, steps_in
 from gen2smw.reading.ym2612 import Speakers
-from gen2smw.song_file.codes import STOP_SLIDE, number_codes, pan, run_codes, stop_slide
+from gen2smw.song_file.codes import STOP_SLIDE, number_codes, pan, restore_code, run_codes, stop_slide
 from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND, Named
 from gen2smw.song_file.song_facts import TREMOLO_OFF, VIBRATO_STILL, NamedSettings, SongFacts
 
@@ -131,5 +131,6 @@ def _instrument(song: SongFacts, number: int, settings: NamedSettings) -> str:
         words.append(settings.vibrato)
     if any(song.tremolos[other] != TREMOLO_OFF for other in nearby):
         words.append(song.tremolos[number])
-    words += run_codes(song.codes[number], number_codes(song.codes), [song.codes[other] for other in nearby])
+    codes = [code for code in song.codes[number] if settings.restores or code != restore_code(song.codes[number])]
+    words += run_codes(codes, number_codes(song.codes), [song.codes[other] for other in song.instruments_before[number]])
     return " ".join(words)

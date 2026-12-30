@@ -8,7 +8,7 @@ from typing import NamedTuple
 from gen2smw.loops.steps import Parts, Step, steps_in
 from gen2smw.score.notation import LONGEST_NOTE, Event, Slide
 from gen2smw.song_file.channel_state import ChannelState
-from gen2smw.song_file.codes import pan, stop_slide
+from gen2smw.song_file.codes import number_codes, pan, restore_code, run_codes, stop_slide
 from gen2smw.song_file.note_lengths import best_default, single_length, tied_length
 from gen2smw.song_file.pitches import WrittenPitch
 from gen2smw.song_file.song_facts import NamedSettings, SongFacts
@@ -51,9 +51,10 @@ class NoteWriter:
         """
         event = step.event
         pitches = self.song.pitches_of(event)
-        words = []
+        words, times_named = [], len(self.named)
+        is_on_its_own = is_last or bool(step.hold)
         if self.needs_preset(event):
-            words.append(self.set_preset(event))
+            words.append(self.set_preset(event, restores=is_on_its_own))
         words += self.volume(event)
         if step.hold and step.hold.has_legato:
             words.append(LEGATO)
@@ -65,9 +66,19 @@ class NoteWriter:
         self.state.set_volume(event.volume_after)
         if after and self._bends_again(step, after):
             self.left_bent = pitches[-1].fraction
-        elif not is_last and not step.hold:
+        elif not is_on_its_own:
             words += self.set_back(event, step.unbend)
+        is_followed_by_another = after and after.event.instrument != event.instrument
+        if len(self.named) > times_named and not is_on_its_own and not is_followed_by_another:
+            words += self._restore(event)
         return " ".join(words)
+
+    def _restore(self, event: Event) -> list[str]:
+        """What sets the envelope back when the next notes start, if the instrument's name doesn't turn that on."""
+        code = restore_code(self.song.codes[event.instrument])
+        if not code or self.set_by_name[event.instrument].restores:
+            return []
+        return run_codes([code], number_codes(self.song.codes), [])
 
     def _bends_again(self, step: Step, after: Step) -> bool:
         """Whether the next note sets $EE before anything else can need it."""
@@ -103,8 +114,11 @@ class NoteWriter:
         bars, left = divmod(ticks, self.song.bar)
         return "r" + (self._length(ticks) if left else "^".join([self._length(self.song.bar)] * bars))
 
-    def set_preset(self, event: Event, with_vibrato: bool = True) -> str:
-        """The instrument's name with the vibrato, if that isn't set, or only that."""
+    def set_preset(self, event: Event, with_vibrato: bool = True, restores: bool = True) -> str:
+        """The instrument's name with the vibrato, if that isn't set, or only that.
+
+        `restores` is whether the envelope is also set back when the next note starts, and not only from the one after it.
+        """
         before, preset = self.state.preset, self.song.preset_of(event)
         if before and before != preset == before._replace(vibrato=preset.vibrato):
             self.state.set_vibrato(preset)
@@ -119,7 +133,7 @@ class NoteWriter:
         if with_vibrato and preset.vibrato not in (settings.vibrato, self.state.vibrato):
             words.append(preset.vibrato)
         self.state.set_instrument(preset, settings)
-        return " ".join(words)
+        return " ".join([*words, *(self._restore(event) if restores else [])])
 
     def volume(self, event: Event) -> list[str]:
         """The volume of a note, if it changes."""

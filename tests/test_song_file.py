@@ -566,23 +566,30 @@ def test_a_sound_that_v_cannot_make_loud_enough_is_amplified() -> None:
     assert '"one = @30 v255 $FA$03$71"\n"two = @31 v200 $FA$03$00"\n' in text
 
 
-def song_of_six(tempo: int, change: int, release: int | None = 17) -> str:
-    """A song whose six channels all play another instrument every so many ticks."""
-    channels = {number: [Event(start, change, FULL_GATE, start // change % 2, 60 + number)
-                         for start in range(0, 2 * BAR, change)] for number in range(6)}
-    score = Score(BAR, BAR // 4, 2, tempo, channels)
+def busy_song(tempo: int, channels: int, notes: int = 1, release: int | None = 17) -> str:
+    """A song whose channels all play another instrument at once, after so many notes."""
+    events = {number: [Event(start, 24, FULL_GATE, start // (24 * notes) % 2, 60) for start in range(0, 2 * BAR, 24)]
+              for number in range(channels)}
+    score = Score(BAR, BAR // 4, 2, tempo, events)
     return write_song_file(Tags(), "folder", score, find_loops(score), [replace(ONE, release=release), TWO],
                            ["one", "two"])
 
 
 def test_some_channels_are_late_if_addmusick_cannot_start_all_notes_at_once() -> None:
     fast, slow = (re.findall("/ r=(.) ; a bit late, so that AddmusicK has time to start all notes\n", text)
-                  for text in (song_of_six(tempo=61, change=48), song_of_six(tempo=30, change=48)))
-    assert (sorted(fast), slow) == (["1", "2"], [])
+                  for text in (busy_song(tempo=61, channels=8), busy_song(tempo=30, channels=8)))
+    assert set(fast) == {"1", "2"} and not slow
+
+
+def test_an_envelope_is_only_set_back_from_the_second_note_on_if_addmusick_cannot_keep_up() -> None:
+    """The instrument's name has just set it for the first one."""
+    fast, slow = busy_song(tempo=61, channels=6, notes=2), busy_song(tempo=30, channels=6, notes=2)
+    assert "one c (!800,-1) c two c c" in fast and '"one = @30 v200 (!801,3)"' in fast
+    assert "one c c two c c" in slow and '"one = @30 v200 (!800,-1) (!801,3)"' in slow
 
 
 def test_all_channels_are_on_time_if_addmusick_needs_little_for_their_instruments() -> None:
-    assert "a bit late" not in song_of_six(tempo=61, change=48, release=None)
+    assert "a bit late" not in busy_song(tempo=61, channels=6, release=None)
 
 
 def test_a_channel_that_holds_a_note_where_the_song_loops_is_not_late() -> None:

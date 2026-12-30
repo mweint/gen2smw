@@ -31,17 +31,29 @@ def write_channels(song: SongFacts, score: Score) -> tuple[list[list[str]], dict
 
     Everything is written twice. The first time only shows which notes come right after an instrument's name. What
     most of those need goes into the name the second time.
+
+    If AddmusicK can't keep up with that, the names do less, and some channels start late if they still have to.
     """
-    _, after_name = _write_all(song, [NamedSettings()] * len(song.instruments), [0] * len(song.channels))
+    on_time = [0] * len(song.channels)
+    _, after_name = _write_all(song, [NamedSettings()] * len(song.instruments), on_time)
     has_names = needs_words(song) or any(times > SPELLED_OUT for times in Counter(
         named.event.instrument for named in after_name).values())
     settings = common_settings(song, after_name)
-    words = definitions(song, settings)
-    channels, _ = _write_all(song, settings, late_channels(song, score, words))
+    late = late_channels(song, score, _spelled_out(song, settings, on_time))
+    if any(late):
+        settings = [each._replace(restores=False) for each in settings]
+        late = late_channels(song, score, _spelled_out(song, settings, on_time))
     if has_names:
-        return channels, words
+        return _write_all(song, settings, late)[0], definitions(song, settings)
+    return _spelled_out(song, settings, late), {}
+
+
+def _spelled_out(song: SongFacts, settings: list[NamedSettings], late: list[int]) -> list[list[str]]:
+    """The lines of every channel, with the commands themselves instead of the words that stand for them."""
+    channels, _ = _write_all(song, settings, late)
+    words = definitions(song, settings)
     names = re.compile(rf"\b(?:{'|'.join(words)})\b")  # one can come right after a bracket
-    return [[names.sub(lambda name: words[name[0]], line) for line in lines] for lines in channels], {}
+    return [[names.sub(lambda name: words[name[0]], line) for line in lines] for lines in channels]
 
 
 def _write_all(song: SongFacts, settings: list[NamedSettings], late: list[int]) -> tuple[list[list[str]], list[Named]]:

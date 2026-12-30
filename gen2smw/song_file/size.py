@@ -58,9 +58,9 @@ def song_bytes(text: str) -> int:
             size += _bytes_of(RESTART.match(commands, piece.start()), RESTART_BYTES)
             last = 0
         elif piece["default"]:
-            default = _ticks(piece["default"], default)
+            default = ticks_of(piece["default"], default)
         else:
-            ticks = sum(_ticks(length, default) for length in re.split(r"\s*[a-gr^][+-]?", piece["note"])[1:])
+            ticks = sum(ticks_of(length, default) for length in re.split(r"\s*[a-gr^][+-]?", piece["note"])[1:])
             added, last = _note_bytes(ticks, last)
             size += added
     return size
@@ -78,7 +78,8 @@ def _bytes_of(match: re.Match[str], table: dict[str, int]) -> int:
     return list(table.values())[match.lastindex - 1]
 
 
-def _ticks(length: str, default: int) -> int:
+def ticks_of(length: str, default: int) -> int:
+    """How many ticks a written length has. `default` is for a note that doesn't say it."""
     if not length:
         return default
     return int(length[1:]) if length[0] == "=" else TICKS[length]

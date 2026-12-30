@@ -79,6 +79,11 @@ def write_codes(codes: list[list[Code]]) -> list[str]:
     return lines
 
 
+def restore_code(codes: list[Code]) -> Code | None:
+    """The code of an instrument that only sets its envelope back when a note starts, if it has one."""
+    return next((code for code in codes if code.commands == OWN_ENVELOPE), None)
+
+
 def run_codes(codes: list[Code], numbers: dict[str, int], codes_before: list[list[Code]]) -> list[str]:
     """The commands that turn an instrument's codes on, and off what the instruments before it leave on.
 

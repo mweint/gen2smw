@@ -49,6 +49,7 @@ class NamedSettings(NamedTuple):
     gate: int | None = None
     vibrato: str | None = None  # the command for it
     volume: int | None = None  # also None if all its notes have the same
+    restores: bool = True  # whether the envelope is also set back when the first note starts, which takes time
 
 
 class SongFacts:
