@@ -330,6 +330,15 @@ def test_a_slide_that_doesnt_fit_gets_the_shortest_sample_there_is(monkeypatch: 
     assert len(instrument.sample.data) <= sizes[-1]
 
 
+def test_slides_that_dont_fit_go_back_to_the_instrument_of_the_other_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    play_slides(monkeypatch, 12)
+    steady = [sliding(440.0, 0), sliding(330.0, 0)]
+    recorded = record_song(Song(8.0, {0: [*steady, sliding(440.0, -2), sliding(440.0, -1)]}, (), None), 1.0)
+    everything, _ = recorded.instruments()
+    small, _ = recorded.instruments(room=600)
+    assert (len(everything), len(small)) == (3, 1)
+
+
 def test_a_note_with_another_tone_after_a_while_goes_on_as_another(monkeypatch: pytest.MonkeyPatch) -> None:
     play_overtone(monkeypatch)
     after = RATE // 2
@@ -597,6 +606,17 @@ def test_recordings_with_the_same_sample_only_take_up_room_once() -> None:
     make = partial(record.fm_instrument, [NOTE], 0.0, 1.0)
     recordings = [Recording([replace(NOTE, start=start)], make(9600), make) for start in (0, 1)]
     assert fit(recordings, len(make(9600).sample.data), tuning=0.0, gain=1.0) == recordings
+
+
+def test_a_recording_that_becomes_the_one_it_was_split_from_joins_it() -> None:
+    make = partial(record.fm_instrument, [NOTE], 0.0, 1.0)
+    usual = make(9600)
+    longer = replace(usual, sample=replace(usual.sample, data=Brr(np.tile(usual.sample.samples, 2))))
+    split = replace(NOTE, start=1)
+    recordings = [Recording([NOTE], usual, make),
+                  Recording([split], longer, lambda top: longer, smaller=Recording([split], usual, make))]
+    [joined] = fit(recordings, len(usual.sample.data), tuning=0.0, gain=1.0)
+    assert joined.sounds == [NOTE, split] and joined.instrument == usual
 
 
 def test_a_sound_that_fades_away_gets_a_loop_if_it_doesnt_fit(monkeypatch: pytest.MonkeyPatch) -> None:

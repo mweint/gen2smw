@@ -62,8 +62,20 @@ def fit(recordings: list[Recording], room: float, tuning: float, gain: float) ->
         if not ways:
             raise ValueError("the song and its samples don't fit in the SNES's sound memory")
         best = min(ways, key=lambda way: (way.missed / way.saved, -way.saved))
-        recordings = [recording for recording in recordings if recording not in best.old] + [best.new]
+        others = [recording for recording in recordings if recording not in best.old]
+        same = next((other for other in others if _is_same(other, best.new)), None)
+        recordings = [other for other in others if other is not same] + [_both(same, best.new) if same else best.new]
     return recordings
+
+
+def _is_same(recording: Recording, other: Recording) -> bool:
+    """Whether two recordings have become one: one was split from the other, and has its instrument again."""
+    return recording.make is other.make and recording.instrument == other.instrument
+
+
+def _both(recording: Recording, other: Recording) -> Recording:
+    return replace(recording, sounds=[*recording.sounds, *other.sounds],
+                   borrowers=(*recording.borrowers, *other.borrowers))
 
 
 def played_by(recording: Recording, tuning: float) -> Iterator[tuple[list[Sound], Instrument]]:
@@ -96,7 +108,7 @@ def _shorter(recording: Recording, tuning: float) -> _Way | None:
     """Start its loop before the tone has settled."""
     if not recording.smaller:
         return None
-    shorter = replace(recording.smaller, borrowers=recording.borrowers)
+    shorter = replace(recording.smaller, sounds=recording.sounds, borrowers=recording.borrowers)
     saved = len(recording.instrument.sample.data) - len(shorter.instrument.sample.data)
     if saved <= 0 or not _suits_borrowers(shorter, tuning):
         return None
@@ -139,7 +151,27 @@ def _shared(owner: Recording, borrower: Recording, tuning: float, gain: float) -
     notes = _as_loud(borrower.sounds, owner.attenuation)
     missed = _loudness(borrower) * share_off(tone_off(instrument, notes, tuning, gain))
     return _Way(len(borrower.instrument.sample.data), missed, (owner, borrower),
-                replace(owner, borrowers=(*owner.borrowers, borrower)))
+                _with_borrower(owner, borrower, tuning, gain))
+
+
+def _with_borrower(owner: Recording, borrower: Recording, tuning: float, gain: float) -> Recording:
+    """A recording whose sample another one's sounds use too.
+
+    If they were split from others there, they go back to those, and don't need a tuning of their own.
+    """
+    if owner.make in _makers(borrower):
+        return _both(owner, borrower)
+    for other in owner.borrowers:
+        both = _both(other, borrower)
+        were_one = other.make in _makers(borrower) or borrower.make in _makers(other)
+        if were_one and _lent(owner, both, tuning, gain):
+            return replace(owner, borrowers=(*(one for one in owner.borrowers if one is not other), both))
+    return replace(owner, borrowers=(*owner.borrowers, borrower))
+
+
+def _makers(recording: Recording | None) -> list[Callable[[float], Instrument | None]]:
+    """What makes its instrument, and each shorter one."""
+    return [recording.make, *_makers(recording.smaller)] if recording else []
 
 
 def _lent(owner: Recording, borrower: Recording, tuning: float, gain: float) -> Instrument | None:
