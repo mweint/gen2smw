@@ -39,6 +39,7 @@ HARDLY_CLOSER = 0.1  # dB on average; one speed is as good as two if those are n
 TURN_SAMPLES = 4096  # how finely to measure one turn of a wave
 HIGHEST = 22000  # Hz; the SNES plays what is above 16000 as something lower, but this only gets down to 10000
 FAINTEST_PEAK = 1000  # a quieter sample would be badly rounded
+PHASES = np.radians(np.arange(0, 180, 5))  # to try; half a turn only turns a wave upside down
 LOOP_STARTS = np.arange(0.05, 0.27, 0.02)  # seconds
 SHORTEST_LOOPED = 0.1  # seconds; shorter notes don't get a loop
 LOOP_CYCLES = 2  # a loop is this long, and starts no earlier than that, to crossfade
@@ -103,7 +104,18 @@ class Sample:
 def whole(wave: np.ndarray, seconds: float, gain: float, top: float) -> Sample:
     """A sample without a loop. `gain` turns it up or down, and `top` is the highest frequency to keep."""
     samples, rate = piece(wave, seconds, top)
-    return _stored(samples * gain, rate)
+    samples *= gain
+    return _stored(_with_lowest_peak(samples) if _times_too_loud(samples) > 1 else samples, rate)
+
+
+def _with_lowest_peak(wave: np.ndarray) -> np.ndarray:
+    """The same sound, but with the phase of each frequency turned by the angle that gives it the lowest peak.
+
+    You can't hear that, and a hit whose waves all peak at once can be louder then.
+    """
+    quarter_turn = np.imag(ss.hilbert(wave, 2 * len(wave)))[:len(wave)]
+    return min((math.cos(angle) * wave - math.sin(angle) * quarter_turn for angle in PHASES),
+               key=lambda turned: abs(turned).max())
 
 
 def repeated(wave: np.ndarray, seconds: float, gain: float, top: float) -> Sample:
@@ -160,7 +172,7 @@ def looped(wave: np.ndarray, hz: float, longest: float, gain: float, top: float,
             best_rate = fade_rate(level[round(start / rate / STEP):round(longest / STEP)], level.max() - GONE)
         envelope = Envelope(sustain_rate=best_rate)
     samples = _attack_and_loop(wave, rate, start, length, envelope, longest if loop.averages else 0) * gain
-    return _stored(samples, rate, start, envelope) if abs(samples).max() * _full_scale(LOUDEST) <= PEAK else None
+    return _stored(samples, rate, start, envelope) if _times_too_loud(samples) <= 1 else None
 
 
 def decibels_per_second(sustain_rate: int) -> float:
@@ -217,13 +229,18 @@ def amplification(volume: float) -> int:
 
 def _stored(wave: np.ndarray, rate: float, loop: int | None = None, envelope: Envelope = NO_FADE) -> Sample:
     """Make it as loud as it fits, and pick the volume that turns it back down. Raises TooLoudError."""
+    if (times := _times_too_loud(wave)) > 1:
+        raise TooLoudError(times)
     peak = abs(wave).max()
-    if peak * _full_scale(LOUDEST) > PEAK:
-        raise TooLoudError(peak * _full_scale(LOUDEST) / PEAK)
     volume = next(volume for volume in range(1, LOUDEST + 1) if peak * _full_scale(volume) <= PEAK)
     samples, power = wave * _full_scale(volume), float((wave ** 2).mean())
     return Sample(Brr(samples, loop), rate, volume, envelope.sustain_rate, power, envelope.attack, envelope.decay,
                   envelope.sustain_level, samples, loop)
+
+
+def _times_too_loud(wave: np.ndarray) -> float:
+    """How many times as loud a sample is as the SNES can play it."""
+    return abs(wave).max() * _full_scale(LOUDEST) / PEAK
 
 
 def _nearest_volume(full_scale: float, pan: int = PAN_CENTER) -> int:

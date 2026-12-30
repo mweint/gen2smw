@@ -17,7 +17,7 @@ from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.make import record_song
 from gen2smw.instruments.record import pitch_ranges
 from gen2smw.instruments.room import Recording, fit
-from gen2smw.instruments.sample import Sample, TooLoudError, decibels_per_second, looped
+from gen2smw.instruments.sample import Sample, TooLoudError, decibels_per_second, looped, whole
 from gen2smw.instruments.slides import fit as fit_slides
 from gen2smw.instruments.split import split
 from gen2smw.instruments.strikes import split_strikes
@@ -635,6 +635,21 @@ def test_samples_that_dont_fit_lose_highs_or_give_way_to_another() -> None:
     assert len(shared.borrowers) == 1
     with pytest.raises(ValueError, match="don't fit"):
         fit(recordings, 9, tuning=0.0, gain=1.0)
+
+
+def test_a_hit_whose_waves_all_peak_at_once_can_be_as_loud_as_with_other_phases() -> None:
+    def times_too_loud(wave: np.ndarray) -> float:
+        with pytest.raises(TooLoudError) as error:
+            whole(wave, seconds=0.2, gain=100, top=9600)
+        return error.value.times
+
+    time = np.arange(SNES_RATE // 5) / SNES_RATE - 0.05
+    cosines, sines = (sum(wave(2 * np.pi * hz * time) for hz in range(500, 4000, 100)) * np.exp(-100 * abs(time))
+                      for wave in (np.cos, np.sin))
+    times = times_too_loud(cosines)
+    assert times == pytest.approx(times_too_loud(sines), rel=0.02)
+    soft, loud = (whole(cosines, seconds=0.2, gain=gain / times, top=9600) for gain in (1, 99))
+    assert loud.power == pytest.approx(99 ** 2 * soft.power, rel=0.02)
 
 
 def test_a_sample_that_would_be_too_loud_without_some_highs_loses_more_of_them() -> None:
