@@ -106,7 +106,7 @@ def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
     if not made:
         return None
     sample, audible_samples, stops = made
-    vibrato = _vibrato(notes, ring, audible_samples / sample.rate)
+    vibrato = vibrato_of(notes, ring, audible_samples / sample.rate)
     return Instrument(sample, *tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato), audible_samples, ring,
                       stops=stops, vibrato=vibrato, recorded_hz=recorded.hz)
 
@@ -135,7 +135,7 @@ def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
     sample = looped(wave, _turns(recorded, wave), min(longest, stops), gain, top, envelope, loop)
     if not sample:
         return None
-    vibrato = _vibrato(notes)
+    vibrato = vibrato_of(notes)
     instrument = Instrument(sample, *tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato), stops=stops,
                             tremolo=tremolo, vibrato=vibrato, recorded_hz=recorded.hz)
     held = [seconds for seconds in _seconds(notes) if seconds < stops]
@@ -147,7 +147,7 @@ def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
     ring = min((level.max() - GONE - ringing[0]) / decibels_per_second(release), longest_ring)
     if ring <= SHORT_RING:
         return instrument
-    vibrato = _vibrato(notes, ring)
+    vibrato = vibrato_of(notes, ring)
     multiplier, raised, has_one_pitch, keys = tune_to_notes(notes, tuning, recorded.hz, sample.rate, vibrato)
     return replace(instrument, multiplier=multiplier, raised=raised, has_one_pitch=has_one_pitch, keys=keys,
                    ring=ring, release=release, vibrato=vibrato)
@@ -223,7 +223,7 @@ def borrowed(instrument: Instrument, notes: list[Note], tuning: float) -> Instru
     recorded_hz, rate = instrument.recorded_hz, instrument.sample.rate
     if _is_too_high(notes, recorded_hz, rate):
         return None
-    vibrato = _vibrato(notes, instrument.ring, instrument.audible_samples / rate)
+    vibrato = vibrato_of(notes, instrument.ring, instrument.audible_samples / rate)
     multiplier, raised, has_one_pitch, keys = tune_to_notes(notes, tuning, recorded_hz, rate, vibrato)
     if multiplier > HIGHEST_MULTIPLIER:
         return None
@@ -258,7 +258,7 @@ def _longest_ring(notes: list[Note]) -> float:
     return min(max(note.cut - note.end for note in notes) / vgm.RATE, LONGEST_RING)
 
 
-def _vibrato(notes: list[Note], ring: float = 0.0, audible: float = math.inf) -> Vibrato | None:
+def vibrato_of(notes: list[Note], ring: float = 0.0, audible: float = math.inf) -> Vibrato | None:
     """What the notes have in common, or None if you don't hear a full turn of it in any of them.
 
     They also ring for `ring` seconds after they're let go if nothing cuts them off, up to `audible` after their start.
@@ -475,6 +475,11 @@ def _ringing(note: Note, held: float, longest: float) -> np.ndarray:
     level = levels(render_note(note, held, held + longest))
     ringing = level[round(held / STEP) - 1:]
     return ringing - ringing[0] if ringing[0] > level.max() - SILENT else np.array([0.0, -math.inf])
+
+
+def short_ring(note: Note, held: float, notes: list[Note]) -> float:
+    """Seconds that a note goes on for after it was held this long, before the next sound of any of these cuts it off."""
+    return _until_below(_ringing(note, held, min(_longest_ring(notes), RELEASE)), SOFTER)
 
 
 def _until_below(ringing: np.ndarray, decibels: float) -> float:

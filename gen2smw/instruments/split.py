@@ -15,6 +15,7 @@ from gen2smw.instruments.listen import furthest_off, tone_off
 from gen2smw.instruments.record import fm_instrument
 from gen2smw.instruments.sample import UNLOOPED, Loop
 from gen2smw.instruments.sharing import share
+from gen2smw.instruments.slid import by_slide, slid_fm_instrument
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.vgm import FRAME
 
@@ -34,7 +35,7 @@ def split(ranges: list[list[Note]], tuning: float, gain: float, top: float, with
     grouper = Grouper(tuning, gain, top, with_commands)
     groups = [part for notes in ranges for group in _split(notes, (_frames, _pitch), grouper)
               for part in _by_tone(group, grouper)]
-    return [_with_its_tone(group, grouper) for group in share(groups, grouper)]
+    return [part for group in share(groups, grouper) for part in _by_slide(_with_its_tone(group, grouper), grouper)]
 
 
 def _frames(note: Note) -> float:
@@ -120,3 +121,27 @@ def _with_its_tone(group: Group, grouper: Grouper) -> Group:
         return group
     good = [option for option in options if option.tone_off <= least + NO_BETTER]
     return min(good, key=lambda option: len(option.instrument.sample.data))
+
+
+def _by_slide(group: Group, grouper: Grouper) -> list[Group]:
+    """The same notes, but each slide has its own recording if the tone is clearly closer with that."""
+    if not group.instrument:
+        return [group]
+    groups, others = [], [note for note in group.notes if not note.slides_far]
+    for notes in by_slide([note for note in group.notes if note.slides_far]):
+        before = group._replace(notes=notes, tone_off=grouper.average_tone_off(group._replace(notes=notes)))
+        after = _along_slide(before, grouper) if before.tone_off >= CLEARLY_OFF else before
+        if after.off <= max(group.off, CLOSE) and after.tone_off <= before.tone_off - CLEARLY_BETTER:
+            groups.append(after)
+        else:
+            others += notes
+    return [*groups, group._replace(notes=[note for note in group.notes if note in others])] if others else groups
+
+
+def _along_slide(group: Group, grouper: Grouper) -> Group:
+    """Notes that slide alike with a recording of that, which is longer than the one they have."""
+    make = partial(as_loud, slid_fm_instrument, group.notes, grouper.tuning, grouper.gain)
+    instrument = make(grouper.top)
+    slid = Group(group.notes, instrument, furthest_off(instrument, group.notes, grouper.tuning, grouper.gain), make,
+                 smaller=group)
+    return slid._replace(tone_off=grouper.average_tone_off(slid))

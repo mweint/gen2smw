@@ -10,7 +10,7 @@ import pytest
 from build_vgm import A4, KEY_OFF, KEY_ON, SPEAKERS_ON, fm, vgm_file, wait
 
 from gen2smw.emulator import SNES_RATE
-from gen2smw.instruments import carried, changing, interpolation, listen, record
+from gen2smw.instruments import carried, changing, interpolation, listen, record, slid
 from gen2smw.instruments.brr import encode
 from gen2smw.instruments.changing import split_changes, with_all_changes
 from gen2smw.instruments.instrument import Instrument
@@ -282,6 +282,36 @@ def play_overtone(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for module in (record, listen, changing):
         monkeypatch.setattr(module, "render_note", render)
+
+
+def sliding(hz: float, octaves: float) -> Note:
+    """Two seconds long, and it gets this much higher until its end."""
+    return replace(NOTE, pitches=tuple((time, hz * 2 ** (octaves * time / NOTE.end)) for time in range(0, NOTE.end, 735)))
+
+
+@pytest.mark.parametrize(("fades", "loops"), [(12, [None, None]), (0, [True])])
+def test_notes_that_slide_far_while_their_tone_changes_have_a_recording_of_each_slide(
+        monkeypatch: pytest.MonkeyPatch, fades: float, loops: list) -> None:
+    """The overtone gets softer by so many dB each second."""
+    def render(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        starts, pitches = np.array(note.pitches).T
+        hz = pitches[np.searchsorted((starts - note.start) / RATE, time, "right") - 1]
+        turns = 2 * np.pi * np.cumsum(hz) / SNES_RATE
+        return 0.1 * (np.sin(turns) + np.sin(3 * turns) * 10 ** (-fades * time / 20)) * (time < held)
+
+    listen.game_levels.cache_clear()
+    for module in (record, listen, slid):
+        monkeypatch.setattr(module, "render_note", render)
+    down, lower, up = sliding(440.0, -2), sliding(415.3, -2), sliding(220.0, 1)
+    groups = split([[down, lower, up]], tuning=0.0, gain=1.0, top=9600)
+    assert [group.instrument.sample.loop and True for group in groups] == loops
+    for group in groups:
+        for note in group.notes:
+            assert listen.tone_off(group.instrument, [note], tuning=0.0, gain=1.0) < 2
+    if fades:
+        assert sorted(len(group.notes) for group in groups) == [1, 2]
+        assert all(len(group.smaller.instrument.sample.data) < len(group.instrument.sample.data) for group in groups)
 
 
 def test_a_note_with_another_tone_after_a_while_goes_on_as_another(monkeypatch: pytest.MonkeyPatch) -> None:
