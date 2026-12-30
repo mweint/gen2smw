@@ -108,6 +108,14 @@ def test_the_gate_of_a_note_counts_from_its_last_tie_even_after_the_song_has_loo
     assert change.at + key_off(length.ticks - change.at, length.gate) == pytest.approx(364, abs=2)
 
 
+def test_a_note_does_not_end_on_the_bar_line_if_it_still_rings() -> None:
+    """The next instrument can be set there, before a phrase that starts with a rest."""
+    note = PlacedNote(0, start=0, instrument=0, pitch=60, bend=None, room=216, wanted=188, lasts=1000, tick=0.0105,
+                      frame=FRAME / RATE, rings=216)
+    [length] = choose_lengths([note], 192)
+    assert length.ticks > 192 or length.ticks + length.rest == 216
+
+
 def test_a_new_tempo_starts_new_bars_and_the_first_one_comes_back_with_the_loop() -> None:
     """Five and a half bars at 120 BPM, and then eight at 109."""
     rhythm = [16 * bar + place for bar in range(8) for place in (0, 3, 4, 6, 8, 11, 12, 14)]

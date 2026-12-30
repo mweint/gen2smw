@@ -231,9 +231,12 @@ def _ringing_until(note: PlacedNote, length: int, gate: int, bar: int, goes_on: 
 
 
 def _rest(note: PlacedNote, length: int, gate: int, bar: int, goes_on: bool = False) -> int:
-    """How long the rest after a note is: up to the next bar line, or if it `goes_on`, the one where the ring is over."""
+    """How long the rest after a note is: up to the next bar line, or if it `goes_on`, the one where the ring is over.
+
+    If the note ends on a bar line there's none, because a phrase can start there and set the next instrument before it.
+    """
     most = note.room - length
-    rest = min(bar - (note.start + length) % bar, most)
+    rest = min(-(note.start + length) % bar, most)
     while goes_on and rest < most and length + key_off(rest, gate) < note.rings:
         rest = min(rest + bar, most)
     return rest
