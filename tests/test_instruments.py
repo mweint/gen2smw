@@ -3,11 +3,15 @@ from collections import Counter
 
 import numpy as np
 import pytest
+from build_vgm import A4, KEY_OFF, KEY_ON, SPEAKERS_ON, fm, vgm_file, wait
 
 from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments.brr import encode
+from gen2smw.instruments.make import make_instruments
 from gen2smw.instruments.tuning import RECORDED_PITCH, dsp_pitch, tune
+from gen2smw.reading import vgm
 from gen2smw.reading.fm_notes import frequency
+from gen2smw.reading.song import read_song
 
 
 def decode(data: bytes) -> np.ndarray:
@@ -52,3 +56,12 @@ def test_an_instrument_is_in_tune(lowest: int) -> None:
     multiplier, raised = tune(rates, Counter(rates), max(rates))
     for pitch, rate in rates.items():
         assert abs(cents_off(pitch + raised, multiplier, rate)) < 10
+
+
+def test_long_notes_far_apart_can_share_an_instrument() -> None:
+    """If they don't fade out. These are held for longer than an instrument is recorded."""
+    a6 = fm(0xA4, 0x34) + fm(0xA0, 0x3B)
+    notes = b"".join(pitch + KEY_ON + wait(1.45) + KEY_OFF + wait(0.05) for pitch in (A4, a6, A4, a6))
+    song = read_song(vgm.read(vgm_file(SPEAKERS_ON + notes, loop=0)))
+    [instrument], _ = make_instruments(song, gain=1, top=8000)
+    assert instrument.audible_samples == math.inf  # it has a loop

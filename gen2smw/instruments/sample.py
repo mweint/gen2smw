@@ -90,7 +90,8 @@ def _resampled(wave: np.ndarray, rate: float, count: int) -> np.ndarray:
     fine = ss.resample_poly(wave, UPSAMPLING, 1)
     if rate < SNES_RATE:
         fine = ss.sosfiltfilt(ss.butter(10, CUTOFF * rate, fs=fine_rate, output="sos"), fine)
-    return np.interp(np.arange(count) * fine_rate / rate, np.arange(len(fine)), fine)
+    positions = np.arange(count, dtype=float) * fine_rate / rate  # whole numbers only have 32 bits in the browser
+    return np.interp(positions, np.arange(len(fine)), fine)
 
 
 def _best_loop(wave: np.ndarray, longest: float, rate: float) -> tuple[int, int]:

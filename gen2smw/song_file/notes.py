@@ -101,8 +101,10 @@ class NoteWriter:
         return words
 
     def _letter(self, pitch: WrittenPitch) -> str:
-        """The note's name, after its octave if that changes."""
-        octaves_up = pitch.octave - (self.state.octave or 0)
+        """The note's name, after its octave if that changes or isn't known."""
+        if self.state.octave is None:
+            return f"o{pitch.octave} {pitch.letter}"
+        octaves_up = pitch.octave - self.state.octave
         if abs(octaves_up) > 1 or (octaves_up and self.state.after_phrase):
             return f"o{pitch.octave} {pitch.letter}"
         return _octave_steps(octaves_up) + pitch.letter

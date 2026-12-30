@@ -52,6 +52,11 @@ def test_a_phrase_is_written_once_and_then_played_by_its_number() -> None:
     assert channel(*phrase, (192, 0, 74), *phrase, (192, 0, 48)) == ["(00)[o4 c d e >c]", "o5 d1", "(00)", "o3 c1"]
 
 
+def test_a_phrase_says_its_octave_even_if_that_is_the_lowest() -> None:
+    phrase = [(48, 0, pitch) for pitch in (24, 26, 28, 36)]
+    assert channel(*phrase, (192, 0, 74), *phrase, (192, 0, 48))[0] == "(00)[o1 c d e >c]"
+
+
 def test_an_instrument_is_named_again_after_a_phrase_that_changes_it() -> None:
     phrase = [(48, 0, 60), (48, 1, 60), (48, 0, 62), (48, 1, 62)]
     lines = channel(*phrase, (192, 0, 64), *phrase, (192, 0, 65))

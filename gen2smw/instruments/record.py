@@ -41,9 +41,8 @@ def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float) -> 
     """
     middle = _middle(notes)
     recorded = replace(middle, patch=replace(middle.patch, vibrato=0))  # AddmusicK adds it
-    seconds = _seconds(notes)
-    longest = min(max(seconds), LONGEST_RECORDED)
-    ring = _ring(recorded, float(np.median(seconds)))
+    longest = _longest(notes)
+    ring = _ring(recorded, float(np.median(_seconds(notes))))
     speedup = max(note.hz for note in notes) / recorded.hz  # the highest note uses up the sample fastest
     sample, audible_samples = _fm_sample(recorded, longest, (longest + ring) * speedup, gain, top)
 
@@ -72,7 +71,7 @@ def drum_instrument(samples: bytes, rate: float, gain: float, top: float) -> Ins
 
 def fades_out(notes: list[Note]) -> bool:
     """Whether these notes, which share a patch, get too quiet to need a loop."""
-    return not _needs_loop(levels(_record(_middle(notes), HELD)), max(_seconds(notes)))
+    return not _needs_loop(levels(_record(_middle(notes), HELD)), _longest(notes))
 
 
 def semitone(note: Note, tuning: float) -> int:
@@ -128,6 +127,11 @@ def _ring(note: Note, held: float) -> float:
 def _middle(notes: list[Note]) -> Note:
     """The note with the median pitch."""
     return sorted(notes, key=lambda note: note.hz)[len(notes) // 2]
+
+
+def _longest(notes: list[Note]) -> float:
+    """How long the longest note is held, up to LONGEST_RECORDED."""
+    return min(max(_seconds(notes)), LONGEST_RECORDED)
 
 
 def _seconds(notes: list[Note]) -> list[float]:
