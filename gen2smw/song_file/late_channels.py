@@ -1,13 +1,14 @@
 """Find channels that have to start a tick late, so that AddmusicK has time for all of them.
 
 AddmusicK runs on the SNES's sound chip. If several channels start notes with other instruments on the same tick, that
-takes it longer than a tick. Once it's more than a tick behind, it leaves one out, and the rest of the song is late. If
-some of the channels are a tick late all the time, the work is spread over two ticks. That's too short to hear.
+takes it longer than a tick. Once it's more than a tick behind, it leaves one out, and the rest of the song is late. You
+hear that if it happens again and again. If some of the channels are a tick late all the time, the work is spread over
+two ticks. That's too short to hear.
 """
 
 from __future__ import annotations
 
-from itertools import combinations
+from itertools import combinations, pairwise
 
 import numpy as np
 
@@ -21,6 +22,7 @@ NOTE = 0.9
 OTHER_INSTRUMENT, OTHER_VIBRATO = 1.7, 0.5
 CODE = 0.8  # that runs when a note starts
 VIBRATO, TREMOLO = 0.4, 0.35  # on every tick of a note
+SELDOM = 4.0  # seconds; if it's longer than that until AddmusicK leaves out the next tick, you don't hear it
 
 
 def late_channels(song: SongFacts, score: Score) -> set[int]:
@@ -31,7 +33,7 @@ def late_channels(song: SongFacts, score: Score) -> set[int]:
     tick = 1000 * tick_seconds(max([score.tempo, *(change.tempo for change in score.tempo_changes)]))
     channels = [loop or intro for intro, loop in map(song.intro_and_loop, song.channels)]
     work = [_work(song, parts) for parts in channels]
-    if not _falls_behind(EACH_TICK + sum(work), tick):
+    if not _is_uneven(EACH_TICK + sum(work), tick):
         return set()
 
     def too_much(late: tuple[int, ...]) -> int:
@@ -62,14 +64,15 @@ def _work(song: SongFacts, parts: Parts) -> np.ndarray:
     return work
 
 
-def _falls_behind(work: np.ndarray, tick: float) -> bool:
-    """Whether AddmusicK is ever more than a tick behind."""
-    behind = 0.0
-    for needed in work.tolist():
+def _is_uneven(work: np.ndarray, tick: float) -> bool:
+    """Whether AddmusicK leaves out ticks more often than SELDOM."""
+    behind, left_out = 0.0, []
+    for number, needed in enumerate(work.tolist()):
         behind = max(behind + needed - tick, 0)
         if behind > tick:
-            return True
-    return False
+            behind -= tick
+            left_out.append(number * tick / 1000)
+    return any(after - before < SELDOM for before, after in pairwise(left_out))
 
 
 def _can_be_late(song: SongFacts, parts: Parts) -> bool:

@@ -409,7 +409,7 @@ def test_half_of_the_channels_are_late_if_addmusick_cannot_start_all_notes_at_on
 def test_a_channel_that_holds_a_note_where_the_song_loops_is_not_late() -> None:
     held = {number: [Event(BAR, BAR + 96, FULL_GATE, 0, 60)] for number in range(2)}
     busy = {number: [Event(start, 12, FULL_GATE, start // 12 % 2, 60) for start in range(0, 2 * BAR, 12)]
-            for number in range(2, 7)}
+            for number in range(2, 8)}
     score = Score(BAR, BAR // 4, 2, 61, held | busy)
     text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE, TWO], ["one", "two"])
     late = [line for line in text.splitlines() if "r=1 ;" in line]
