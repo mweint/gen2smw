@@ -36,6 +36,12 @@ class Before(NamedTuple):
 
     held: float  # seconds
     released: float  # seconds from letting it go until the next note
+    earlier: Before | None = None  # what was before that one, if it gets loud so slowly that you hear that too
+
+    @property
+    def notes(self) -> tuple[Before, ...]:
+        """All of them, the first one first."""
+        return *(self.earlier.notes if self.earlier else ()), self
 
 
 Pitches = tuple[tuple[int, float], ...]  # (time, Hz) at the start and at each bend

@@ -8,7 +8,7 @@ from pyodide.ffi import JsBuffer
 from gen2smw.emulator import SNES_RATE, SQUARE_SAMPLES, render, render_drum, render_loop, render_note
 from gen2smw.reading import fm_notes, sn76489, vgm, ym2612
 from gen2smw.reading.drums import Drum
-from gen2smw.reading.fm_notes import Note
+from gen2smw.reading.fm_notes import Before, Note
 from gen2smw.reading.held_sound import Change
 from gen2smw.reading.vgm import Command, Log
 from gen2smw.reading.ym2612 import Patch, Speakers
@@ -85,6 +85,20 @@ def test_the_emulator_gets_all_pitches_of_a_note(monkeypatch: pytest.MonkeyPatch
 
 
 NOTE = Note(3, 0, 0, ((0, 440.0),), 4, PATCH, attenuation=9, lfo=8)
+
+
+def test_the_emulator_gets_all_notes_before_a_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = []
+
+    def render(file: bytes, rate: int, length: int) -> JsBuffer:
+        sent.append(file)
+        return JsBuffer(np.zeros(2 * length))
+
+    monkeypatch.setattr(gme, "render", render)
+    render_note(replace(NOTE, before=Before(2, 0.5, earlier=Before(1, 0.25))), held=0.5, seconds=1)
+    notes = fm_notes.read(vgm.read(sent[0]))
+    assert [round(note.start / vgm.RATE, 2) for note in notes] == [0, 1.25, 3.75]
+    assert [round(note.end / vgm.RATE, 2) for note in notes] == [1, 3.25, 4.25]
 
 
 def test_the_emulator_gets_the_changes_of_a_note(monkeypatch: pytest.MonkeyPatch) -> None:

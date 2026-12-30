@@ -78,9 +78,10 @@ def render_note(note: Note, held: float, seconds: float) -> np.ndarray:
         on, off = (ym2612.VOICE_3_MODE, ym2612.TIMED_MODE | ym2612.TIMER_ON), (ym2612.VOICE_3_MODE, 0)
     commands = [Command(0, 0, register, value) for register, value in [*first.settings.items(), *first.pitches, on]]
     pressed = 0
-    if note.before:
-        pressed = round((note.before.held + note.before.released) * vgm.RATE)
-        commands += [Command(round(note.before.held * vgm.RATE), 0, *off), Command(pressed, 0, *on)]
+    for before in note.before.notes if note.before else ():
+        let_go = pressed + round(before.held * vgm.RATE)
+        pressed = let_go + round(before.released * vgm.RATE)
+        commands += [Command(let_go, 0, *off), Command(pressed, 0, *on)]
     commands += [Command(pressed + part.after, 0, register, value)
                  for before, part in pairwise(parts) for register, value in part.writes_after(before)]
     start = pressed + note.since

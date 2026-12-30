@@ -24,7 +24,7 @@ from gen2smw.instruments.strikes import split_strikes
 from gen2smw.instruments.tuning import HIGHEST, LOWEST, REACH, RECORDED_PITCH, dsp_pitch, tune
 from gen2smw.instruments.volume import STEP
 from gen2smw.reading import vgm
-from gen2smw.reading.fm_notes import Note, frequency, midi
+from gen2smw.reading.fm_notes import Before, Note, frequency, midi
 from gen2smw.reading.held_sound import Change
 from gen2smw.reading.song import Song, moved, read_song
 from gen2smw.reading.vgm import RATE
@@ -445,6 +445,13 @@ def crawling(note: Note, held: float, seconds: float) -> np.ndarray:
 
 
 CRAWLS = replace(PATCH, operators=((0, 0, 3, 0, 0, 0, 0),) * 4)
+
+
+def test_what_was_before_a_note_that_gets_loud_very_slowly_knows_what_was_before_that() -> None:
+    notes = [replace(NOTE, patch=CRAWLS, start=start * RATE, end=end * RATE) for start, end in ((0, 10), (10, 15), (15, 20))]
+    pairs = dict(zip(notes[1:], notes))
+    assert carried._before(notes[1], pairs) == Before(10.24, 0)
+    assert carried._before(notes[2], pairs) == Before(5.12, 0, earlier=Before(10.24, 0))
 
 
 def test_what_was_before_a_note_that_gets_loud_very_slowly_counts_for_seconds(monkeypatch: pytest.MonkeyPatch) -> None:

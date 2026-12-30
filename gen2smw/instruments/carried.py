@@ -28,7 +28,7 @@ CLEARLY_DIFFERENT = 6  # dB that the usual note of a patch has to be off for thi
 DIFFERENT = 5  # dB that each note may be off then
 STARTING, CRAWLING = 0.2, 2.56  # seconds of a note to compare, and of one that gets loud very slowly
 SHORTEST, STEP, LONGEST = 0.02, 2, 1.28  # seconds are rounded to SHORTEST or a STEP times as long, up to LONGEST
-LONGEST_CRAWL = 5.12  # the same for a note that gets loud very slowly
+LONGEST_CRAWL = 10.24  # the same for a note that gets loud very slowly
 
 
 class _Start(NamedTuple):
@@ -41,7 +41,7 @@ def carry_over(voices: Voices) -> Voices:
     pairs = {note: earlier for sounds in voices.values() for earlier, note in pairwise(sounds)
              if _may_go_on(earlier, note)}
     examples = {(note.patch, note.octave): note for note in pairs}
-    starts = {note: _start(note, earlier, examples[note.patch, note.octave]) for note, earlier in pairs.items()}
+    starts = {note: _start(note, _before(note, pairs), examples[note.patch, note.octave]) for note in pairs}
     alike = _alike(starts.values())
     return {voice: [replace(sound, before=alike[starts[sound]]) if sound in starts else sound for sound in sounds]
             for voice, sounds in voices.items()}
@@ -52,13 +52,29 @@ def _may_go_on(earlier: Sound, note: Sound) -> bool:
             and not isinstance(note.patch, SquarePatch) and note.patch.has_slow_attack)
 
 
-def _start(note: Note, earlier: Note, example: Note) -> _Start:
-    """The start of a note, played at the pitch of the `example`."""
-    compared, longest = (CRAWLING, LONGEST_CRAWL) if note.patch.crawls else (STARTING, LONGEST)
-    seconds = min((note.end - note.start) / RATE, compared)
+def _before(note: Note, pairs: dict[Note, Note]) -> Before:
+    """What comes right before a note, by the `pairs` of each note and the one before it.
+
+    If it gets loud very slowly, how loud it already is also depends on what was before that.
+    """
+    earlier, longest = pairs[note], _limits(note)[1]
     before = Before(rounded((earlier.end - earlier.start) / RATE, longest),
                     rounded((note.start - earlier.end) / RATE, longest))
+    if note.patch.crawls and earlier in pairs:
+        return before._replace(earlier=_before(earlier, {earlier: pairs[earlier]}))
+    return before
+
+
+def _start(note: Note, before: Before, example: Note) -> _Start:
+    """The start of a note, played at the pitch of the `example`."""
+    compared, longest = _limits(note)
+    seconds = min((note.end - note.start) / RATE, compared)
     return _Start(alone(replace(example, end=example.start + round(rounded(seconds, longest) * RATE))), before)
+
+
+def _limits(note: Note) -> tuple[float, float]:
+    """The most seconds of a note to compare, and the most that count of what is before it."""
+    return (CRAWLING, LONGEST_CRAWL) if note.patch.crawls else (STARTING, LONGEST)
 
 
 def rounded(seconds: float, longest: float = LONGEST) -> float:
