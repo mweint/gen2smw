@@ -24,6 +24,8 @@ from gen2smw.reading.vgm import Command, Log
 from gen2smw.reading.ym2612 import Pitch, Speakers
 
 SNES_RATE = 32000  # samples per second
+UP, DOWN = SNES_RATE // 100, vgm.RATE // 100  # what turns the emulator's sample rate into the SNES's
+RESAMPLING = ss.firwin(20 * DOWN + 1, 1 / DOWN, window=("kaiser", 5.0))  # scipy's own filter for that, made once
 SPEED = 1.0004878  # libgme plays this much too slow (measured)
 LAST_NOTES = 32  # to remember; more take up a lot of memory if they're long
 SQUARE_SAMPLES = 0.51  # how loud each voice of the square-wave chip plays samples, compared with the FM chip (measured)
@@ -166,7 +168,7 @@ def render(log: Log) -> np.ndarray:
     """Render a log in stereo, at SNES_RATE."""
     stereo = np.asarray(gme.render(to_js(vgm_file(log)), vgm.RATE, log.length).to_py(), float).reshape(-1, 2)
     scale = 2 ** 0.5 / 32768  # as loud as ffmpeg makes a mono mix
-    return ss.resample_poly(stereo * scale, SNES_RATE // 100, vgm.RATE // 100)
+    return ss.resample_poly(stereo * scale, UP, DOWN, window=RESAMPLING)
 
 
 def vgm_file(log: Log) -> bytes:
