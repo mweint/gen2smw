@@ -24,6 +24,7 @@ BRACKETS = 1  # of a loop
 NUMBER = 0.5  # playing a phrase again
 MOVE = 3  # and how much more that is if it's higher or lower
 PART = 1  # and how much more that is for a part of a bar, times how much of the bar is missing
+CUT_SHORT = 2  # and how much more that is if the rest of the bar is nearly always the same too
 
 
 class _Folded(NamedTuple):
@@ -175,7 +176,7 @@ class LabeledSong:
 
 def number_cost(phrase: Phrase, phrases: Phrases) -> float:
     """What it costs to read that a phrase is played by its number."""
-    return NUMBER + PART * phrases.missing.get(phrase, 0)
+    return NUMBER + PART * phrases.missing.get(phrase, 0) + CUT_SHORT * (phrase in phrases.cut_short)
 
 
 def _unlabeled(repeat: Repeat, body: _Folded, *, is_double: bool) -> _LoopChoice:

@@ -1,4 +1,7 @@
-"""Find what is played several times in a row: phrases, whole sections, or something short that fills up bars."""
+"""Find what is played several times in a row: phrases, whole sections, or something short that fills up bars.
+
+Several notes that repeat again and again can also start and end anywhere.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ from gen2smw.loops.song_steps import Channel, SongSteps
 from gen2smw.loops.steps import Step
 
 ROLL = 4  # the most hits that are looped inside a beat
+GOES_ON = 4  # times that several notes repeat, for at least a bar, until it's clear wherever that starts
 
 
 class Repeat(NamedTuple):
@@ -30,9 +34,14 @@ def _channel_repeats(channel: Channel, song: SongSteps) -> list[list[Repeat]]:
     for size in range(1, len(ids) // 2 + 1):
         same = _steps_that_repeat(ids, size)
         can_repeat, rolls = _can_repeat(channel, size, song), _rolls(channel, size, song)
-        for start in np.flatnonzero((same >= size) & (can_repeat | rolls)).tolist():
+        goes_on = _goes_on(channel, size, same, song)
+        for start in np.flatnonzero((same >= size) & (can_repeat | rolls | goes_on)).tolist():
             ticks = int(channel.ticks[start + size] - channel.ticks[start])
             times = int(same[start]) // size + 1
+            if not can_repeat[start] and not rolls[start]:
+                if times * ticks >= song.bar and not _is_covered(size, times, found[start]):
+                    found[start].append(Repeat(size, times))
+                continue
             is_roll = rolls[start] and ticks < song.beat and times % _times_to_end(song.beat, ticks) == 0
             if not is_roll and not can_repeat[start]:
                 continue
@@ -58,6 +67,20 @@ def _can_repeat(channel: Channel, size: int, song: SongSteps) -> np.ndarray:
     section = (length % song.four_bars == 0) & on_section_line
     on_half_bar = start % song.half_bar == 0
     return section | on_half_bar & (could_be_phrase(start, end, song) | (end - start < song.half_bar))
+
+
+def _goes_on(channel: Channel, size: int, same: np.ndarray, song: SongSteps) -> np.ndarray:
+    """Whether the next `size` steps from each one are several notes, shorter than half a bar, that repeat for long.
+
+    That only counts where it starts.
+    """
+    steps = channel.steps
+    starts = (same >= (GOES_ON - 1) * size) & (np.append(0, same[:-1]) <= same)
+    starts &= channel.ticks[size:-1] - channel.ticks[:-1 - size] < song.half_bar
+    for start in np.flatnonzero(starts).tolist():
+        notes = {step.event for step in steps[start:start + size]} - {None}
+        starts[start] = steps[start].event is not None and len(notes) > 1
+    return starts
 
 
 def _rolls(channel: Channel, size: int, song: SongSteps) -> np.ndarray:

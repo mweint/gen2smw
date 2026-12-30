@@ -63,10 +63,16 @@ class Lines:
         return self.paragraphs[bisect.bisect(self.paragraphs, time) - 1]
 
     def add_note(self, text: str, start: int, end: int, silence_after: int) -> None:
-        """Add a note. The silence after it stays on its line if that is shorter."""
+        """Add a note. The silence after it stays on its line if that is shorter.
+
+        So does the silence in the rest of a bar that a note is held into.
+        """
         self.words.append(_Word(start, text))
-        if silence_after < end - start and start // self.bar == end // self.bar:
-            bar_line = (end // self.bar + 1) * self.bar
+        if end % self.bar == 0:
+            return
+        bar_line = (end // self.bar + 1) * self.bar
+        is_held_into_bar = start // self.bar < end // self.bar
+        if end + silence_after >= bar_line if is_held_into_bar else silence_after < end - start:
             self.stay_until = max(self.stay_until, min(end + silence_after, bar_line))
 
     def add_rest(self, text: str, start: int, ticks: int) -> None:

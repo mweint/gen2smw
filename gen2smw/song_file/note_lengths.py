@@ -12,6 +12,7 @@ WHOLE_NOTE = 16 * SIXTEENTH
 DEFAULTS = SIXTEENTH, 2 * SIXTEENTH, 4 * SIXTEENTH  # the lengths that l can stand for
 TRIPLETS = {WHOLE_NOTE // number: str(number) for number in (3, 6, 12, 24, 48)}
 SHORTEST_TRIPLET = min(TRIPLETS)
+TIED_TRIPLETS = [ticks for ticks in TRIPLETS if ticks < 2 * SIXTEENTH]  # longer ones are hard to read after a tie
 MOST_DOTS = 3
 MOST_SIGNS = 4  # lengths and dots in a note that are easy to read, without its whole notes
 
@@ -42,12 +43,15 @@ def tied_length(ticks: int) -> str:
         return TRIPLETS[ticks]
     if ticks % THIRTY_SECOND and ticks % SHORTEST_TRIPLET:
         return f"={ticks}"
-    triplet = ticks % 3 * SHORTEST_TRIPLET  # the rest is a multiple of 3
-    notes = [PLAIN_LENGTHS[length] for length in _tied_notes(ticks - triplet)]
-    if triplet:
-        notes.append(TRIPLETS[triplet])
-    signs = sum(len(note.lstrip("0123456789")) + (note.strip(".") != "1") for note in notes)
-    return "^".join(notes) if signs <= MOST_SIGNS else f"={ticks}"
+    ways = [[PLAIN_LENGTHS[length] for length in _tied_notes(ticks - triplet)] + ([TRIPLETS[triplet]] if triplet else [])
+            for triplet in (0, *TIED_TRIPLETS) if triplet <= ticks and (ticks - triplet) % THIRTY_SECOND == 0]
+    notes = min(ways, key=_signs)
+    return "^".join(notes) if _signs(notes) <= MOST_SIGNS else f"={ticks}"
+
+
+def _signs(notes: list[str]) -> int:
+    """How many lengths and dots there are to read, without whole notes."""
+    return sum(len(note.lstrip("0123456789")) + (note.strip(".") != "1") for note in notes)
 
 
 @cache

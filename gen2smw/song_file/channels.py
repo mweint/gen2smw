@@ -8,7 +8,7 @@ from itertools import takewhile
 from typing import NamedTuple
 
 from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, loops_in, steps_in, ticks_in
-from gen2smw.score.notation import FULL_GATE, THIRTY_SECOND, Event
+from gen2smw.score.notation import FULL_GATE, SIXTEENTH, THIRTY_SECOND, Event
 from gen2smw.song_file.channel_state import ChannelState
 from gen2smw.song_file.lines import Lines, put_in_brackets
 from gen2smw.song_file.macros import common_settings, definitions, needs_words
@@ -148,7 +148,7 @@ class _ChannelWriter:
                 lines.add_note(self.notes.held(part), start, end, silence_after=0)
             else:
                 rested = lines.take_back_rest()
-                if not rested and self._only_delays_a_new_sound(parts[index:index + 2]):
+                if not rested and start % SIXTEENTH == 0 and self._only_delays_a_new_sound(parts[index:index + 2]):
                     lines.add_note(self.notes.set_preset(parts[index + 1].event), start, start, silence_after=0)
                 ticks = rested + part.ticks
                 lines.add_rest(self.notes.rest(ticks), start, ticks)

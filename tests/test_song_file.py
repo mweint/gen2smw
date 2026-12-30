@@ -159,6 +159,13 @@ def test_a_note_that_bends_down_before_its_vibrato_starts_goes_to_the_note_you_h
     assert line == "bend c32 $EE$80 ^8.. $DD$00$01<b $EE$FF unbend >c2."
 
 
+def test_the_silence_after_a_note_that_is_held_into_a_bar_stays_on_its_line() -> None:
+    events = [Event(0, 168, FULL_GATE, 0, 60), Event(168, 48, FULL_GATE, 0, 62), Event(5 * BAR, BAR, FULL_GATE, 0, 64)]
+    score = Score(BAR, BAR // 4, 6, 60, {0: events}, (), 0)
+    text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
+    assert "c2.. d r2..\n" in text
+
+
 def test_a_slide_waits_until_it_starts() -> None:
     assert channel((96, 0, 60, Bend(48, 12, 62)), (96, 0, 60)) == ["c2 $DD$30$0Cd c2"]
 

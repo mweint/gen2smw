@@ -59,9 +59,21 @@ def test_a_phrase_with_two_endings_stops_before_the_ending() -> None:
 
 def test_a_phrase_can_start_after_a_pickup_note() -> None:
     """The first note is different, and so is the end."""
-    phrase = [note(60, 36), *(note(pitch) for pitch in range(61, 66))]
-    first, second = ([note(pickup, 12), *phrase, note(end, 480)] for pickup, end in ((50, 40), (52, 42)))
+    phrase = [note(60, 36), *(note(pitch) for pitch in range(61, 67))]
+    first, second = ([note(pickup, 12), *phrase, note(end, 432)] for pickup, end in ((50, 40), (52, 42)))
     assert [loop.body for loop in loops([*first, *second])] == [tuple(phrase)] * 2
+
+
+def test_a_phrase_does_not_go_on_for_less_than_half_a_bar() -> None:
+    tune = [note(pitch) for pitch in range(5)]
+    steps = [*tune, note(10), note(11), note(12), *tune, note(20), note(21), note(22)]
+    assert [loop.body for loop in loops(steps)] == [tuple(tune[:4])] * 2
+
+
+def test_a_beat_that_repeats_for_more_than_a_bar_can_start_anywhere() -> None:
+    kick, snare = note(1, 24), note(2, 24)
+    [loop] = loops([note(0, 36), *[kick, snare] * 5, note(3, 108)])
+    assert (loop.body, loop.times) == ((kick, snare), 5)
 
 
 def test_half_a_bar_is_only_a_phrase_if_it_comes_three_times() -> None:
@@ -106,3 +118,11 @@ def test_a_phrase_that_slides_is_only_played_as_it_is() -> None:
         return [*(step.moved(up) for step in half), slide, *(step.moved(up) for step in half)]
 
     assert not loops([*tune(0), *bars("a"), *tune(5), *bars("b")])
+
+
+def test_a_phrase_goes_on_to_the_bar_line_if_most_of_its_places_do() -> None:
+    """The third bar only starts the same."""
+    start, end = [note(pitch, 24) for pitch in range(6)], [note(6, 24), note(7, 24)]
+    whole = [*start, *end]
+    steps = [*whole, note(20, BAR), *whole, note(21, BAR), *start, note(8, 24), note(9, 24)]
+    assert [loop.body for loop in loops(steps)] == [tuple(whole)] * 2

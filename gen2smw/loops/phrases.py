@@ -9,7 +9,7 @@ counts: ab.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import product
@@ -22,6 +22,7 @@ from gen2smw.loops.steps import PHRASE_NOTES, Step, common_start, ticks_in
 from gen2smw.score.notation import PHRASE_BARS
 
 OFTEN = 3  # times
+MOST_MISSING = 0.5  # of the last bar that a tune can lack; it's cut where that bar starts if it lacks more
 
 Places = dict[Phrase, list[int]]  # where phrases start
 
@@ -33,6 +34,7 @@ class Phrases:
     places: Places = field(default_factory=dict)
     missing: dict[Phrase, float] = field(default_factory=dict)  # for parts of a bar, how much of it they leave out
     only_if_often: set[Phrase] = field(default_factory=set)  # the ones that aren't worth a label for two places
+    cut_short: set[Phrase] = field(default_factory=set)  # parts of a bar that most often go on in the same way
 
     def comes_often_enough(self, phrase: Phrase, times: int) -> bool:
         return times >= OFTEN or phrase not in self.only_if_often
@@ -51,6 +53,8 @@ def find_phrases(song: SongSteps) -> Phrases:
     phrases.places = _all_places(phrases.places, song)
     phrases.only_if_often |= {phrase for phrase, starts in phrases.places.items()
                               if phrase in phrases.missing and _is_rest_of_rhythm(phrase, starts, song)}
+    phrases.cut_short |= {phrase for phrase, starts in phrases.places.items()
+                          if phrase in phrases.missing and _goes_on_the_same(phrase, starts, song)}
     for phrase, starts in others.places.items():
         if phrase in phrases.places:
             phrases.places[phrase] = sorted({*phrases.places[phrase], *starts})
@@ -146,10 +150,11 @@ def _add_tunes(phrases: Phrases, channel: Channel, song: SongSteps) -> None:
         second = places.get(tick + bars * song.bar)
         if second and (tick % song.bar == 0 or song.ids[first - 1] != song.ids[second - 1]):
             same = common_start([song.steps[first:second], song.steps[second:channel.end]])
-            if _is_tune(same) and song.bar < ticks_in(same) < bars * song.bar:
+            ticks = ticks_in(same)
+            if _is_tune(same) and song.bar < ticks < bars * song.bar and _missing(ticks, song) <= MOST_MISSING:
                 tune = song.ids[first:first + len(same)]
                 tunes[tune] |= {first, second}
-                phrases.missing[tune] = _missing(ticks_in(same), song)
+                phrases.missing[tune] = _missing(ticks, song)
     for tune, starts in tunes.items():
         phrases.places[tune] = phrases.places.get(tune, []) + sorted(starts)
 
@@ -212,6 +217,24 @@ def _is_rest_of_rhythm(phrase: Phrase, starts: list[int], song: SongSteps) -> bo
     steps = song.steps[starts[0]:starts[0] + len(phrase)]
     drums = {(step.event.instrument, step.event.pitch) for step in steps if step.event}
     return len(drums) == 1 and any(_follows_notes(start, song) for start in starts)
+
+
+def _goes_on_the_same(phrase: Phrase, starts: list[int], song: SongSteps) -> bool:
+    """Whether a phrase has the same steps after it until the bar is over, or before it, in most of its places."""
+    for rests in ([_rest_of_bar(start + len(phrase), song, 1) for start in starts],
+                  [_rest_of_bar(start, song, -1) for start in starts]):
+        same, times = Counter(rests).most_common(1)[0]
+        if same and times > max(len(starts) / 2, 1):
+            return True
+    return False
+
+
+def _rest_of_bar(place: int, song: SongSteps, direction: int) -> Phrase:
+    """The steps from a place until the next bar line, or back to the last one if `direction` is -1."""
+    end = place
+    while 0 < end < len(song.steps) and song.snapped[end] % song.bar:
+        end += direction
+    return song.ids[min(place, end):max(place, end)]
 
 
 def _follows_notes(place: int, song: SongSteps) -> bool:
