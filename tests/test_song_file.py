@@ -15,12 +15,27 @@ from gen2smw.reading.ym2612 import Speakers
 from gen2smw.score.notation import FULL_GATE, Event, Score, TempoChange, VibratoChange
 from gen2smw.score.notation import Slide as Bend
 from gen2smw.score.volumes import share_instruments
+from gen2smw.song_file import channels
 from gen2smw.song_file.lines import put_in_brackets
 from gen2smw.song_file.size import song_bytes
 from gen2smw.song_file.song_file import write_song_file
 
 BAR = 192  # ticks
 ONE, TWO = (Instrument(Sample(data, 32000, 200, 0), 0x0400, 0) for data in (b"1", b"2"))
+
+
+@pytest.fixture(autouse=True)
+def names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These songs are so short that they wouldn't get any."""
+    monkeypatch.setattr(channels, "SPELLED_OUT", 0)
+
+
+def test_an_instrument_that_is_set_once_has_no_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(channels, "SPELLED_OUT", 1)
+    text = song_file((96, 0, 60), (96, 0, 60), (192, 1, 60), gates=(4,))
+    assert "Instruments" not in text
+    assert text.endswith("#0 l16 /\n\n@30 v200 o4 q4f c2 q7f c2\n@31 v200 o4 q7f c1\n")
+    assert '"one = @30 v200 ' in song_file((96, 0, 60), (96, 1, 60), (96, 0, 60), (96, 1, 72))
 
 
 def song_file(*notes: tuple, gates: tuple[int, ...] = (), skips: tuple[range, ...] = (), loop: int | None = 0,
@@ -122,6 +137,11 @@ def test_a_bend_goes_back_to_the_note() -> None:
     assert channel((192, 0, 60, *bend)) == ["c $EE$80 ^ $EE$00 ^2"]
 
 
+def test_two_notes_with_the_same_bend_only_set_it_once() -> None:
+    notes = [(48, 0, 60), (48, 0, 60.5), (48, 0, 62.5), (48, 0, 60)]
+    assert channel(*notes, (192, 0, 60)) == ["c $EE$80 c d $EE$00 c", "c1"]
+
+
 def test_a_note_can_only_bend_down_between_bend_and_unbend() -> None:
     """$EE only goes up, so `bend` tunes a semitone down and $FF is the note itself."""
     down = Bend(48, 0, 59.5), Bend(96, 0, 60)
@@ -134,7 +154,9 @@ def test_a_note_can_only_bend_down_between_bend_and_unbend() -> None:
 def test_a_note_that_bends_down_before_its_vibrato_starts_goes_to_the_note_you_hear() -> None:
     """A $DD to the same note lets $EE bend it that soon. It isn't lowered by `bend`."""
     down = Bend(6, 0, 59.5, early=True)
-    assert channel((48, 0, 60, down), (144, 0, 60)) == ["bend c32 $EE$80 ^8.. $DD$00$01<b $EE$FF unbend >c2."]
+    comment, line = channel((48, 0, 60, down), (144, 0, 60))
+    assert comment.startswith("; $DD$00$01: ")
+    assert line == "bend c32 $EE$80 ^8.. $DD$00$01<b $EE$FF unbend >c2."
 
 
 def test_a_slide_waits_until_it_starts() -> None:

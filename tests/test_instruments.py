@@ -9,7 +9,7 @@ import pytest
 from build_vgm import A4, KEY_OFF, KEY_ON, SPEAKERS_ON, fm, vgm_file, wait
 
 from gen2smw.emulator import SNES_RATE
-from gen2smw.instruments import carried, listen, record
+from gen2smw.instruments import carried, interpolation, listen, record
 from gen2smw.instruments.brr import encode
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.make import record_song
@@ -48,6 +48,10 @@ def test_an_encoded_sample_sounds_like_the_original() -> None:
     wave = 10000 * np.sin(2 * np.pi * 440 * time) + 2000 * np.sin(2 * np.pi * 3000 * time)
     noise = decode(encode(wave)) - wave
     assert np.std(noise) < 0.02 * np.std(wave)
+
+
+def test_the_model_of_the_s_dsp_mixes_samples_as_it_does() -> None:
+    assert (interpolation.SHARES[[0, 128, 255]] * 2048).round().tolist() == [[370, 1305, 374, 0], [56, 965, 969, 58], [0, 374, 1305, 370]]
 
 
 def test_a_loop_is_marked_in_the_sample() -> None:
@@ -159,6 +163,32 @@ def test_a_loop_has_the_tone_of_the_whole_note(monkeypatch: pytest.MonkeyPatch) 
     assert group.tone_off < group.smaller.tone_off - 1
 
 
+def test_notes_far_apart_get_two_samples_if_the_tone_does_not_go_up_with_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    listen.game_levels.cache_clear()
+
+    def render(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        overtones = sum(np.sin(2 * np.pi * number * note.hz * time) for number in range(2, 9) if number * note.hz < brightest)
+        return 0.05 * (np.sin(2 * np.pi * note.hz * time) + overtones) * (time < held)
+
+    monkeypatch.setattr(record, "render_note", render)
+    monkeypatch.setattr(listen, "render_note", render)
+    notes = [replace(NOTE, pitches=((0, hz),)) for hz in (220.0, 880.0)]
+    brightest = 1000
+    assert len(split(notes, tuning=0.0, gain=1.0, top=9600)) == 2
+    brightest = math.inf
+    listen.game_levels.cache_clear()
+    assert len(split(notes, tuning=0.0, gain=1.0, top=9600)) == 1
+
+
+def test_an_instrument_is_as_loud_as_most_of_its_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It's recorded from the longest one, which is much softer here."""
+    play(monkeypatch, lambda time, note: np.full(len(time), 0.8 if note.hz < 300 else 1))
+    low, high = replace(NOTE, end=3 * RATE, pitches=((0, 220.0),)), [replace(NOTE, start=n) for n in range(9)]
+    [group] = split([low, *high], tuning=0.0, gain=1.0, top=9600)
+    assert listen.too_loud(group.instrument, high, tuning=0.0, gain=1.0) == pytest.approx(0, abs=0.7)
+
+
 def test_a_sound_that_changes_too_often_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0.01))
     with pytest.raises(ValueError, match="louder and softer in a way that isn't supported"):
@@ -268,7 +298,7 @@ def test_samples_that_dont_fit_lose_highs_or_give_way_to_another() -> None:
         recordings.append(Recording([note], make(9600), make, note.patch))
     sizes = [len(recording.instrument.sample.data) for recording in recordings]
     assert fit(recordings, sum(sizes), tuning=0.0, gain=1.0) == recordings
-    [shared] = fit(recordings, min(sizes), tuning=0.0, gain=1.0)
+    [shared] = fit(recordings, max(sizes), tuning=0.0, gain=1.0)
     assert len(shared.borrowers) == 1
     with pytest.raises(ValueError, match="don't fit"):
         fit(recordings, 9, tuning=0.0, gain=1.0)

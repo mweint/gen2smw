@@ -1,7 +1,7 @@
 {
   ".": ["convert", "emulator"],
   "reading": ["vibrato", "sn76489", "ym2612", "vgm", "fm_notes", "game_vibrato", "mending", "square_notes", "drums", "song"],
-  "instruments": ["brr", "volume", "envelope", "sample", "tuning", "slides", "tremolo", "instrument", "listen", "record", "split", "room", "carried", "strikes", "square", "make"],
+  "instruments": ["brr", "volume", "envelope", "interpolation", "sample", "tuning", "slides", "tremolo", "instrument", "listen", "record", "split", "room", "carried", "strikes", "square", "make"],
   "score": ["notation", "placed_note", "combine", "crossings", "sections", "sort_notes", "volumes", "arrange", "tempo", "tempo_changes", "clock", "beat", "bars", "follow", "bends", "lengths", "write"],
   "loops": ["steps", "score_to_steps", "song_steps", "phrases", "repeats", "shortest", "growing", "folding"],
   "song_file": ["codes", "labels", "pitches", "note_lengths", "paragraphs", "song_facts", "channel_state", "notes", "lines", "macros", "channels", "size", "song_file"]

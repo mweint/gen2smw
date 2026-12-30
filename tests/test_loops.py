@@ -57,6 +57,13 @@ def test_a_phrase_with_two_endings_stops_before_the_ending() -> None:
     assert [loop.body for loop in loops(steps)] == [tuple(tune)] * 2
 
 
+def test_a_phrase_can_start_after_a_pickup_note() -> None:
+    """The first note is different, and so is the end."""
+    phrase = [note(60, 36), *(note(pitch) for pitch in range(61, 66))]
+    first, second = ([note(pickup, 12), *phrase, note(end, 480)] for pickup, end in ((50, 40), (52, 42)))
+    assert [loop.body for loop in loops([*first, *second])] == [tuple(phrase)] * 2
+
+
 def test_half_a_bar_is_only_a_phrase_if_it_comes_three_times() -> None:
     def song(times: int) -> list[Step]:
         riff = [note(pitch, 24) for pitch in range(4)]

@@ -70,7 +70,7 @@ def _without_names(commands: str) -> str:
     """The commands with what the names in them stand for, and without comments."""
     commands = re.sub(r";.*", "", commands)
     macros = dict(re.findall(r'"(\w+)\s*=\s*(.*)"', commands))
-    words = re.compile("|".join(sorted(macros, key=len, reverse=True)))
+    words = re.compile("|".join(sorted(macros, key=len, reverse=True)) or "(?!)")
     return words.sub(lambda word: macros[word[0]], re.sub(r'".*"', "", commands))
 
 

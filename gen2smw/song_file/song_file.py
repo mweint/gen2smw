@@ -17,9 +17,13 @@ def write_song_file(tags: Tags, folder: str, score: Score, channels: list[Parts]
                     names: list[str]) -> str:
     """The whole song file. `folder` holds the samples, and `names` are for the instruments."""
     song = SongFacts(score, channels, instruments, names)
-    channel_lines, settings = write_channels(song)
+    channel_lines, words = write_channels(song)
+    macros, comments = write_macros(song, words)
     channel_sections = [line for number, lines in enumerate(channel_lines)
                         for line in [*_banner(f"Channel {number}"), *lines]]
+    for command, comment in comments.items():
+        first = next(number for number, line in enumerate(channel_sections) if command in line)
+        channel_sections.insert(first, comment)
     text = [
         "#amk 2", "",
         f'#path "{folder}"', "",
@@ -32,8 +36,7 @@ def write_song_file(tags: Tags, folder: str, score: Score, channels: list[Parts]
         f"w{SONG_VOLUME} t{score.tempo}",
         "$F4$02 ; let go of notes 1 tick early, not 2",  # it toggles, so it stays out of the song's loop
         *(["", *write_codes(song.codes)] if any(song.codes) else []),
-        *_banner("Instruments"),
-        *write_macros(song, settings),
+        *([*_banner("Instruments"), *macros] if words else []),
         *channel_sections,
     ]
     return "\n".join(text) + "\n"

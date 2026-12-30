@@ -27,7 +27,7 @@ OTHER_RELEASES = -1, -2, -3, 1, 2
 OTHER_LOOPS = *(Loop(start, averages=True) for start in (None, 0.3, 0.4, 0.6, 0.8)), UNLOOPED
 HARDLY_HEARD = 0.7  # dB that an instrument may be louder or softer than in the game
 CLEARLY_OFF, CLEARLY_BETTER, NO_BETTER = 2.0, 1.0, 0.5  # dB of tone_off that make a longer sample worth it, or not
-OTHER_TONE = 4.0  # dB of tone_off that you hear in the lowest or highest notes
+MOST_PITCHES = 6  # that show how far off the tone of an instrument is
 FAR_COST = 10  # instruments that are worth it if none of the notes is CLOSE otherwise
 
 
@@ -109,19 +109,27 @@ class _Splitter:
     def by_tone(self, group: Group) -> list[Group]:
         """The same notes with several samples, if the chip gives low and high ones another tone."""
         pitches = {note.hz for note in group.notes}
-        ends = [[note for note in group.notes if note.hz == end(pitches)] for end in (min, max)]
-        if not group.instrument or ends[0] == ends[1]:
-            return [group]
-        now = max(tone_off(group.instrument, notes, self.tuning, self.gain) for notes in ends)
-        if now < OTHER_TONE:
+        now = self._average_tone_off(group)
+        if len(pitches) == 1 or now < CLEARLY_OFF:
             return [group]
         middle = math.sqrt(min(pitches) * max(pitches))
         halves = [self._group([note for note in group.notes if (note.hz > middle) == is_high])
                   for is_high in (False, True)]
-        if any(half.off > max(group.off, CLOSE) for half in halves):
+        split_up = sum(self._average_tone_off(half) * len(half.notes) for half in halves) / len(group.notes)
+        if split_up > now - CLEARLY_BETTER or any(half.off > max(group.off, CLOSE) for half in halves):
             return [group]
-        split_up = max(tone_off(half.instrument, notes, self.tuning, self.gain) for half, notes in zip(halves, ends))
-        return [part for half in halves for part in self.by_tone(half)] if split_up < now - CLEARLY_BETTER else [group]
+        return [part for half in halves for part in self.by_tone(half)]
+
+    def _average_tone_off(self, group: Group) -> float:
+        """How far off the tone of its notes is on average, going by the pitches that come most often."""
+        if not group.instrument:
+            return 0.0
+        notes_by_pitch: dict[float, list[Note]] = {}
+        for note in group.notes:
+            notes_by_pitch.setdefault(note.hz, []).append(note)
+        usual = sorted(notes_by_pitch.values(), key=len)[-MOST_PITCHES:]
+        off = [tone_off(group.instrument, notes, self.tuning, self.gain) * len(notes) for notes in usual]
+        return sum(off) / sum(map(len, usual))
 
     def with_its_tone(self, group: Group) -> Group:
         """The same notes with a longer sample, if their loop starts long before the tone has settled."""

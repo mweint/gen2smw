@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from itertools import takewhile
 from typing import NamedTuple
@@ -10,23 +11,32 @@ from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, lo
 from gen2smw.score.notation import FULL_GATE, THIRTY_SECOND, Event
 from gen2smw.song_file.channel_state import ChannelState
 from gen2smw.song_file.lines import Lines, put_in_brackets
-from gen2smw.song_file.macros import common_settings
+from gen2smw.song_file.macros import common_settings, definitions, needs_words
 from gen2smw.song_file.note_lengths import PLAIN_LENGTHS
 from gen2smw.song_file.notes import BEND, LEGATO, NoteWriter, move_channel
 from gen2smw.song_file.song_facts import Manner, NamedSettings, Preset, SongFacts
 
+SPELLED_OUT = 1  # times that an instrument without a name can be set
 
-def write_channels(song: SongFacts) -> tuple[list[list[str]], list[NamedSettings]]:
-    """The lines of every channel, and what each instrument's name sets.
+
+def write_channels(song: SongFacts) -> tuple[list[list[str]], dict[str, str]]:
+    """The lines of every channel, and what the words in them stand for.
+
+    If every instrument is only set once, its commands are right there, without a name.
 
     Everything is written twice. The first time only shows which notes come right after an instrument's name. What
     most of those need goes into the name the second time.
     """
     anything = NamedSettings(Manner(4, FULL_GATE), None)
     _, after_name = _write_all(song, [anything] * len(song.instruments))
-    settings = common_settings(song, after_name)
+    has_names = needs_words(song) or any(times > SPELLED_OUT for times in Counter(
+        event.instrument for event in after_name).values())
+    settings = common_settings(song, after_name, has_names)
     channels, _ = _write_all(song, settings)
-    return channels, settings
+    words = definitions(song, settings)
+    if has_names:
+        return channels, words
+    return [[" ".join(words.get(word, word) for word in line.split(" ")) for line in lines] for lines in channels], {}
 
 
 def _write_all(song: SongFacts, settings: list[NamedSettings]) -> tuple[list[list[str]], list[Event]]:
@@ -125,8 +135,9 @@ class _ChannelWriter:
             elif part.event:
                 if index and not lines.words and len(instruments_in((parts[index - 1],))) > 1:
                     self.state.forget_preset()  # after a loop with several, say which of them it is
-                is_last = is_end and index == len(parts) - 1
-                lines.add_note(self.notes.note(part, is_last), start, end, silence_after=_silence(parts[index + 1:]))
+                is_last, after = is_end and index == len(parts) - 1, parts[index + 1:index + 2]
+                next_note = after[0] if after and isinstance(after[0], Step) and after[0].event else None
+                lines.add_note(self.notes.note(part, next_note, is_last), start, end, silence_after=_silence(parts[index + 1:]))
             elif part.tempo is not None:
                 lines.add_note(f"t{part.tempo}", start, end, silence_after=0)
             elif part.hold:

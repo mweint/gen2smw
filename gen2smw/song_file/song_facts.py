@@ -37,10 +37,10 @@ class Manner(NamedTuple):
     """How a note is played."""
 
     octave: int
-    gate: int
+    gate: int | None  # None if each note says it
 
     def __str__(self) -> str:
-        return f"o{self.octave} q{self.gate}f"
+        return f"o{self.octave}" + (f" q{self.gate}f" if self.gate is not None else "")
 
 
 class NamedSettings(NamedTuple):

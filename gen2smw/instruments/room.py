@@ -59,7 +59,7 @@ def fit(recordings: list[Recording], room: float, tuning: float, gain: float) ->
         ways = [way for way in found if way]
         if not ways:
             raise ValueError("the song and its samples don't fit in the SNES's sound memory")
-        best = min(ways, key=lambda way: way.missed / way.saved)
+        best = min(ways, key=lambda way: (way.missed / way.saved, -way.saved))
         recordings = [recording for recording in recordings if recording not in best.old] + [best.new]
     return recordings
 

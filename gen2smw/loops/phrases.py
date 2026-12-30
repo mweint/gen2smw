@@ -135,15 +135,18 @@ def _moved_places(phrases: Phrases, song: SongSteps) -> _Moved:
 
 
 def _add_tunes(phrases: Phrases, channel: Channel, song: SongSteps) -> None:
-    """Add tunes of several bars that are played again right away with another ending, up to that ending."""
+    """Add tunes of several bars that are played again right away with another ending, up to that ending.
+
+    They start with the bar, or later in its first beat if what comes before that is different.
+    """
     tunes: dict[Phrase, set[int]] = defaultdict(set)
-    bar_starts = {song.ticks[place] // song.bar: place for place in range(channel.start, channel.end)
-                  if song.ticks[place] % song.bar == 0}
-    for bar, bars in product(bar_starts, range(2, PHRASE_BARS + 1)):
-        if bar + bars in bar_starts:
-            first, second = bar_starts[bar], bar_starts[bar + bars]
+    places = {song.ticks[place]: place for place in range(channel.start, channel.end)
+              if song.ticks[place] % song.bar < song.beat}
+    for (tick, first), bars in product(places.items(), range(2, PHRASE_BARS + 1)):
+        second = places.get(tick + bars * song.bar)
+        if second and (tick % song.bar == 0 or song.ids[first - 1] != song.ids[second - 1]):
             same = common_start([song.steps[first:second], song.steps[second:channel.end]])
-            if _is_tune(same) and (bars - 1) * song.bar < ticks_in(same) < bars * song.bar:
+            if _is_tune(same) and song.bar < ticks_in(same) < bars * song.bar:
                 tune = song.ids[first:first + len(same)]
                 tunes[tune] |= {first, second}
                 phrases.missing[tune] = _missing(ticks_in(same), song)

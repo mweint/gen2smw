@@ -27,11 +27,15 @@ class NoteWriter:
         self.set_by_name = named
         self.state = state
         self.named: list[Event] = []  # the notes that come right after an instrument's name
+        self.left_bent: int | None = None  # what $EE a note left for the next one, if it isn't what is normal
         lengths = [length for event in events_in(parts) for length in _lengths_between_commands(event)]
         self.default_length = best_default(lengths)
 
-    def note(self, step: Step, is_last: bool = False) -> str:
-        """A note with its bends, and what has to be set before it. The channel's last one leaves its bend as it is."""
+    def note(self, step: Step, after: Step | None = None, is_last: bool = False) -> str:
+        """A note with its bends, and what has to be set before it. `after` is the note right after it, if there is one.
+
+        The channel's last one leaves its bend as it is.
+        """
         event = step.event
         pitches = self.song.pitches_of(event)
         words = []
@@ -44,10 +48,18 @@ class NoteWriter:
             words.append(BEND)
         words += self.gate(event)
         words += self._pitch_and_slides(event, pitches)
-        if not is_last and not step.hold:
-            words += self.undo_bend(event, step.unbend)
         self.state.end_note(self.song.preset_after(event), event.gate, pitches[-1].octave)
+        if after and self._bends_again(step, after):
+            self.left_bent = pitches[-1].fraction
+        elif not is_last and not step.hold:
+            words += self.undo_bend(event, step.unbend)
         return " ".join(words)
+
+    def _bends_again(self, step: Step, after: Step) -> bool:
+        """Whether the next note sets $EE before anything else can need it."""
+        event = after.event
+        return (not (step.hold or step.unbend or after.bend or self.needs_preset(event))
+                and self.song.pitches_of(event)[0].fraction != self._normal_fraction(event))
 
     def held(self, step: Step) -> str:
         """The rest of a note that is held over the loop point, with the changes of its vibrato."""
@@ -124,8 +136,9 @@ class NoteWriter:
                        and pitches[0].fraction == pitches[1].fraction and event.slides[0].at not in vibratos)
         first_length = single_length(sum(lengths[:2])) if slide_waits else self._length(lengths[0])
 
-        words = [*_change_fraction(self._normal_fraction(event), pitches[0].fraction),
-                 self._letter(pitches[0]) + first_length]
+        before = self._normal_fraction(event) if self.left_bent is None else self.left_bent
+        self.left_bent = None
+        words = [*_change_fraction(before, pitches[0].fraction), self._letter(pitches[0]) + first_length]
         slides = {slide.at: (slide, *both) for slide, both in zip(event.slides, pairwise(pitches))}
         for at, length in zip(_commands_at(event), lengths[1:]):
             slide, before, after = slides.get(at, (None, pitches[0], pitches[0]))

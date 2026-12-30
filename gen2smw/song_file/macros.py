@@ -35,8 +35,11 @@ EXPLANATIONS = {
 SLIDE_WITHOUT_VIBRATO = "a slide to the same note, so that $EE can bend it while there's no vibrato"
 
 
-def common_settings(song: SongFacts, named: list[Event]) -> list[NamedSettings]:
-    """The octave, q and v of most notes that come right after each instrument's name, which are `named`."""
+def common_settings(song: SongFacts, named: list[Event], has_names: bool) -> list[NamedSettings]:
+    """The octave, q and v of most notes that come right after each instrument's name, which are `named`.
+
+    Without names, the q is only there if it's the same for all notes.
+    """
     settings = []
     for number in range(len(song.instruments)):
         after_name = [event for event in named if event.instrument == number]
@@ -44,6 +47,8 @@ def common_settings(song: SongFacts, named: list[Event]) -> list[NamedSettings]:
         octave, gate, volume = (_most_common([*map(setting, after_name)], [*map(setting, all_notes)])
                                 for setting in (lambda event: song.manner_of(event).octave,
                                                 lambda event: event.gate, lambda event: event.volume))
+        if not has_names and len({event.gate for event in all_notes}) > 1:
+            gate = None
         settings.append(NamedSettings(Manner(octave, gate), volume))
     return settings
 
@@ -54,18 +59,29 @@ def _most_common(after_name: list[int | None], all_notes: list[int | None]) -> i
     return max(times, key=lambda value: (times[value], times_in_all[value]))
 
 
-def write_macros(song: SongFacts, settings: list[NamedSettings]) -> list[str]:
-    """The definitions. The odd ones have a comment, and so do odd commands, before all of them."""
-    odd_commands = _odd_commands(song)
+def needs_words(song: SongFacts) -> bool:
+    """Whether there are words for commands."""
+    return any(command in COMMANDS for command in _odd_commands(song))
+
+
+def definitions(song: SongFacts, settings: list[NamedSettings]) -> dict[str, str]:
+    """What the words in the channels stand for."""
     macros = {name: _instrument(song, number, settings[number]) for number, name in enumerate(song.names)}
-    macros |= {word: COMMANDS[word] for word in odd_commands if word in COMMANDS}
-    width = max(map(len, macros))
+    return macros | {word: COMMANDS[word] for word in _odd_commands(song) if word in COMMANDS}
+
+
+def write_macros(song: SongFacts, macros: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    """The definitions, and what odd commands do that aren't in them. In here, the odd ones have a comment."""
+    odd_commands = _odd_commands(song)
+    width = max(map(len, macros), default=0)
     explanations = dict(EXPLANATIONS)
     if not any(slide.early for event in song.events for slide in event.slides):
         explanations[SLIDE_NOWHERE] = SLIDE_WITHOUT_VIBRATO
-    return [*(f"; {command}: {explanations[command]}" for command in odd_commands if command not in COMMANDS),
+    comments = {command: f"; {command}: {explanations[command]}" for command in odd_commands if command not in COMMANDS}
+    here = [command for command in comments if any(command in commands for commands in macros.values())]
+    return [*(comments.pop(command) for command in here),
             *(f'"{word:<{width}} = {commands}"' + (f" ; {explanations[word]}" if word in odd_commands else "")
-              for word, commands in macros.items())]
+              for word, commands in macros.items())], comments
 
 
 def _odd_commands(song: SongFacts) -> list[str]:

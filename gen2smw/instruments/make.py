@@ -25,7 +25,7 @@ from gen2smw.reading.ym2612 import ATTENUATION_STEP
 
 SPREAD = 18  # semitones per sample; pitching one further up makes it fade too fast
 WIDEST = HIGHEST - LOWEST - 11  # semitones that AddmusicK always has, in one octave or another
-UNSUPPORTED = 2  # how far off an instrument may be if there is no better way, as in `furthest_off`
+UNSUPPORTED = 3  # how far off an instrument may be if there is no better way, as in `furthest_off`
 
 
 @dataclass(frozen=True)

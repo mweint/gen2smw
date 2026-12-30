@@ -9,15 +9,16 @@ import numpy as np
 import scipy.signal as ss
 
 from gen2smw.emulator import SNES_RATE
+from gen2smw.instruments import interpolation
 from gen2smw.instruments.brr import BLOCK, PEAK, encode
 from gen2smw.instruments.envelope import FASTEST, INSTANT, NO_FALL, RATE_STEPS, Envelope
 from gen2smw.instruments.volume import GONE, STEP, band_power, levels
 
 RATE_RATIO = 2.5  # sample rate / highest frequency kept
+LEAST_RATE_RATIO = 2.3  # for a loop, which has a round number of samples
 CUTOFF = 0.47  # of the sample rate, which can't hold anything above half of it
 DULLEST = 3200  # Hz; always keep at least this much, if that's possible
 POWER_KEPT = 1 - 1e-4  # the share below the highest frequency that matters
-DULLING = 53  # how much the SNES dulls high frequencies: dB, times the square of frequency / sample rate
 FADE_OUT = 0.005  # seconds
 UPSAMPLING = 8
 FILTERED = 3200  # samples of the recording that can still change the ones before them
@@ -78,12 +79,12 @@ class Sample:
     def at(self, places: np.ndarray) -> np.ndarray:
         """What the SNES plays at some places in the sample, counted in its samples, without the envelope."""
         end = len(self.samples)
-        after_end = 0.0
+        after_end = np.zeros(interpolation.MIXED)
         if self.loop is not None:
             places = np.where(places < end, places, self.loop + (places - self.loop) % (end - self.loop))
-            after_end = self.samples[self.loop]
-        wave = np.interp(places, np.arange(end + 1), np.append(self.samples, after_end), right=0)
-        return wave / _full_scale(self.volume)
+            after_end = self.samples[self.loop + np.arange(interpolation.MIXED) % (end - self.loop)]
+        samples = np.concatenate([np.zeros(1), self.samples, after_end])
+        return interpolation.play(samples, np.minimum(places, end + 1)) / _full_scale(self.volume)
 
 
 def whole(wave: np.ndarray, seconds: float, gain: float, top: float) -> Sample:
@@ -128,7 +129,7 @@ def looped(wave: np.ndarray, hz: float, longest: float, gain: float, top: float,
     start loud enough.
     """
     brightest = _brightest(wave, longest if loop.averages else min(longest, SETTLED), top)
-    cycle = max(8, 8 * round(RATE_RATIO * brightest / hz / 8))  # in samples; two fill whole blocks
+    cycle = 8 * math.ceil(LEAST_RATE_RATIO * brightest / hz / 8)  # in samples; two fill whole blocks
     rate = hz * cycle
     length = LOOP_CYCLES * cycle
     starts = LOOP_STARTS if loop.start is None else np.array([loop.start])
@@ -158,7 +159,7 @@ def fade_rate(level: np.ndarray, gone: float, rates: range = range(len(SUSTAIN_S
 def power_above(sample: Sample, hz: float) -> float:
     """The share of a sample's power that is above a frequency."""
     share = np.fft.rfftfreq(len(sample.samples))
-    power = abs(np.fft.rfft(sample.samples)) ** 2 / 10 ** (DULLING * share ** 2 / 10)
+    power = abs(np.fft.rfft(sample.samples)) ** 2 * interpolation.dulled(share) ** 2
     return float(power[share * sample.rate > hz].sum() / power.sum())
 
 
@@ -218,7 +219,7 @@ def _brightest(wave: np.ndarray, seconds: float, top: float) -> float:
 def _with_highs(wave: np.ndarray) -> np.ndarray:
     """Boost the highs to make up for the SNES dulling them."""
     share = np.fft.rfftfreq(len(wave))
-    return np.fft.irfft(np.fft.rfft(wave) * 10 ** (DULLING * share ** 2 / 20), len(wave))
+    return np.fft.irfft(np.fft.rfft(wave) / interpolation.dulled(share), len(wave))
 
 
 def _resampled(wave: np.ndarray, rate: float, count: int) -> np.ndarray:
