@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from itertools import pairwise
+from typing import NamedTuple
 
 from gen2smw.loops.steps import Parts, Step, steps_in
 from gen2smw.score.notation import LONGEST_NOTE, Event, Slide
@@ -20,6 +21,15 @@ LEGATO = "legato"  # on before a note that is held over the loop point, and off 
 SLIDE_NOWHERE = "$DD$00$01"  # to the same note, for an $EE that comes before the vibrato has started
 
 
+class Named(NamedTuple):
+    """A note that comes right after its instrument's name, and what is set before that. None if it isn't known."""
+
+    event: Event
+    octave: int | None
+    gate: int | None
+    vibrato: str | None
+
+
 class NoteWriter:
     """Writes the notes of one channel. The instrument, octave, length and q are only written when they change."""
 
@@ -27,7 +37,8 @@ class NoteWriter:
         self.song = song
         self.set_by_name = named
         self.state = state
-        self.named: list[Event] = []  # the notes that come right after an instrument's name
+        self.named: list[Named] = []
+        self.with_new_vibrato: list[Event] = []  # the notes that come right after a command for only that
         self.left_bent: int | None = None  # what $EE a note left for the next one, if it isn't what is normal
         lengths = [length for step in steps_in(parts) if step.event
                    for length in _lengths(self._places(step.event, self._commands(step)), 0, step.ticks)]
@@ -93,22 +104,22 @@ class NoteWriter:
         bars, left = divmod(ticks, self.song.bar)
         return "r" + (self._length(ticks) if left else "^".join([self._length(self.song.bar)] * bars))
 
-    def set_preset(self, event: Event) -> str:
-        """The instrument's name, which also sets its octave and q, or only its vibrato."""
+    def set_preset(self, event: Event, with_vibrato: bool = True) -> str:
+        """The instrument's name with the vibrato, if that isn't set, or only that."""
         before, preset = self.state.preset, self.song.preset_of(event)
         if before and before != preset == before._replace(vibrato=preset.vibrato):
             self.state.set_vibrato(preset)
+            self.with_new_vibrato.append(event)
             return preset.vibrato
         settings = self.set_by_name[preset.instrument]
-        is_set_by_name = preset.instrument not in self.song.set_by_channel
-        self.state.set_instrument(preset, settings.manner if is_set_by_name else None, settings.volume)
-        self.named.append(event)
+        self.named.append(Named(event, self.state.octave, self.state.gate, self.state.vibrato))
         words = [self.song.names[preset.instrument]]
         if event.volume != settings.volume and self.song.stops_slides(preset.instrument):
             words.append(stop_slide(event.volume))
-            self.state.set_volume(event.volume)
-        if not settings.vibrato:
+            settings = settings._replace(volume=event.volume)
+        if with_vibrato and preset.vibrato not in (settings.vibrato, self.state.vibrato):
             words.append(preset.vibrato)
+        self.state.set_instrument(preset, settings)
         return " ".join(words)
 
     def volume(self, event: Event) -> list[str]:
@@ -146,7 +157,7 @@ class NoteWriter:
         before = self._normal_fraction(event) if self.left_bent is None else self.left_bent
         self.left_bent = None
         return [*_change_fraction(before, pitches[0].fraction), *commands.pop(0, []),
-                self._letter(pitches[0]) + first_length,
+                self._letter(pitches[0], event.instrument) + first_length,
                 *self._after_commands(event, commands, 0, step.ticks, slide_waits)]
 
     def _after_commands(self, event: Event, commands: dict[int, list[str]], start: int, end: int,
@@ -201,10 +212,11 @@ class NoteWriter:
             words.append(f"^{self._length(length - LONGEST_NOTE)}")
         return words
 
-    def _letter(self, pitch: WrittenPitch) -> str:
+    def _letter(self, pitch: WrittenPitch, instrument: int) -> str:
         """The note's name, after its octave if that changes."""
         before = self.state.octave
-        if before is None or abs(pitch.octave - before) > 1:
+        if before is None or abs(pitch.octave - before) > 1 or not self.state.octave_is_clear(instrument, pitch.octave):
+            self.state.set_octave(pitch.octave)
             return f"o{pitch.octave} {pitch.letter}"
         return _octave_steps(pitch.octave - before) + pitch.letter
 

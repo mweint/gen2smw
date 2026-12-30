@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from gen2smw.loops.steps import Parts, events_in, instruments_in
 from gen2smw.score.notation import FULL_GATE
-from gen2smw.song_file.song_facts import Manner, Preset, SongFacts
+from gen2smw.song_file.song_facts import VIBRATO_OFF, NamedSettings, Preset, SongFacts
 
 
 class ChannelState:
@@ -22,29 +22,36 @@ class ChannelState:
         self.has_several_instruments = len(instruments_in(parts)) > 1
 
         self.preset: Preset | None = None
+        self.vibrato: str | None = VIBRATO_OFF  # its command, also if it isn't clear which instrument is set
         self.octave: int | None = None
+        self.octave_set_by: int | None = None  # the instrument whose name sets it, so that you don't see it in the line
+        self.seen_octave: int | None = None  # the last one that you do see
         self.gate: int | None = FULL_GATE
         self.volume: int | None = None  # it also is None if all notes of the instrument have the same
         self.line_instruments: set[int] = set()  # the ones in this line so far
         self.after_several = False  # whether the line or phrase before has several instruments
 
-    def set_instrument(self, preset: Preset, manner: Manner | None, volume: int | None) -> None:
-        """After an instrument's name. That sets a manner too, unless the channel does."""
-        self.preset = preset
-        self.volume = volume
+    def set_instrument(self, preset: Preset, settings: NamedSettings) -> None:
+        """After an instrument's name and the vibrato of its first note."""
+        self.preset, self.vibrato = preset, preset.vibrato
+        self.volume = settings.volume
         self.after_several = False
-        if manner:
-            self.set_manner(manner)
+        if settings.octave is not None:
+            self.octave, self.octave_set_by = settings.octave, preset.instrument
+        if settings.gate is not None:
+            self.gate = settings.gate
 
     def set_vibrato(self, preset: Preset) -> None:
         """After a command that only turns the vibrato on or off."""
-        self.preset = preset
-
-    def set_manner(self, manner: Manner) -> None:
-        self.octave, self.gate = manner
+        self.preset, self.vibrato = preset, preset.vibrato
 
     def set_octave(self, octave: int) -> None:
-        self.octave = octave
+        """After an o, or a slide to another octave."""
+        self.octave, self.octave_set_by = octave, None
+
+    def octave_is_clear(self, instrument: int, octave: int) -> bool:
+        """Whether you can tell the octave of an instrument's next note from the last one that you see in the line."""
+        return self.octave_set_by in (None, instrument) or self.octave == self.seen_octave == octave
 
     def set_gate(self, gate: int) -> None:
         self.gate = gate
@@ -57,9 +64,11 @@ class ChannelState:
 
     def end_note(self, preset: Preset, gate: int, octave: int) -> None:
         """After a note. `preset` is what it leaves behind."""
-        self.preset = preset
+        self.preset, self.vibrato = preset, preset.vibrato
         self.gate = gate
         self.octave = octave
+        if self.octave_set_by is None:
+            self.seen_octave = octave
         self.line_instruments.add(preset.instrument)
         self.after_several = False
 
@@ -72,6 +81,8 @@ class ChannelState:
         self.end_line()
         self.preset = self.song.preset_at_loop(parts)
         last = events_in(parts)[-1]
+        if self.vibrato != self.song.preset_after(last).vibrato:
+            self.vibrato = None
         if self.song.loop and self.has_several_octaves:
             self.octave = None
         if self.gate != last.gate:
@@ -107,6 +118,8 @@ class ChannelState:
             self.preset = next(iter(presets))
         elif not needs_preset and self.preset != self.song.preset_after(events[-1]):
             self.preset = None
+        vibratos = self.song.vibratos_before[body]
+        self.vibrato = self.preset.vibrato if self.preset else next(iter(vibratos)) if len(vibratos) == 1 else None
 
     def end_loop(self, body: Parts, is_written_out: bool) -> None:
         """After the notes of a loop, or after the number of a phrase."""
@@ -114,6 +127,7 @@ class ChannelState:
         instruments = instruments_in(body)
         if events:
             self.preset = self.song.preset_after(events[-1])
+            self.vibrato = self.preset.vibrato
             self.volume = events[-1].volume_after
         if is_written_out:
             self.after_several = False

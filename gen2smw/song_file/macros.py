@@ -7,10 +7,9 @@ from collections import Counter
 
 from gen2smw.loops.steps import events_in, loops_in, steps_in
 from gen2smw.reading.ym2612 import Speakers
-from gen2smw.score.notation import Event
 from gen2smw.song_file.codes import STOP_SLIDE, number_codes, pan, run_codes, stop_slide
-from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND
-from gen2smw.song_file.song_facts import TREMOLO_OFF, VIBRATO_STILL, Manner, NamedSettings, SongFacts
+from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND, Named
+from gen2smw.song_file.song_facts import TREMOLO_OFF, VIBRATO_STILL, NamedSettings, SongFacts
 
 FIRST_INSTRUMENT = 30  # AddmusicK's number for the first of a song's own instruments
 COMMANDS = {BEND: "$FA$02$FF $EE$FF", UNBEND: "$FA$02$00 $EE$00", LEGATO: "$F4$01"}
@@ -28,24 +27,34 @@ EXPLANATIONS = {
 SLIDE_WITHOUT_VIBRATO = "a slide to the same note, so that $EE can bend it while there's no vibrato"
 
 
-def common_settings(song: SongFacts, named: list[Event], has_names: bool) -> list[NamedSettings]:
-    """The octave, q and v of most notes that come right after each instrument's name, which are `named`.
+def common_settings(song: SongFacts, named: list[Named]) -> list[NamedSettings]:
+    """What each instrument's name sets for the notes that come right after it, which are `named`.
 
-    Without names, the q is only there if it's the same for all notes. The vibrato is only there if all notes right after
-    the name have it. AddmusicK would lose time if it set one, and then the note's own.
+    It sets the octave, q or vibrato of most of them if much fewer notes have to say it then. But it only sets a vibrato
+    that all of them have. AddmusicK would lose time if it set one, and then the note's own.
     """
     settings = []
     for number in range(len(song.instruments)):
-        after_name = [event for event in named if event.instrument == number]
+        after = [one for one in named if one.event.instrument == number]
         all_notes = [event for event in song.events if event.instrument == number]
-        octave, gate, volume = (_most_common([*map(setting, after_name)], [*map(setting, all_notes)])
-                                for setting in (lambda event: song.manner_of(event).octave,
-                                                lambda event: event.gate, lambda event: event.volume))
-        if not has_names and len({event.gate for event in all_notes}) > 1:
-            gate = None
-        vibratos = {song.preset_of(event).vibrato for event in after_name}
-        settings.append(NamedSettings(Manner(octave, gate), volume, vibratos.pop() if len(vibratos) == 1 else None))
+        volumes = _most_common([one.event.volume for one in after], [event.volume for event in all_notes])
+        presets = [song.preset_of(one.event) for one in after]
+        vibrato = _worth_setting([(one.vibrato, preset.vibrato) for one, preset in zip(after, presets)])
+        settings.append(NamedSettings(
+            _worth_setting([(one.octave, song.manner_of(one.event).octave) for one in after]),
+            _worth_setting([(one.gate, one.event.gate) for one in after]),
+            vibrato if len({preset.vibrato for preset in presets}) == 1 else None, volumes))
     return settings
+
+
+def _worth_setting(notes: list[tuple[int | str | None, int | str]]) -> int | str | None:
+    """What most notes need, if that saves at least half of the times that they'd have to say it.
+
+    `notes` has what is set before each one, and what it needs.
+    """
+    [(usual, times)] = Counter(needed for _, needed in notes).most_common(1)
+    changes = sum(before != needed for before, needed in notes)
+    return usual if changes and len(notes) - times <= changes / 2 else None
 
 
 def _most_common(after_name: list[int | None], all_notes: list[int | None]) -> int | None:
@@ -110,13 +119,15 @@ def _instrument(song: SongFacts, number: int, settings: NamedSettings) -> str:
         words.append(stop_slide(volume) if song.stops_slides(number) else f"v{volume}")
     if any(song.instruments[other].amplification for other in nearby):
         words.append(f"{AMPLIFY}${instrument.amplification:02X}")
-    if any(song.instruments[other].speakers != Speakers.BOTH for other in nearby):
+    if number in song.pans and any(song.instruments[other].speakers != Speakers.BOTH for other in nearby):
         words.append(pan(instrument.speakers))
-    if number not in song.set_by_channel:
-        words.append(str(settings.manner))
+    if settings.octave is not None:
+        words.append(f"o{settings.octave}")
+    if settings.gate is not None:
+        words.append(f"q{settings.gate}f")
     if number in song.set_fraction:
         words.append(f"$EE${song.fractions[number]:02X}")
-    if settings.vibrato and nearby & song.have_vibrato:
+    if settings.vibrato:
         words.append(settings.vibrato)
     if any(song.tremolos[other] != TREMOLO_OFF for other in nearby):
         words.append(song.tremolos[number])

@@ -36,7 +36,7 @@ def test_an_instrument_that_is_set_once_has_no_name(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(channels, "SPELLED_OUT", 1)
     text = song_file((96, 0, 60), (96, 0, 60), (192, 1, 60), gates=(4,))
     assert "Instruments" not in text
-    assert text.endswith("#0 l16 /\n\n@30 v200 o4 q4f c2 q7f c2\n@31 v200 o4 q7f c1\n")
+    assert text.endswith("#0 o4 l16 /\n\n@30 v200 q4f c2 q7f c2\n@31 v200 c1\n")
     assert '"one = @30 v200 ' in song_file((96, 0, 60), (96, 1, 60), (96, 0, 60), (96, 1, 72))
 
 
@@ -79,6 +79,31 @@ def test_notes_share_an_instrument_that_only_differs_in_volume() -> None:
     assert [(event.instrument, event.volume) for event in shared.channels[0]] == [(0, 50), (1, None), (0, 200)]
 
 
+def test_notes_share_an_instrument_that_only_differs_in_vibrato() -> None:
+    """A note that slides far has none, because AddmusicK would play the slide wrong."""
+    trembling = replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.5 / 6.0))
+    notes = [Event(0, 96, FULL_GATE, 0, 60), Event(96, 48, FULL_GATE, 1, 62), Event(144, 48, FULL_GATE, 1, 64, (Bend(24, 12, 67),))]
+    shared, instruments, _ = share_instruments(Score(BAR, BAR // 4, 1, 60, {0: notes}), [ONE, trembling])
+    assert instruments == [ONE]
+    assert [event.vibrato for event in shared.channels[0]] == [None, VibratoChange(10, 6.0, 20.0), None]
+    text = write_song_file(Tags(), "folder", shared, find_loops(shared), instruments, ["one"])
+    assert "\nc2 $DE$0A$0D$33 d4 $DF e4 $DD$18$0Cg\n" in text
+
+
+def test_the_octave_is_clear_after_an_instrument_that_sets_its_own() -> None:
+    """The name of the second one sets o5. The first has another octave each time, so its name doesn't."""
+    notes = [(24, 0, 60), (24, 1, 72), (24, 0, 74), (24, 1, 72), (24, 0, 48), (24, 1, 72), (24, 0, 60), (24, 1, 72)]
+    assert channel(*notes) == ["one o4 c two c one o5 d two c one o3 c two c one o4 c two c"]
+
+
+def test_a_channel_on_one_side_sets_that_only_once() -> None:
+    left, right = (replace(ONE, speakers=speakers) for speakers in (Speakers.LEFT, Speakers.RIGHT))
+    text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", left), ("two", replace(TWO, speakers=Speakers.LEFT))))
+    assert "#0 y20 o4 l16 /\n\none c2 two c2\n" in text
+    text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", left), ("two", right)))
+    assert '"oneL = @30 v159 y20"\n"twoR = @30 v159 y0"\n' in text
+
+
 def test_header_names_the_song_and_its_samples() -> None:
     text = song_file((192, 0, 60), (192, 1, 60))
     assert text.startswith('#amk 2\n\n#path "folder"\n')
@@ -88,7 +113,7 @@ def test_header_names_the_song_and_its_samples() -> None:
 
 def test_a_line_is_a_bar_and_a_note_only_says_what_changes() -> None:
     notes = [(48, 0, 60), (48, 0, 62), (96, 1, 72), (96, 0, 72), (96, 0, 48)]
-    assert channel(*notes) == ["one c d two c2", "one >c2 o3 c2"]  # "two" also sets its octave
+    assert channel(*notes) == ["one o4 c d two c2", "one o5 c2 o3 c2"]  # "two" also sets its octave
 
 
 def test_an_instrument_has_a_name_for_each_speaker() -> None:
@@ -234,7 +259,7 @@ def test_vibrato_starts_after_half_a_turn() -> None:
     waits, speed, depth = 10, round(256 / 19.9), round(256 * 0.2)
     vibrating = replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.5 / 6.0))
     text = song_file((192, 0, 60), sounds=(("one", vibrating),))
-    assert f"q7f $DE${waits:02X}${speed:02X}${depth:02X}" in text
+    assert f"@30 v200 o4 $DE${waits:02X}${speed:02X}${depth:02X}" in text
 
 
 def text_in_tempos(notes: dict[int, list[Event]], *tempos: tuple[int, int], bars: int = 2, loop: int | None = 0,
@@ -253,8 +278,8 @@ def test_an_instrument_has_a_name_for_each_tempo() -> None:
     text = text_in_tempos(notes, (0, 60), (BAR, 45), instrument=vibrating)
     assert "; T45: the same instrument, for that tempo\n" in text
     assert '"one    = @30 v200 $DE$0A$0D$33"\n"oneT45 = @30 v200 $DE$07$11$33"\n' in text
-    assert "#0 o4 q7f l16 /\n\nt60 one c1\nt45 oneT45 d1\n" in text
-    assert "#1 o4 q7f l16 /\n\none f1\noneT45 g1\n" in text
+    assert "#0 o4 l16 /\n\nt60 one c1\nt45 oneT45 d1\n" in text
+    assert "#1 o4 l16 /\n\none f1\noneT45 g1\n" in text
 
 
 def test_an_instrument_keeps_its_name_if_nothing_in_it_counts_ticks() -> None:
@@ -296,7 +321,7 @@ def test_a_tempo_can_change_in_a_held_note() -> None:
     short, held = Event(0, 96, 3, 0, 62), Event(0, 96, FULL_GATE, 0, 60)
     text = text_in_tempos({0: [short], 1: [held]}, (48, 45), bars=1, loop=None)
     assert "\nd2 r2\n" in text
-    assert "\nq7f c t45 ^ r2\n" in text
+    assert "\nc t45 ^ r2\n" in text
 
 
 def test_a_tempo_can_change_in_the_intro_and_in_the_loop() -> None:
@@ -334,7 +359,7 @@ def test_a_vibrato_can_start_and_change_within_a_note() -> None:
     held = Event(0, 192, FULL_GATE, 0, 60, vibrato=first, vibrato_changes=(second, off))
     score = Score(BAR, BAR // 4, 2, 60, {0: [held, Event(192, 192, FULL_GATE, 0, 60)]})
     text = write_song_file(Tags(), "folder", score, find_loops(score), [ONE], ["one"])
-    assert '"one = @30 v200 o4 q7f $DE$18$0D$33"\n' in text
+    assert '"one = @30 v200 o4 $DE$18$0D$33"\n' in text
     assert "one c2 $DE$18$0D$66 ^ $DE$18$00$01 ^\n$DF c1\n" in text
 
 
@@ -483,13 +508,13 @@ def test_a_song_that_ends_does_not_loop() -> None:
 def test_a_song_counts_as_big_as_addmusick_makes_it() -> None:
     phrase = [(24, 0, 60), (24, 0, 62), (48, 1, 64), (96, 0, 60)]
     looped = [*phrase, *phrase, *((48, 1, pitch) for pitch in range(55, 59)), *phrase]
-    assert [song_bytes(song_file(*notes)) for notes in (phrase, looped)] == [85, 106]
+    assert [song_bytes(song_file(*notes)) for notes in (phrase, looped)] == [85, 104]
 
 
 def test_an_instrument_with_several_volumes_sets_the_usual_one_and_the_others_are_in_the_line() -> None:
     notes = [(48, pitch, volume) for pitch, volume in ((60, 100), (62, 100), (64, 80), (65, 100))]
     lines = with_volumes(*notes, (192, 67, 80))
-    assert '"one = @30 v100 o4 q7f"' in lines
+    assert '"one = @30 v100 o4"' in lines
     assert lines[-2:] == ["v100 c d v80 e v100 f", "v80 g1"]  # at the start, the song can come from its end
 
 

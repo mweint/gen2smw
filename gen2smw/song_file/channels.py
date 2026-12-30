@@ -9,13 +9,15 @@ from itertools import takewhile
 from typing import NamedTuple
 
 from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, loops_in, steps_in, ticks_in
-from gen2smw.score.notation import FULL_GATE, SIXTEENTH, THIRTY_SECOND, Event
+from gen2smw.reading.ym2612 import Speakers
+from gen2smw.score.notation import SIXTEENTH, THIRTY_SECOND
 from gen2smw.song_file.channel_state import ChannelState
+from gen2smw.song_file.codes import pan
 from gen2smw.song_file.lines import Lines, put_in_brackets
 from gen2smw.song_file.macros import common_settings, definitions, needs_words
 from gen2smw.song_file.note_lengths import PLAIN_LENGTHS
-from gen2smw.song_file.notes import BEND, LEGATO, NoteWriter, move_channel
-from gen2smw.song_file.song_facts import Manner, NamedSettings, Preset, SongFacts
+from gen2smw.song_file.notes import BEND, LEGATO, Named, NoteWriter, move_channel
+from gen2smw.song_file.song_facts import NamedSettings, Preset, SongFacts
 
 SPELLED_OUT = 1  # times that an instrument without a name can be set
 IS_LATE = "r={} ; a bit late, so that AddmusicK has time to start all notes"
@@ -29,11 +31,10 @@ def write_channels(song: SongFacts, late: list[int]) -> tuple[list[list[str]], d
     Everything is written twice. The first time only shows which notes come right after an instrument's name. What
     most of those need goes into the name the second time.
     """
-    anything = NamedSettings(Manner(4, FULL_GATE), None, None)
-    _, after_name = _write_all(song, [anything] * len(song.instruments), late)
+    _, after_name = _write_all(song, [NamedSettings()] * len(song.instruments), late)
     has_names = needs_words(song) or any(times > SPELLED_OUT for times in Counter(
-        event.instrument for event in after_name).values())
-    settings = common_settings(song, after_name, has_names)
+        named.event.instrument for named in after_name).values())
+    settings = common_settings(song, after_name)
     channels, _ = _write_all(song, settings, late)
     words = definitions(song, settings)
     if has_names:
@@ -42,19 +43,19 @@ def write_channels(song: SongFacts, late: list[int]) -> tuple[list[list[str]], d
     return [[names.sub(lambda name: words[name[0]], line) for line in lines] for lines in channels], {}
 
 
-def _write_all(song: SongFacts, settings: list[NamedSettings], late: list[int]) -> tuple[list[list[str]], list[Event]]:
+def _write_all(song: SongFacts, settings: list[NamedSettings], late: list[int]) -> tuple[list[list[str]], list[Named]]:
     """The lines of every channel, and the notes that come right after an instrument's name."""
     written_labels: dict[str, _Needed] = {}
     writers = [_ChannelWriter(song, settings, written_labels, number, late[number])
                for number in range(len(song.channels))]
     channels = [writer.write() for writer in writers]
-    return channels, [event for writer in writers for event in writer.notes.named]
+    return channels, [named for writer in writers for named in writer.notes.named]
 
 
 class _Needed(NamedTuple):
     """What has to be set before a phrase is played by its number. None is for what it sets itself."""
 
-    preset: Preset | None
+    preset: Preset | None  # without a vibrato if it sets only that
     volume: int | None
 
 
@@ -64,7 +65,6 @@ class _ChannelWriter:
     def __init__(self, song: SongFacts, settings: list[NamedSettings], written_labels: dict[str, _Needed],
                  number: int, late: int) -> None:
         self.song = song
-        self.settings = settings
         self.written_labels = written_labels
         self.number = number
         self.late = late  # ticks
@@ -108,10 +108,14 @@ class _ChannelWriter:
         words = [f"#{self.number}"]
         if self.song.opening_preset(self.parts):
             words.append(self.notes.set_preset(events[0]))
-        if events[0].instrument in self.song.set_by_channel:
-            manner = self.settings[events[0].instrument].manner
-            self.state.set_manner(manner)
-            words.append(str(manner))
+        if (speakers := self.song.pan_of_channel(self.parts)) != Speakers.BOTH:
+            words.append(pan(speakers))
+        octave = self.song.manner_of(events[0]).octave
+        if len(instruments_in(self.parts)) > 1 and not self.state.has_several_octaves and self.state.octave != octave:
+            self.state.set_octave(octave)
+            words.append(f"o{octave}")
+        if not self.state.has_several_gates:
+            words += self.notes.gate(events[0])
         if all(event.lowered for event in events):
             words.append(BEND)
         words.append(f"l{PLAIN_LENGTHS[self.notes.default_length]}")
@@ -224,11 +228,16 @@ class _ChannelWriter:
             return [" ".join([*words, *(self._move(0) if move_back else [])])]
 
         self.state.start_loop(loop.body, has_label=label is not None)
-        needed, named = _Needed(self.state.preset, self.state.volume), len(self.notes.named)
+        needed = _Needed(self.state.preset, self.state.volume)
+        named, new_vibratos = len(self.notes.named), len(self.notes.with_new_vibrato)
         lines = self._lines(loop.body, start)
         if label:
-            names_first = self.notes.named[named:named + 1] == events_in(loop.body)[:1]
-            self.written_labels[label] = _Needed(None, None) if names_first else needed
+            first = events_in(loop.body)[:1]
+            if [one.event for one in self.notes.named[named:named + 1]] == first:
+                needed = _Needed(None, None)
+            elif self.notes.with_new_vibrato[new_vibratos:new_vibratos + 1] == first:
+                needed = needed._replace(preset=needed.preset._replace(vibrato=None))
+            self.written_labels[label] = needed
         self.state.end_loop(loop.body, is_written_out=True)
         if len(lines) > 1:
             self.state.end_line()
@@ -247,8 +256,10 @@ class _ChannelWriter:
         """What has to be written before the number of a phrase, if it needs something else than what is set."""
         needed, first = self.written_labels[label], events_in(loop.body)[:1]
         words = []
-        if needed.preset not in (None, self.state.preset):
-            words.append(self.notes.set_preset(first[0]))
+        if needed.preset:
+            sets_vibrato, now = needed.preset.vibrato is None, self.state.preset
+            if needed.preset != (now._replace(vibrato=None) if now and sets_vibrato else now):
+                words.append(self.notes.set_preset(first[0], with_vibrato=not sets_vibrato))
         if needed.volume not in (None, self.state.volume):
             words += self.notes.volume(first[0])
         return "".join(word + " " for word in words)

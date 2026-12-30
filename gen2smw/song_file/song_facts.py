@@ -30,7 +30,7 @@ class Preset(NamedTuple):
     """What a channel is set to play with."""
 
     instrument: int
-    vibrato: str  # the command for it, which is another one for a slide
+    vibrato: str | None  # the command for it, which is another one for a slide
     is_whole: bool = True  # whether everything else is still as the instrument's name sets it
 
 
@@ -38,18 +38,16 @@ class Manner(NamedTuple):
     """How a note is played."""
 
     octave: int
-    gate: int | None  # None if each note says it
-
-    def __str__(self) -> str:
-        return f"o{self.octave}" + (f" q{self.gate}f" if self.gate is not None else "")
+    gate: int
 
 
 class NamedSettings(NamedTuple):
-    """What an instrument's name sets for the notes after it."""
+    """What an instrument's name sets for the notes after it, or None for what it leaves as it is."""
 
-    manner: Manner
-    volume: int | None  # None if all its notes have the same
-    vibrato: str | None  # the command for it. None if each note says it
+    octave: int | None = None
+    gate: int | None = None
+    vibrato: str | None = None  # the command for it
+    volume: int | None = None  # also None if all its notes have the same
 
 
 class SongFacts:
@@ -62,20 +60,22 @@ class SongFacts:
         # The ones that are only another name for the same instrument in another tempo end in that.
         self.tempo_endings = [ending for name, tempo in zip(names, score.instrument_tempos)
                               if name.endswith(ending := f"T{tempo}")]
-        self.names = [name + SIDES[instrument.speakers] for name, instrument in zip(names, instruments)]
         samples = sample_names(instruments, names)
         self.samples = [*dict.fromkeys(samples)]
         lines = _instrument_lines(instruments, samples)
         self.instrument_lines = [*dict.fromkeys(lines)]
         self.line_numbers = [self.instrument_lines.index(line) for line in lines]  # by instrument
         self.events = [event for parts in channels for event in events_in(parts)]
-        self.channel_instruments = [instruments_in(parts) for parts in channels]
+        # The ones whose name sets their side, because their channel also has notes on another
+        self.pans = {number for parts in channels if len(self._sides(parts)) > 1 for number in instruments_in(parts)}
+        self.names = self._names_with_sides(names)
         self.labels = number_phrases(channels)
         loop = score.end if score.loop is None else score.loop
         self.intro_paragraphs, self.loop_paragraphs = paragraphs(score, 0, loop), paragraphs(score, loop, score.end)
 
         self._ticks = [score.tick_of(number) for number in range(len(instruments))]  # in seconds
-        self._bent = {event.instrument for event in self.events if event.slides and not event.slides_far}
+        self._bent = {event.instrument for event in self.events
+                      if event.slides and not event.slides_far and not event.vibrato}
         self.have_vibrato = {event.instrument for event in self.events
                              if {VIBRATO_OFF} != {self.preset_of(event).vibrato, *self.vibrato_changes(event).values()}}
         self.fractions = self._usual_fractions()  # that the instruments' names set
@@ -84,14 +84,15 @@ class SongFacts:
                              if any(self.fractions[other] for other in (number, *before))}
         self.codes = [*map(instrument_codes, instruments, self._ticks)]
         self.tremolos = [*map(tremolo_command, instruments, self._ticks)]
-        self.set_by_channel = self._instruments_set_by_channel()
         self.presets_before: dict[Parts, set[Preset | None]] = {}  # what can be set when a loop with this body starts
         self.volumes_before: dict[Parts, set[int | None]] = {}
+        self.vibratos_before: dict[Parts, set[str | None]] = {}  # None if that's not the same each time the song loops
         self.preset_changers: set[Parts] = set()  # what is looped but ends with another preset than it starts with
         for parts in channels:
             intro, loop = self.intro_and_loop(parts)
-            self._follow(intro, self.opening_preset(parts), None)
-            self._follow(loop, self.preset_at_loop(parts), None)
+            vibrato = self._follow(intro, self.opening_preset(parts), None, VIBRATO_OFF)
+            is_same = vibrato == self.preset_after(events_in(parts)[-1]).vibrato
+            self._follow(loop, self.preset_at_loop(parts), None, vibrato if is_same else None)
 
     def stops_slides(self, number: int) -> bool:
         """Whether an instrument has to stop the volume slides of the one before it, which v doesn't."""
@@ -199,12 +200,13 @@ class SongFacts:
         return after_intro if after_intro == self.preset_after(events_in(parts)[-1]) else None
 
     def _usual_fractions(self) -> list[int]:
-        """How far $EE bends most notes of each instrument whose vibrato isn't around the pitch of its notes, or 0."""
+        """How far $EE bends most notes of each instrument that has vibrato, because that isn't around their pitch."""
         used: list[Counter[int]] = [Counter() for _ in self.instruments]
         for event in self.events:
             used[event.instrument][self.pitches_of(event)[0].fraction] += 1
-        return [fractions.most_common(1)[0][0] if instrument.fraction and fractions else 0
-                for instrument, fractions in zip(self.instruments, used)]
+        have_vibrato = {event.instrument for event in self.events
+                        if event.vibrato or self.instruments[event.instrument].vibrato}
+        return [fractions.most_common(1)[0][0] if number in have_vibrato else 0 for number, fractions in enumerate(used)]
 
     def _instruments_before(self) -> list[set[int]]:
         """The other instruments that come right before each one, also where the song loops."""
@@ -215,37 +217,40 @@ class SongFacts:
                 before[after.instrument].add(event.instrument)
         return [others - {number} for number, others in enumerate(before)]
 
-    def _instruments_set_by_channel(self) -> set[int]:
-        """The instruments whose octave and q are set at the start of the channel, not by their name.
+    def pan_of_channel(self, parts: Parts) -> Speakers:
+        """The side that a channel is on from the start, if its instruments' names don't set it."""
+        sides = self._sides(parts)
+        return next(iter(sides)) if len(sides) == 1 and not instruments_in(parts) <= self.pans else Speakers.BOTH
 
-        Those are in channels that have several instruments, but only ever one octave and q.
-        """
-        by_channel: set[int] = set()
-        by_name: set[int] = set()
-        for parts, instruments in zip(self.channels, self.channel_instruments):
-            manners = {self.manner_of(event) for event in events_in(parts)}
-            if len(instruments) > 1 and len(manners) == 1:
-                by_channel |= instruments
-            else:
-                by_name |= instruments
-        return by_channel - by_name
+    def _sides(self, parts: Parts) -> set[Speakers]:
+        return {self.instruments[number].speakers for number in instruments_in(parts)}
 
-    def _follow(self, parts: Parts, preset: Preset | None, volume: int | None) -> None:
-        """Fill in `presets_before` and `volumes_before`. `preset` and `volume` are set before these parts."""
+    def _names_with_sides(self, names: list[str]) -> list[str]:
+        """The names, with the side at the end if there are several or if the name sets it."""
+        sides: dict[str, set[Speakers]] = {}
+        for name, instrument in zip(names, self.instruments):
+            sides.setdefault(name, set()).add(instrument.speakers)
+        return [name + SIDES[instrument.speakers] if number in self.pans or len(sides[name]) > 1 else name
+                for number, (name, instrument) in enumerate(zip(names, self.instruments))]
+
+    def _follow(self, parts: Parts, preset: Preset | None, volume: int | None, vibrato: str | None) -> str | None:
+        """Fill in `presets_before` and so on. The others are set before these parts. Returns the vibrato after them."""
         for part in parts:
             events = events_in((part,))
             is_held = isinstance(part, Step) and part.hold and not part.event  # from before the loop point
             last = part.hold.event if is_held else events[-1] if events else None
-            before = preset, volume
-            after = (self.preset_after(last), last.volume_after) if last else before
+            before = preset, volume, vibrato
+            after = (self.preset_after(last), last.volume_after, self.preset_after(last).vibrato) if last else before
             if isinstance(part, Loop):
                 if part.times > 1 and events and after[0] != self.preset_of(events[0]):
                     self.preset_changers.add(part.body)
                 for each_turn in [before, after][:part.times]:
                     self.presets_before.setdefault(part.body, set()).add(each_turn[0])
                     self.volumes_before.setdefault(part.body, set()).add(each_turn[1])
+                    self.vibratos_before.setdefault(part.body, set()).add(each_turn[2])
                     self._follow(part.body, *each_turn)
-            preset, volume = after
+            preset, volume, vibrato = after
+        return vibrato
 
 
 def _instrument_lines(instruments: list[Instrument], samples: list[str]) -> list[str]:
