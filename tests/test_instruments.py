@@ -400,6 +400,18 @@ def test_an_envelope_that_repeats_is_several_notes(monkeypatch: pytest.MonkeyPat
     assert [strike.attenuation for strike in strikes] == [0, 8, 8, 8]  # half as loud, in steps of 0.75 dB
 
 
+def test_later_strikes_that_sound_different_from_the_first_share_a_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    def volume(time: np.ndarray, note: Note) -> np.ndarray:
+        pressed = time + note.since / RATE
+        fades = np.where(pressed < 0.5, 0, 50)  # dB per second
+        return np.where(pressed % 0.5 < 0.25, 10 ** (-(pressed % 0.5) * fades / 20), 0)
+
+    play(monkeypatch, volume)
+    first, *others = split_strikes({0: [replace(NOTE, patch=replace(PATCH, operators=((0,) * 6 + (10,),) * 4))]})[0]
+    assert not first.since and len(others) == 3
+    assert {round(strike.since / RATE, 1) for strike in others} == {0.5} and len({strike.since for strike in others}) == 1
+
+
 def test_strikes_after_the_end_of_the_loop_come_at_its_start_once(monkeypatch: pytest.MonkeyPatch) -> None:
     play(monkeypatch, lambda time, note: np.where(time % 0.5 < 0.25, 1, 0))
     repeating = replace(NOTE, patch=replace(PATCH, operators=((0,) * 6 + (10,),) * 4))

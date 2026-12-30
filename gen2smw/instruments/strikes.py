@@ -9,19 +9,18 @@ from typing import NamedTuple
 
 import numpy as np
 
-from gen2smw.instruments.carried import rounded
 from gen2smw.instruments.listen import alone, game_levels, held_apart
 from gen2smw.instruments.volume import GONE, STEP
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.song import Voices
 from gen2smw.reading.vgm import RATE
-from gen2smw.reading.ym2612 import ATTENUATION_STEP
+from gen2smw.reading.ym2612 import ATTENUATION_STEP, Patch
 
 RISE = 9  # how many dB louder it gets when it strikes again
 QUICKLY = 5  # STEPs that takes
 NEARLY = 6  # dB below its peak: a strike has started
 FAINTEST = 17  # dB below the loudest one
-SAME = 0.5  # how far apart the volumes of two strikes may be, as in `held_apart`
+SAME = 0.35  # how far apart the volumes of two strikes may be, as in `held_apart`; an instrument is a bit off as well
 VOLUME_STEP = 3  # dB; strikes that are closer together get the same volume
 
 
@@ -33,15 +32,18 @@ class _Strike(NamedTuple):
 
 def split_strikes(voices: Voices) -> Voices:
     """The same voices with a note for each time that you hear one start."""
+    known: dict[Patch, list[int]] = {}
     return {voice: [strike for sound in sounds
-                    for strike in (_split(sound) if _repeats(sound) else [sound])] for voice, sounds in voices.items()}
+                    for strike in (_split(sound, known.setdefault(sound.patch, [])) if _repeats(sound) else [sound])]
+            for voice, sounds in voices.items()}
 
 
 def _repeats(sound: object) -> bool:
     return isinstance(sound, Note) and hasattr(sound.patch, "operators") and sound.patch.repeats
 
 
-def _split(note: Note) -> Iterator[Note]:
+def _split(note: Note, known: list[int]) -> Iterator[Note]:
+    """A note for each strike. `known` are the times since the note began for the ones that sound different so far."""
     strikes = _strikes(note)
     if len(strikes) == 1:
         yield note
@@ -50,14 +52,18 @@ def _split(note: Note) -> Iterator[Note]:
         start, end = (note.start + round(seconds * RATE) for seconds in (strike.start, strike.end))
         end = min(end, note.end)
         part = note.part(start, end, note.attenuation + strike.quieter)
-        yield _going_on(note.held_on(start, end), part) if strike.start > 0 else part
+        yield _going_on(note.held_on(start, end), part, known) if strike.start > 0 else part
 
 
-def _going_on(held: Note, struck: Note) -> Note:
-    """A later strike as a new note, if that sounds the same. Some envelopes don't repeat but stay loud from then on."""
-    later = replace(held, since=round(rounded(held.since / RATE) * RATE))  # others can share a recording with this one
-    options = [struck] if held.changes else [struck, later]
+def _going_on(held: Note, struck: Note, known: list[int]) -> Note:
+    """A later strike as a new note or one of the `known` ones, if that sounds the same: then they share a recording.
+
+    Some envelopes don't repeat but stay loud from then on, or their operators drift apart.
+    """
+    options = [struck] if held.changes else [struck, *(replace(held, since=since) for since in known)]
     note = next((option for option in options if held_apart(held, option) <= SAME), held)
+    if note is held and not held.changes:
+        known.append(held.since)
     return replace(note, strikes_again=True)
 
 
