@@ -33,6 +33,7 @@ class SongSteps:
         self.half_bar = bar // 2
         self.four_bars = PHRASE_BARS * bar
         self.steps = tuple(step for steps in channels for step in steps)
+        self.later_costs = [step.later_cost for step in self.steps]
         known: dict[Step, int] = {}
         # Equal steps have the same id. Comparing ids is a lot faster than comparing steps.
         self.ids = tuple(known.setdefault(step, len(known)) for step in self.steps)

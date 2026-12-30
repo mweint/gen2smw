@@ -16,6 +16,7 @@ A phrase can be played higher or lower than it's written. The first time, it isn
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from itertools import chain, permutations
@@ -162,8 +163,9 @@ class _Search:
 
 
 def _overlap(phrase: Phrase, starts: list[int], other: Phrase, other_starts: list[int]) -> bool:
-    return any(start < other_start + len(other) and other_start < start + len(phrase)
-               for start in starts for other_start in other_starts)
+    """Whether they do anywhere. Only the last place of a phrase before the end of the other one can overlap with it."""
+    in_order = [-len(phrase), *sorted(starts)]
+    return any(in_order[bisect_left(in_order, start + len(other)) - 1] + len(phrase) > start for start in other_starts)
 
 
 def _pieces_around(phrase: Phrase, other: Phrase) -> list[Phrase]:
