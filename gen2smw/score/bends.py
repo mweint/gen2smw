@@ -12,6 +12,7 @@ from gen2smw.instruments.tuning import PITCH_TOLERANCE, hit_pitch
 from gen2smw.reading import vgm
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.fm_notes import Note, midi
+from gen2smw.reading.held_sound import LaterVibratos
 from gen2smw.reading.song import Sound
 from gen2smw.score.clock import Clock
 from gen2smw.score.follow import Written, follow
@@ -63,12 +64,18 @@ def vibratos(sound: Sound, instrument: Instrument, tuning: float, clock: Clock,
         return None, ()
     until = _heard_until(sound, instrument, tuning, clock.frame)
     ticks = {_on_64th(clock.ticks(start, (time - sound.start) / vgm.RATE)): vibrato
-             for time, vibrato in sound.later_vibratos if time < until}
+             for time, vibrato in _new_vibratos(sound) if time < until}
     changes = [VibratoChange(at, vibrato.hz, vibrato.cents) if vibrato else VibratoChange(at, 0, 0)
                for at, vibrato in ticks.items()]
     if changes and not instrument.vibrato and changes[0].at <= LONGEST_WAIT:
         return changes[0], tuple(changes[1:])
     return None, tuple(changes)
+
+
+def _new_vibratos(note: Note) -> LaterVibratos:
+    """Those that come after a note's first vibrato. You don't hear where one starts over, and AddmusicK's can't."""
+    before = [note.own_vibrato, *(vibrato for _, vibrato in note.later_vibratos)]
+    return tuple(new for last, new in zip(before, note.later_vibratos) if not (last and last.starts_over_as(new[1])))
 
 
 def _on_64th(ticks: float) -> int:

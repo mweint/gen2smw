@@ -55,6 +55,15 @@ def test_the_depth_can_change_within_a_note() -> None:
     assert [(round(time / FRAME), vibrato.cents) for time, vibrato in read.later_vibratos] == [(33, 13)]
 
 
+def test_a_vibrato_can_start_over_in_the_middle_of_a_turn() -> None:
+    """It does so twice, but the second time it's back where it started, so you can't tell."""
+    turn = [13, 26, 39, 26, 13, 0, -13, 0]
+    [read] = with_vibrato([note([0, *turn * 4, *turn[:4], 0, *turn * 3, 13])])
+    [(time, again)] = read.later_vibratos
+    assert round(time / FRAME) == 37
+    assert read.own_vibrato.starts_over_as(again)
+
+
 def test_a_note_that_ends_too_soon_has_the_vibrato_of_the_others() -> None:
     long, short = with_vibrato([note([0, *UP_AND_DOWN * 4]), note([0, *UP_AND_DOWN[:3]])])
     assert short.own_vibrato == long.own_vibrato

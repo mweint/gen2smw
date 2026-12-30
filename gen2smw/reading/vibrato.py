@@ -34,6 +34,10 @@ class Vibrato(NamedTuple):
         wait = self.wait - seconds
         return self._replace(wait=wait if wait >= 0 else wait % (1 / self.hz))
 
+    def starts_over_as(self, after: Vibrato | None) -> bool:
+        """Whether the vibrato after it is the same one again."""
+        return after is not None and (self.hz, self.cents) == (after.hz, after.cents)
+
 
 class Swing(NamedTuple):
     """The part of a vibrato that is the same in all notes, in frames."""
@@ -59,11 +63,17 @@ class Wave(NamedTuple):
     swing: Swing
     cents: float
     center: float
+    restarts: tuple[int, ...] = ()  # the frames where it starts over from another place in its turn
 
     def goes_on_in(self, after: Wave) -> bool:
         """Whether another wave is the same vibrato, even if that starts over."""
         return (self.end == after.start and self.swing == after.swing
                 and max(abs(self.cents - after.cents), abs(self.center - after.center)) <= ROUNDING)
+
+    def is_in_step_with(self, after: Wave) -> bool:
+        """Whether a wave with the same swing starts after whole turns of this one."""
+        turn = self.swing.turn
+        return abs((after.start - self.start + turn / 2) % turn - turn / 2) < SAME_LEAD
 
     def covers(self, pitches: np.ndarray) -> bool:
         """Whether some pitches are no higher or lower than the wave goes."""
@@ -211,9 +221,8 @@ def _joined(path: np.ndarray, waves: Iterator[Wave]) -> list[Wave]:
             joined[-1] = _up_to(wave.start, path, joined[-1])
         joined.append(wave)
     joined[-1:] = [_up_to(len(path), path, wave) for wave in joined[-1:]]
-    # AddmusicK's vibrato can't start over within a note. That matters if a wave does before it's back where it was.
-    return [*_without_restarts([wave for wave in joined if wave.cents <= DEEPEST
-                                and (wave.end == len(path) or wave.end - wave.start >= wave.swing.turn)])]
+    return [*_as_one([wave for wave in joined if wave.cents <= DEEPEST
+                      and (wave.end == len(path) or wave.end - wave.start >= wave.swing.turn)])]
 
 
 def _up_to(end: int, path: np.ndarray, wave: Wave) -> Wave:
@@ -222,17 +231,20 @@ def _up_to(end: int, path: np.ndarray, wave: Wave) -> Wave:
     return wave._replace(end=end) if is_rest else wave
 
 
-def _without_restarts(waves: list[Wave]) -> Iterator[Wave]:
-    """The same waves, but those that are one vibrato that starts over are one."""
+def _as_one(waves: list[Wave]) -> Iterator[Wave]:
+    """The same waves, but those that are one vibrato that starts over are one: AddmusicK's can't, within a note."""
     for index, wave in enumerate(waves):
         if index and waves[index - 1].goes_on_in(wave):
             continue
-        ends = [wave.end]
+        end, last, restarts = wave.end, wave, []
         for before, after in pairwise(waves[index:]):
             if not before.goes_on_in(after):
                 break
-            ends.append(after.end)
-        yield wave._replace(end=ends[-1])
+            end = after.end
+            if not last.is_in_step_with(after):
+                last = after
+                restarts.append(after.start)
+        yield wave._replace(end=end, restarts=tuple(restarts))
 
 
 def _wave(turns: np.ndarray, is_sine: bool) -> np.ndarray:

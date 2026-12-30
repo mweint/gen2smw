@@ -126,12 +126,14 @@ def _with_waves(path: _Path, waves: list[Wave], usual: dict[_Kind, list[_Usual]]
         if kind.from_start:
             center = wave.center
             own = Vibrato(_hz(path, wave.swing), same.cents, _wait(path, wave.swing), same.center)
+            now = own._replace(wait=0.0, center=0.0)
         else:
             goes_on = before is not None and before.end == wave.start
             starts = path.time(wave.start) + (0 if goes_on else round(_wait(path, wave.swing) * RATE))
             now = Vibrato(_hz(path, wave.swing), same.cents)
             if not (goes_on and later and later[-1][1] == now):
                 later.append((starts, now))
+        later += [(path.time(frame), now) for frame in wave.restarts]
         held = steady[wave.start - 1] if wave.start else center
         steady[wave.start:wave.end] = held if abs(wave.center - held) <= ROUNDING else wave.center
         if wave.end < len(path.cents) and not (after and after.start == wave.end):
