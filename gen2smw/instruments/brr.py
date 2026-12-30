@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from itertools import product
+from typing import NamedTuple
 
 import numpy as np
 
 BLOCK = 16  # samples per block
 BLOCK_BYTES = 9
 PEAK = 14500  # the SNES distorts samples much louder than this
-FILTERS = 4
-SHIFTS = np.arange(1, 13)
+# What the decoder's filters guess the next sample to be, with their rounding: so many times the last one, less some
+# of that (as a multiple, and how far that is shifted down), less the one before it, plus some of that (in 16ths)
+FILTERS = (0, 0, 0, 0, 0), (1, 1, 4, 0, 0), (2, 3, 5, 1, 1), (2, 13, 6, 1, 3)
+SHIFTS = range(1, 13)
 
 
-@dataclass(frozen=True)
-class _Block:
+class _Block(NamedTuple):
+    """The best one is the smallest."""
+
+    error: int  # squared
     filter: int
     shift: int
     steps: list[int]  # what each sample adds to the filter's guess, before the shift
+    last: int  # the last two decoded samples
+    before_last: int
 
 
 def encode(wave: np.ndarray, loop: int | None = None) -> bytes:
@@ -40,42 +48,44 @@ def encode(wave: np.ndarray, loop: int | None = None) -> bytes:
 
 
 def _best_blocks(wave: np.ndarray) -> list[_Block]:
-    """Try every filter and shift for each block and keep the best."""
-    blocks = []
+    """Try every filter and shift for each block and keep the best.
+
+    What was best for the block before often is again. So it comes first, and most others soon turn out to be worse.
+    """
+    blocks: list[_Block] = []
+    options = [*product(range(len(FILTERS)), SHIFTS)]
     last = before_last = 0
-    for block in wave.reshape(-1, BLOCK):
-        steps, lasts, before_lasts, errors = _try_all(block, last, before_last)
-        if not blocks:
-            errors[1:] = np.inf  # the first block has nothing before it, which only filter 0 doesn't need
-        best = np.unravel_index(errors.argmin(), errors.shape)
-        last, before_last = lasts[best], before_lasts[best]
-        blocks.append(_Block(int(best[0]), int(SHIFTS[best[1]]), steps[:, *best].tolist()))
+    for samples in wave.astype(int).reshape(-1, BLOCK).tolist():
+        best = None
+        # The first block has nothing before it, which only filter 0 doesn't need
+        for number, shift in [blocks[-1][1:3], *options] if blocks else options[:len(SHIFTS)]:
+            block = _encoded(samples, number, shift, last, before_last, best.error if best else math.inf)
+            if block and (best is None or block < best):
+                best = block
+        last, before_last = best.last, best.before_last
+        blocks.append(best)
     return blocks
 
 
-def _try_all(block: np.ndarray, last: int, before_last: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Encode a block with every filter (rows) and shift (columns), after the two samples before it.
-
-    Returns the steps, the last two decoded samples, and the squared error of each.
-    """
-    shape = FILTERS, len(SHIFTS)
-    lasts, before_lasts = np.full(shape, last), np.full(shape, before_last)
-    steps = np.zeros((BLOCK, *shape), np.int64)
-    errors = np.zeros(shape)
-    for i, wanted in enumerate(block):
-        guess = _predict(lasts, before_lasts)
-        steps[i] = np.clip(np.round((wanted - guess) * 2 / (1 << SHIFTS)), -8, 7)
-        decoded = np.clip(guess + ((steps[i] << SHIFTS) >> 1), -16384, 16383)
-        errors += (decoded - wanted) ** 2
-        lasts, before_lasts = decoded, lasts
-    return steps, lasts, before_lasts, errors
-
-
-def _predict(last: np.ndarray, before_last: np.ndarray) -> np.ndarray:
-    """The decoder's four filters, one per row, with its rounding."""
-    guess = np.zeros_like(last)
-    guess[1] = last[1] + (-last[1] >> 4)
-    guess[2] = (last[2] << 1) + (-((last[2] << 1) + last[2]) >> 5) - before_last[2] + (before_last[2] >> 4)
-    guess[3] = ((last[3] << 1) + (-(last[3] + (last[3] << 2) + (last[3] << 3)) >> 6)
-                - before_last[3] + (((before_last[3] << 1) + before_last[3]) >> 4))
-    return guess
+def _encoded(samples: list[int], number: int, shift: int, last: int, before_last: int, most: float) -> _Block | None:
+    """Encode a block with one filter and shift, after the two samples before it. None if its error is over `most`."""
+    times, less, down, times_before, more = FILTERS[number]
+    size = 1 << shift >> 1
+    error, steps = 0, []
+    for wanted in samples:
+        guess = times * last + (-less * last >> down) - times_before * before_last + (more * before_last >> 4)
+        step = round((wanted - guess) / size)
+        if step > 7:
+            step = 7
+        elif step < -8:
+            step = -8
+        before_last, last = last, guess + step * size
+        if last > 16383:
+            last = 16383
+        elif last < -16384:
+            last = -16384
+        error += (last - wanted) ** 2
+        if error > most:
+            return None
+        steps.append(step)
+    return _Block(error, number, shift, steps, last, before_last)
