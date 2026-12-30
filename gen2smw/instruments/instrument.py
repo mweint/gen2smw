@@ -110,16 +110,19 @@ class Instrument:
 
     def envelope(self, seconds: np.ndarray, let_go: float) -> np.ndarray:
         """How far the S-DSP turns a note down at some times, if it's let go after so many seconds."""
-        decibels = curves([self.sample.envelope], np.minimum(seconds, let_go))[0]
+        envelope = self.sample.envelope
+        # A release only sets the speed after the envelope's first fall
+        fades_from = max(let_go, envelope.fades_from[0] / SNES_RATE) if self.release else let_go
+        decibels = curves([envelope], np.minimum(seconds, fades_from))[0]
         share = 10 ** (decibels / 20)
         if self.slides:
             share *= volume(self.slides, seconds)
         if self.tremolo:
             share *= strength(self.tremolo, seconds)
-        ringing = seconds > let_go
+        ringing = seconds > fades_from
         if not self.release:
             return share * ~ringing
-        return share * 10 ** (decibels_per_second(self.release) * (seconds - let_go) * ringing / 20)
+        return share * 10 ** (decibels_per_second(self.release) * (seconds - fades_from) * ringing / 20)
 
     def vibrato_speed(self, tick: float) -> int:
         """AddmusicK's speed for its vibrato: 256ths of a turn on each tick."""

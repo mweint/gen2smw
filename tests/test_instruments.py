@@ -142,6 +142,31 @@ def test_a_sound_that_slides_far_fades_like_the_slide(monkeypatch: pytest.Monkey
     assert level[20] - level[170] == pytest.approx(15, abs=3)
 
 
+def test_a_sound_that_fades_at_two_speeds_has_an_envelope_instead_of_slides(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: 10 ** (np.interp(time, (0, 0.5, 2), (0, -14, -20)) / 20))
+    [group] = split([NOTE], tuning=0.0, gain=1.0, top=9600)
+    envelope = group.instrument.sample.envelope
+    assert group.off <= 1 and not group.instrument.slides
+    assert decibels_per_second(2 * envelope.decay + 16) == pytest.approx(-28, abs=5)
+    assert decibels_per_second(envelope.sustain_rate) == pytest.approx(-4, abs=1)
+
+
+def test_a_release_starts_after_the_first_fall_of_the_envelope() -> None:
+    """The S-DSP goes on falling to the sustain level at the first speed when the other one changes."""
+    sample = Sample(b"", 32000, 200, 0, decay=0, sustain_level=3)  # it's there after about 0.3 s
+    instrument = Instrument(sample, 0x0400, 0, release=20)
+    seconds = np.array([0.1, 0.2, 0.4, 0.5])
+    let_go, held = (instrument.envelope(seconds, let_go=let_go) for let_go in (0.1, 1))
+    assert (let_go[:2] == held[:2]).all() and (let_go[2:] < held[2:]).all()
+
+
+def test_a_slide_fits_the_longest_note_though_the_recorded_one_is_cut_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    play(monkeypatch, lambda time, note: np.interp(time, (0, 1.4), (0.1, 1)))
+    short = replace(NOTE, end=RATE // 10, cut=RATE // 8)
+    instrument = record.sliding_fm_instrument([NOTE, short], tuning=0.0, gain=1.0, top=9600)
+    assert instrument.slides[-1].start + instrument.slides[-1].seconds > 0.3
+
+
 def test_a_volume_never_slides_for_longer_than_addmusick_can_count() -> None:
     wanted, own = np.interp(np.arange(0, 6, STEP), (0, 3, 4, 6), (-20, 0, 0, -20)), np.zeros(round(6 / STEP))
     slides = fit_slides(wanted, own, 2)

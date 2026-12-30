@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
+from itertools import product
 
 import numpy as np
 import scipy.signal as ss
@@ -11,7 +12,7 @@ import scipy.signal as ss
 from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments import interpolation
 from gen2smw.instruments.brr import BLOCK, PEAK, encode
-from gen2smw.instruments.envelope import FASTEST, INSTANT, NO_FALL, RATE_STEPS, Envelope
+from gen2smw.instruments.envelope import FASTEST, INSTANT, NO_FALL, RATE_STEPS, Envelope, curves
 from gen2smw.instruments.volume import GONE, STEP, band_power, levels
 
 RATE_RATIO = 2.5  # sample rate / highest frequency kept
@@ -28,6 +29,12 @@ LOUDEST = 327  # as if v went on: $FA$03 makes a sound louder than that, up to t
 VELOCITY = 0xFC  # what AddmusicK makes of a q that ends in f, as all of ours do
 PAN_CENTER, PAN_SIDE = 0x51, 0x7F  # from AddmusicK's pan table: the middle, and a speaker that gets everything
 SUSTAIN_STEPS = RATE_STEPS[:20]  # faster ones are no use here
+# All ways to fade a loop: at one speed, or down to some level at one and then on at another
+SUSTAIN_RATES = range(len(SUSTAIN_STEPS))
+FADES = [*(Envelope(sustain_rate=rate) for rate in SUSTAIN_RATES),
+         *(Envelope(INSTANT, *numbers) for numbers in product(range(FASTEST + 1), range(NO_FALL), SUSTAIN_RATES))]
+NO_FADE = Envelope()
+HARDLY_CLOSER = 0.1  # dB on average; one speed is as good as two if those are no closer than this
 TURN_SAMPLES = 4096  # how finely to measure one turn of a wave
 HIGHEST = 22000  # Hz; the SNES plays what is above 16000 as something lower, but this only gets down to 10000
 FAINTEST_PEAK = 1000  # a quieter sample would be badly rounded
@@ -122,11 +129,11 @@ def shared(wave: np.ndarray, rate: float, loop: int | None, gains: list[float]) 
 
 
 def looped(wave: np.ndarray, hz: float, longest: float, gain: float, top: float,
-           sustain_rate: int | None = None, loop: Loop = BEST_LOOP) -> Sample | None:
+           envelope: Envelope | None = None, loop: Loop = BEST_LOOP) -> Sample | None:
     """A looped sample of a note at `hz`, for notes up to `longest` seconds.
 
-    It finds the best sustain rate if there is none. Returns None if that fades so fast that AddmusicK can't play the
-    start loud enough.
+    It finds the best sustain rate if there is no envelope. Returns None if that fades so fast that AddmusicK can't
+    play the start loud enough.
     """
     brightest = _brightest(wave, longest if loop.averages else min(longest, SETTLED), top)
     cycle = 8 * math.ceil(LEAST_RATE_RATIO * brightest / hz / 8)  # in samples; two fill whole blocks
@@ -134,13 +141,13 @@ def looped(wave: np.ndarray, hz: float, longest: float, gain: float, top: float,
     length = LOOP_CYCLES * cycle
     starts = LOOP_STARTS if loop.start is None else np.array([loop.start])
     start, best_rate = _best_loop(wave, length, min(longest, SETTLED), rate, starts)
-    if sustain_rate is None:
-        sustain_rate = best_rate
+    if envelope is None:
         if longest > SETTLED:
             level = levels(wave)
-            sustain_rate = fade_rate(level[round(start / rate / STEP):round(longest / STEP)], level.max() - GONE)
-    samples = _attack_and_loop(wave, rate, start, length, sustain_rate, longest if loop.averages else 0) * gain
-    return _stored(samples, rate, start, sustain_rate) if abs(samples).max() * _full_scale(LOUDEST) <= PEAK else None
+            best_rate = fade_rate(level[round(start / rate / STEP):round(longest / STEP)], level.max() - GONE)
+        envelope = Envelope(sustain_rate=best_rate)
+    samples = _attack_and_loop(wave, rate, start, length, envelope, longest if loop.averages else 0) * gain
+    return _stored(samples, rate, start, envelope) if abs(samples).max() * _full_scale(LOUDEST) <= PEAK else None
 
 
 def decibels_per_second(sustain_rate: int) -> float:
@@ -148,12 +155,28 @@ def decibels_per_second(sustain_rate: int) -> float:
     return 20 * np.log10(1 - 1 / 256) * SNES_RATE / RATE_STEPS[sustain_rate]
 
 
-def fade_rate(level: np.ndarray, gone: float, rates: range = range(len(SUSTAIN_STEPS))) -> int:
+def fade_rate(level: np.ndarray, gone: float, rates: range = SUSTAIN_RATES) -> int:
     """The sustain rate that follows a volume best, until it's down to `gone`."""
     heard = np.maximum(level, gone)
     time = np.arange(len(heard)) * STEP
     off = [np.maximum(heard[0] + decibels_per_second(rate) * time, gone) - heard for rate in rates]
     return rates[int(np.argmin((np.array(off) ** 2).mean(axis=1)))]
+
+
+def fade_like(change: np.ndarray, level: np.ndarray, since: float) -> tuple[Envelope, float]:
+    """How a loop fades that has to change its volume by so many dB at each STEP, and how much louder it has to be.
+
+    It starts after `since` seconds. `level` is how loud it gets then: louder parts count more, and what is GONE doesn't.
+    """
+    seconds = np.arange(len(change)) * STEP
+    off = change - (curves(FADES, np.maximum(seconds, since)) - curves(FADES, np.array([since])))
+    weights = np.where(level > level.max() - GONE, 10 ** (level / 40), 0)
+    weights /= weights.sum()
+    louder = off @ weights
+    errors = np.sqrt((off - louder[:, None]) ** 2 @ weights)
+    close = np.flatnonzero(errors <= errors.min() + HARDLY_CLOSER)
+    best = max(close, key=lambda index: (FADES[index].plainness, -errors[index]))
+    return FADES[best], float(louder[best])
 
 
 def power_above(sample: Sample, hz: float) -> float:
@@ -179,14 +202,15 @@ def amplification(volume: float) -> int:
     return max(round(256 * ((volume / HIGHEST_VOLUME) ** 2 - 1)), 0)
 
 
-def _stored(wave: np.ndarray, rate: float, loop: int | None = None, sustain_rate: int = 0) -> Sample:
+def _stored(wave: np.ndarray, rate: float, loop: int | None = None, envelope: Envelope = NO_FADE) -> Sample:
     """Encode it as loud as it fits, and pick the volume that turns it back down. Raises TooLoudError."""
     peak = abs(wave).max()
     if peak * _full_scale(LOUDEST) > PEAK:
         raise TooLoudError(peak * _full_scale(LOUDEST) / PEAK)
     volume = next(volume for volume in range(1, LOUDEST + 1) if peak * _full_scale(volume) <= PEAK)
     samples, power = wave * _full_scale(volume), float((wave ** 2).mean())
-    return Sample(encode(samples, loop), rate, volume, sustain_rate, power, samples=samples, loop=loop)
+    return Sample(encode(samples, loop), rate, volume, envelope.sustain_rate, power, envelope.attack, envelope.decay,
+                  envelope.sustain_level, samples, loop)
 
 
 def _nearest_volume(full_scale: float, pan: int = PAN_CENTER) -> int:
@@ -244,7 +268,7 @@ def _best_loop(wave: np.ndarray, length: int, longest: float, rate: float, start
         start = round(seconds * rate / BLOCK) * BLOCK
         looped_part = power[:, round(seconds / STEP):]
         options += [(start, _loop_error(looped_part, sustain_rate), sustain_rate)
-                    for sustain_rate in range(len(SUSTAIN_STEPS))]
+                    for sustain_rate in SUSTAIN_RATES]
     least_error = min(error for _, error, _ in options)
     start, _, sustain_rate = min(option for option in options if option[1] <= least_error + LOOP_SLACK)
     return start, sustain_rate
@@ -258,6 +282,14 @@ def _loop_error(power: np.ndarray, sustain_rate: int) -> float:
     return float(np.sqrt((off ** 2 * power).sum() / power.sum()))
 
 
+def _faded(envelope: Envelope, seconds: np.ndarray) -> np.ndarray:
+    """How far an envelope without an attack has changed the volume after some time, in dB."""
+    first_speed = decibels_per_second(2 * envelope.decay + 16)
+    until = 20 * np.log10((envelope.sustain_level + 1) / 8) / first_speed
+    return (first_speed * np.minimum(seconds, until)
+            + decibels_per_second(envelope.sustain_rate) * np.maximum(seconds - until, 0))
+
+
 def _average_turn(turns: np.ndarray) -> np.ndarray:
     """A turn of a wave with the average power of each overtone, that goes on from the first turn."""
     spectra = np.fft.rfft(turns)
@@ -265,7 +297,7 @@ def _average_turn(turns: np.ndarray) -> np.ndarray:
     return np.fft.irfft(average * np.exp(1j * np.angle(spectra[0])), turns.shape[1])
 
 
-def _attack_and_loop(wave: np.ndarray, rate: float, start: int, length: int, sustain_rate: int,
+def _attack_and_loop(wave: np.ndarray, rate: float, start: int, length: int, envelope: Envelope,
                      averaged: float) -> np.ndarray:
     """Everything up to the end of the loop, crossfaded so the loop doesn't click.
 
@@ -275,7 +307,7 @@ def _attack_and_loop(wave: np.ndarray, rate: float, start: int, length: int, sus
     turns = max(int(averaged * rate - start) // length, 1)
     out = _with_highs(_resampled(wave, rate, start + turns * length + length))
     # Take the fade out, because the S-DSP adds it back
-    out *= 10 ** (-decibels_per_second(sustain_rate) * np.arange(len(out)) / rate / 20)
+    out *= 10 ** (-_faded(envelope, np.arange(len(out)) / rate) / 20)
     if turns > 1:
         out[start:end] = _average_turn(out[start:start + turns * length].reshape(turns, length))
     mix = np.sin(np.arange(length) / length * np.pi / 2) ** 2

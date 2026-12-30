@@ -17,6 +17,7 @@ from gen2smw.song_file.paragraphs import paragraphs
 from gen2smw.song_file.pitches import WrittenPitch, written_pitches
 
 VIBRATO_OFF, TREMOLO_OFF = "$DF", "$FD"
+STOP_SLIDE = "$E8$01"  # it slides for one tick, to a volume that comes after it
 # AddmusicK only changes the pitch of a note that is playing during a slide or vibrato. A vibrato without any
 # depth is enough to let $EE bend it.
 VIBRATO_STILL = "$DE$00$00$01"
@@ -227,7 +228,7 @@ class SongFacts:
 
 def stop_slide(volume: int) -> str:
     """The command that stops a slide of the volume, and sets that."""
-    return f"$E8$01${volume:02X}"
+    return f"{STOP_SLIDE}${volume:02X}"
 
 
 def _instrument_lines(instruments: list[Instrument], samples: list[str]) -> list[str]:

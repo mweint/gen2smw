@@ -286,7 +286,7 @@ def test_an_instrument_that_swells_slides_from_a_quieter_start() -> None:
     swelling = replace(ONE, slides=(Slide(0, 0, 0.5), Slide(0, 1, 1), Slide(2, 1, 0.25)))
     text = song_file((96, 0, 60), (96, 1, 60), sounds=(("one", swelling), ("two", TWO)))
     assert "\n(!800)[v100 $E8$77$C8]\n" in text and "\n(!801)[$E8$77$32]\n" in text
-    assert '"one = @30 v200 (!800,-1) (!801,1,=238)"\n"two = @31 v200 $E8$01$C8 (!800,0)"\n' in text
+    assert '"one = @30 (!800,-1) (!801,1,=238)"\n"two = @31 $E8$01$C8 (!800,0)"\n' in text
 
 
 def test_an_instrument_only_turns_off_what_the_one_before_it_leaves_on() -> None:
@@ -294,10 +294,10 @@ def test_an_instrument_only_turns_off_what_the_one_before_it_leaves_on() -> None
     plain = Instrument(Sample(b"3", 32000, 200, 0), 0x0400, 0)
     text = song_file((96, 0, 60), (96, 1, 60), (96, 2, 60), (96, 2, 62), (192, 0, 60),
                      sounds=(("one", swelling), ("two", ringing), ("three", plain)))
-    assert '"one   = @30 v200 (!800,-1)"\n"two   = @31 v200 $E8$01$C8 (!801,-1) (!802,3)"\n' in text
+    assert '"one   = @30 (!800,-1)"\n"two   = @31 $E8$01$C8 (!801,-1) (!802,3)"\n' in text
     text = song_file((96, 1, 60), (96, 0, 60), (96, 1, 60), (96, 2, 60),
                      sounds=(("one", swelling), ("two", ringing), ("three", plain)))
-    assert '"one   = @30 v200 (!800,7) (!800,-1)"\n' in text
+    assert '"one   = @30 (!800,7) (!800,-1)"\n' in text
     assert '"three = @32 v200 (!800,0)"\n' in text
 
 

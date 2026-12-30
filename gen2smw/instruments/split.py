@@ -15,7 +15,13 @@ from typing import NamedTuple
 from gen2smw.instruments.envelope import RATE_STEPS
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.listen import furthest_off, lacks_tremolo, tone_off, too_loud
-from gen2smw.instruments.record import fm_instrument, looped_fm_instrument, sliding_fm_instrument, tremolo_of
+from gen2smw.instruments.record import (
+    fading_fm_instrument,
+    fm_instrument,
+    looped_fm_instrument,
+    sliding_fm_instrument,
+    tremolo_of,
+)
 from gen2smw.instruments.sample import LOUDEST, UNLOOPED, Loop, decibels_per_second, quieter
 from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.vgm import FRAME
@@ -177,11 +183,11 @@ class _Splitter:
 
     def _group(self, notes: list[Note]) -> Group:
         """Some notes with the instrument that is closest to them. The usual one is better if it's CLOSE."""
-        best = self._closest(notes, (fm_instrument, looped_fm_instrument, sliding_fm_instrument))
+        looping = looped_fm_instrument, fading_fm_instrument, sliding_fm_instrument
+        best = self._closest(notes, (fm_instrument, *looping))
         if best.instrument and lacks_tremolo(best.instrument, notes, self.tuning):
             tremolo = tremolo_of(notes)
-            trembling = self._closest(notes, (partial(looped_fm_instrument, tremolo=tremolo),
-                                              partial(sliding_fm_instrument, tremolo=tremolo)))
+            trembling = self._closest(notes, tuple(partial(maker, tremolo=tremolo) for maker in looping))
             if trembling.off <= max(best.off, CLOSE):
                 return trembling
         return best

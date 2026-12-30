@@ -15,7 +15,7 @@ from gen2smw.emulator import SNES_RATE, render_note
 from gen2smw.instruments import slides as volume_slides
 from gen2smw.instruments import tremolo as tremolos
 from gen2smw.instruments.brr import BLOCK
-from gen2smw.instruments.envelope import RATE_STEPS
+from gen2smw.instruments.envelope import RATE_STEPS, Envelope
 from gen2smw.instruments.instrument import SHORT_RING, Instrument, Keys
 from gen2smw.instruments.listen import alone, furthest_off, game_levels, our_levels
 from gen2smw.instruments.sample import (
@@ -24,13 +24,16 @@ from gen2smw.instruments.sample import (
     LOOP_CYCLES,
     LOOP_STARTS,
     LOUDEST,
+    NO_FADE,
     RATE_RATIO,
     SHORTEST_LOOPED,
     Loop,
     Sample,
     decibels_per_second,
+    fade_like,
     fade_rate,
     looped,
+    quieter,
     whole,
 )
 from gen2smw.instruments.tremolo import Tremolo
@@ -92,11 +95,11 @@ def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
 
 
 def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: float, tremolo: Tremolo | None = None,
-                         skipped: float = 0.0, sustain_rate: int | None = None,
+                         skipped: float = 0.0, envelope: Envelope | None = None,
                          loop: Loop = BEST_LOOP) -> Instrument | None:
     """The same with a loop, which can fade at one speed while a note is held and at another once it's let go.
 
-    AddmusicK can add the tremolo, and the sample can leave out the first seconds. The sustain rate is the one that
+    AddmusicK can add the tremolo, and the sample can leave out the first seconds. The envelope fades at the speed that
     fits best if it isn't given. Returns None if the loop doesn't fit.
     """
     recorded = _recorded(notes)
@@ -111,7 +114,7 @@ def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
     is_heard = level[:round(LOOP_STARTS[-1] / STEP)].max() > level.max() - SILENT
     if not is_heard or not _can_loop(recorded, min(longest, stops), loop):
         return None
-    sample = looped(wave, recorded.hz, min(longest, stops), gain, top, sustain_rate, loop)
+    sample = looped(wave, recorded.hz, min(longest, stops), gain, top, envelope, loop)
     if not sample:
         return None
     vibrato = _vibrato(notes)
@@ -132,6 +135,23 @@ def looped_fm_instrument(notes: list[Note], tuning: float, gain: float, top: flo
                    ring=ring, release=release, vibrato=vibrato)
 
 
+def fading_fm_instrument(notes: list[Note], tuning: float, gain: float, top: float, tremolo: Tremolo | None = None,
+                         loop: Loop = BEST_LOOP) -> Instrument | None:
+    """The same with the envelope that follows the longest note best. It can fade at one speed first and then at another.
+
+    That's better than volume slides, because the S-DSP does it by itself. AddmusicK has to work for a slide.
+    """
+    steady = looped_fm_instrument(notes, tuning, gain, top, tremolo, envelope=NO_FADE, loop=loop)
+    if not steady:
+        return None
+    longest, game = _longest_held(notes)
+    game = game + 20 * np.log10(gain)
+    loops_after = steady.sample.loop / steady.speed(midi(longest.hz) - tuning) / SNES_RATE
+    envelope, louder = fade_like(game - our_levels(steady, longest, tuning), game, loops_after)
+    fading = looped_fm_instrument(notes, tuning, gain, top, tremolo, envelope=envelope, loop=loop)
+    return replace(fading, sample=quieter(fading.sample, -louder)) if fading else None
+
+
 def sliding_fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
                           tremolo: Tremolo | None = None, loop: Loop = BEST_LOOP) -> Instrument | None:
     """The same with volume slides, for a sound that gets louder and softer while it's held."""
@@ -140,13 +160,13 @@ def sliding_fm_instrument(notes: list[Note], tuning: float, gain: float, top: fl
     swells_until = (game > game.max() - SOFT).argmax() * STEP
     skipped = swells_until if swells_until > LOOP_STARTS[-1] else 0.0
     evenly = np.linspace(game.max(), game[-ENDING:].max(), len(game))
-    looping = [looped_fm_instrument(notes, tuning, gain, top, tremolo, skipped, sustain_rate, loop)
-               for sustain_rate in (None, fade_rate(evenly, -math.inf))]
+    looping = [looped_fm_instrument(notes, tuning, gain, top, tremolo, skipped, envelope, loop)
+               for envelope in (None, Envelope(sustain_rate=fade_rate(evenly, -math.inf)))]
     # AddmusicK only runs one command at a time while a note plays. That's a second slide or a release.
     options = [(option, count) for instrument in looping if instrument
                for option, count in ((instrument, 1 if instrument.release else 2),
                                      (replace(instrument, release=None, ring=0.0), 2))]
-    sliding = [replace(option, slides=volume_slides.fit(game, our_levels(option, longest, tuning)[:len(game)], count))
+    sliding = [replace(option, slides=volume_slides.fit(game, our_levels(option, longest, tuning), count))
                for option, count in dict.fromkeys(options)]
     return min((instrument for instrument in sliding if instrument.loudest <= LOUDEST),
                key=lambda instrument: furthest_off(instrument, notes, tuning, gain), default=None)
@@ -182,8 +202,8 @@ def _longest_held(notes: list[Note]) -> tuple[Note, np.ndarray]:
     longest, recorded = max(notes, key=lambda note: note.end - note.start), _recorded(notes)
     if not longest.slides_far:
         longest = replace(recorded, end=recorded.start + longest.end - longest.start)
-    longest = alone(longest)
-    return longest, game_levels(longest)[:round(longest.end / vgm.RATE / STEP)]
+    longest = alone(replace(longest, cut=longest.end))
+    return longest, game_levels(longest)
 
 
 def _recorded(notes: list[Note]) -> Note:

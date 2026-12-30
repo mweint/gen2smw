@@ -11,6 +11,7 @@ from gen2smw.score.notation import Event
 from gen2smw.song_file.codes import number_codes, run_codes
 from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND
 from gen2smw.song_file.song_facts import (
+    STOP_SLIDE,
     TREMOLO_OFF,
     VIBRATO_STILL,
     Manner,
@@ -24,6 +25,7 @@ PANS = {Speakers.RIGHT: 0, Speakers.BOTH: 10, Speakers.LEFT: 20}  # AddmusicK's 
 COMMANDS = {BEND: "$FA$02$FF $EE$FF", UNBEND: "$FA$02$00 $EE$00", LEGATO: "$F4$01"}
 AMPLIFY = "$FA$03"
 EXPLANATIONS = {
+    STOP_SLIDE: "sets the volume as v does, and stops a slide that the note before can leave going",
     AMPLIFY: "louder than v255, by so many 256ths",
     MOVE: "plays the phrase after it so many semitones higher, or lower from $80 up",
     VIBRATO_STILL: "no vibrato, but it lets $EE bend a note that is playing",
@@ -87,6 +89,7 @@ def write_macros(song: SongFacts, macros: dict[str, str]) -> tuple[list[str], di
 def _odd_commands(song: SongFacts) -> list[str]:
     """The ones with an explanation that this song uses."""
     is_used = {
+        STOP_SLIDE: any(map(song.stops_slides, range(len(song.instruments)))),
         AMPLIFY: any(instrument.amplification for instrument in song.instruments),
         MOVE: any(loop.moved for parts in song.channels for loop in loops_in(parts)),
         VIBRATO_STILL: VIBRATO_STILL in song.vibratos,
@@ -107,7 +110,9 @@ def _instrument(song: SongFacts, number: int, settings: NamedSettings) -> str:
     """
     instrument, nearby = song.instruments[number], {number, *song.instruments_before[number]}
     volume = instrument.written_volume(instrument.volume) if settings.volume is None else settings.volume
-    words = [f"@{FIRST_INSTRUMENT + song.line_numbers[number]}", f"v{volume}"]
+    words = [f"@{FIRST_INSTRUMENT + song.line_numbers[number]}"]
+    if not instrument.slides:  # those set it themselves when a note starts
+        words.append(stop_slide(volume) if song.stops_slides(number) else f"v{volume}")
     if any(song.instruments[other].amplification for other in nearby):
         words.append(f"{AMPLIFY}${instrument.amplification:02X}")
     if any(song.instruments[other].speakers != Speakers.BOTH for other in nearby):
@@ -120,7 +125,5 @@ def _instrument(song: SongFacts, number: int, settings: NamedSettings) -> str:
         words.append(song.vibratos[number])
     if any(song.tremolos[other] != TREMOLO_OFF for other in nearby):
         words.append(song.tremolos[number])
-    if song.stops_slides(number):
-        words.append(stop_slide(volume))
     words += run_codes(song.codes[number], number_codes(song.codes), [song.codes[other] for other in nearby])
     return " ".join(words)
