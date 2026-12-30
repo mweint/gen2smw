@@ -29,6 +29,8 @@ from gen2smw.reading.ym2612 import ATTENUATION_STEP
 
 SPREAD = 18  # semitones per sample; pitching one further up makes it fade too fast
 CHANGING_SPREAD = 5  # the same if the tone changes during the notes, which is faster further up too
+HARDLY_QUIETER = 1  # dB; the whole song can be this much softer if no instrument has to be amplified then
+AT_LEAST = 0.05  # dB; how much softer it gets then, or the rounding could still be over the highest volume
 UNSUPPORTED = 3  # how far off an instrument may be if there is no better way, as in `furthest_off`
 
 
@@ -73,6 +75,7 @@ class RecordedSong:
         for recording in fit(self.recordings, room - square_bytes, self.tuning, self.gain):
             for sounds, instrument in played_by(recording, self.tuning):
                 instruments |= {sound: _for_sound(instrument, sound, recording.attenuation) for sound in sounds}
+        instruments = _not_amplified(instruments)
         every_sound = sorted((sound for sounds in self.voices.values() for sound in sounds),
                              key=lambda sound: sound.start)
         different = [*dict.fromkeys(instruments[sound] for sound in every_sound)]
@@ -80,6 +83,16 @@ class RecordedSong:
         played = {voice: [(sound, number[instruments[sound]]) for sound in sounds]
                   for voice, sounds in self.voices.items()}
         return different, played
+
+
+def _not_amplified(instruments: dict[Sound, Instrument]) -> dict[Sound, Instrument]:
+    """The same instruments, but all of them a bit softer if AddmusicK's v is enough for the loudest one then."""
+    too_loud = 20 * math.log10(1 + max(instrument.amplification for instrument in instruments.values()) / 256)
+    if not 0 < too_loud <= HARDLY_QUIETER:
+        return instruments
+    softer = {instrument: replace(instrument, sample=quieter(instrument.sample, too_loud + AT_LEAST))
+              for instrument in set(instruments.values())}
+    return {sound: softer[instrument] for sound, instrument in instruments.items()}
 
 
 def record_song(song: Song, gain: float) -> RecordedSong:
