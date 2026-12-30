@@ -19,7 +19,7 @@ THIRDS = 4, 8  # ticks after a sixteenth; only notes of a triplet start there
 # Seconds. AddmusicK reads all notes of a tick before it starts them, so each other one makes a note this much later,
 # and shorter (measured).
 START_DELAY = 0.0014
-FAINT = 0.25  # how much it counts that a note's ring ends too early, compared with when the note is let go
+FAINT = 1 / 3  # how much it counts that a note's ring ends too early, compared with when the note is let go
 FILL = 0  # stands for as long as there is room: up to the next note or the end of a bar
 
 
@@ -183,9 +183,9 @@ def _options_ending_on(grid: int, note: PlacedNote, room: int) -> _Options:
     shortest = max([settled, note.last_change + 1, *(swell.at + swell.ticks for swell in note.swells)])
     ends = range(grid - note.start % grid, room + 1, grid)
     lengths = {FILL: room} | {length: length for length in ends if length >= shortest}
-    # A note that rests after a fifth of its length is a shorter note.
+    # A note that rests after a fifth of its length is a shorter note, unless it still rings.
     return {_Option(gate, length): ticks for gate in range(len(GATES)) for length, ticks in lengths.items()
-            if gate > 0 or note.slides or note.swells or length == FILL}
+            if gate > 0 or note.slides or note.swells or note.rings or length == FILL}
 
 
 def _tied(note: PlacedNote, length: int) -> float:
