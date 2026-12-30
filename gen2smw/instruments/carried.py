@@ -30,6 +30,7 @@ DIFFERENT = 5 / 6  # of that; how far each note may be off then
 STARTING, CRAWLING = 0.2, 2.56  # seconds of a note to compare, and of one that gets loud very slowly
 SHORTEST, STEP, LONGEST = 0.02, 2, 1.28  # seconds are rounded to SHORTEST or a STEP times as long, up to LONGEST
 LONGEST_CRAWL = 10.24  # the same for a note that gets loud very slowly
+SILENT = 12  # dB softer than a note is by itself; you don't hear it anymore
 
 
 class _Start(NamedTuple):
@@ -39,13 +40,31 @@ class _Start(NamedTuple):
 
 def carry_over(voices: Voices) -> Voices:
     """The same voices, where a note knows what was before it if you hear that."""
-    pairs = {note: earlier for sounds in voices.values() for earlier, note in pairwise(sounds)
-             if _may_go_on(earlier, note)}
-    examples = {(note.patch, note.octave): note for note in pairs}
-    starts = {note: _start(note, _before(note, pairs), examples[note.patch, note.octave]) for note in pairs}
+    starts = _starts(voices)
     alike = _alike(starts.values())
     return {voice: [replace(sound, before=alike[starts[sound]]) if sound in starts else sound for sound in sounds]
             for voice, sounds in voices.items()}
+
+
+def without_silent_notes(voices: Voices) -> Voices:
+    """The same voices without the short notes that never get loud, because their envelopes go on from their end."""
+    silent = {note for note, start in _starts(voices).items() if _is_silent(note, start)}
+    return {voice: [sound for sound in sounds if sound not in silent] for voice, sounds in voices.items()}
+
+
+def _is_silent(note: Note, start: _Start) -> bool:
+    if (note.end - note.start) / RATE > STARTING:
+        return False  # it can still get loud
+    by_itself, after_another = (float(np.mean(_heard(start.note, before) ** 2)) for before in (None, start.before))
+    return after_another < by_itself / 10 ** (SILENT / 10)
+
+
+def _starts(voices: Voices) -> dict[Note, _Start]:
+    """The start of every note that may go on from the one before it."""
+    pairs = {note: earlier for sounds in voices.values() for earlier, note in pairwise(sounds)
+             if _may_go_on(earlier, note)}
+    examples = {(note.patch, note.octave): note for note in pairs}
+    return {note: _start(note, _before(note, pairs), examples[note.patch, note.octave]) for note in pairs}
 
 
 def _may_go_on(earlier: Sound, note: Sound) -> bool:

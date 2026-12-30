@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from functools import cache, partial
 from itertools import chain
 
-from gen2smw.instruments.carried import carry_over
+from gen2smw.instruments.carried import carry_over, without_silent_notes
 from gen2smw.instruments.changing import split_changes, with_all_changes
 from gen2smw.instruments.group import Group, balanced
 from gen2smw.instruments.instrument import Instrument, Played
@@ -133,8 +133,8 @@ def record_song(song: Song, gain: float) -> RecordedSong:
 
 
 def split_sounds(voices: Voices) -> Voices:
-    """The same voices, where a sound that the SNES needs several notes for is as many."""
-    return split_strikes(split_changes(split_notes(voices)))
+    """The same voices, where a sound that the SNES needs several notes for is as many, and one you don't hear is none."""
+    return split_strikes(split_changes(split_notes(without_silent_notes(voices))))
 
 
 def _in_one_loop(voices: Voices, loop: range | None) -> Voices:

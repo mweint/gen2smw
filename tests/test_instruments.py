@@ -465,6 +465,20 @@ def test_a_slow_attack_that_starts_too_soon_after_another_note_is_missing(monkey
     assert after_another.before.patch == NOTE.patch
 
 
+def test_a_short_note_that_goes_on_from_the_silent_end_of_another_one_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    def render(note: Note, held: float, seconds: float) -> np.ndarray:
+        """It's silent after a short note."""
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        return np.sin(2 * np.pi * note.hz * time) * (0.1 if note.before and note.before.held < 0.1 else 1)
+
+    monkeypatch.setattr(carried, "render_note", render)
+    carried._heard.cache_clear()
+    slow = replace(PATCH, operators=((0, 0, 10, 0, 0, 0, 0),) * 4)
+    notes = [replace(NOTE, patch=slow, start=round(start * RATE), end=round(end * RATE))
+             for start, end in ((0, 0.15), (0.15, 0.2), (0.2, 0.35), (0.35, 0.4), (0.4, 1.4))]
+    assert carried.without_silent_notes({0: notes}) == {0: [*notes[:2], *notes[3:]]}
+
+
 def crawling(note: Note, held: float, seconds: float) -> np.ndarray:
     """An overtone gets loud for three seconds after the first key is pressed."""
     time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
