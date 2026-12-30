@@ -15,7 +15,7 @@ from gen2smw.reading.streams import BACKWARDS, REPEATS, Bank, LengthIn, Stream
 
 RATE = 44100  # VGM time steps per second
 FRAME = 735  # 1/60 s; the game only updates the music once per frame
-PAL_FRAME = 882  # 1/50 s
+PAL_FRAME = 882  # 1/50 s, on a European console
 PAL_SPEED = 7600489 / ym2612.CLOCK  # how fast a PAL console's chips run
 UNHEARD = 220  # 5 ms: anything replaced or paused this briefly can't be heard
 
@@ -75,6 +75,11 @@ class Log:
     runs: tuple[Run, ...] = ()
     tags: Tags = Tags()
     speed: float = 1.0  # how fast the chips run, compared with those of an NTSC console
+
+    @property
+    def frame(self) -> int:
+        """How long one of the game's is."""
+        return PAL_FRAME if self.speed == PAL_SPEED else FRAME
 
 
 class _Header(IntEnum):

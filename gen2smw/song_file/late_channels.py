@@ -52,7 +52,7 @@ def _work(song: SongFacts, parts: Parts) -> np.ndarray:
     for step in steps:
         end = start + step.ticks
         if step.event:
-            number, vibrato = song.preset_of(step.event)
+            number, vibrato, _ = song.preset_of(step.event)
             work[start] += NOTE + CODE * bool(song.codes[number])
             if before is None or number != before.instrument:
                 work[start] += OTHER_INSTRUMENT

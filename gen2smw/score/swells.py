@@ -16,7 +16,6 @@ from gen2smw.reading.fm_notes import Note
 from gen2smw.reading.held_sound import Volumes
 from gen2smw.reading.song import Sound
 from gen2smw.reading.ym2612 import ATTENUATION_STEP, SILENT_ATTENUATION
-from gen2smw.score.beat import FRAME_SECONDS
 from gen2smw.score.notation import LONGEST_SLIDE, SIXTY_FOURTH, THIRTY_SECOND, SideChange, Swell
 from gen2smw.score.placed_note import Loudness, PlacedNote
 
@@ -31,24 +30,23 @@ PER_TICK = 0.1  # how much that counts on each tick, compared with where a comma
 Ticks = Callable[[float], float]  # how many there are in so many seconds from the start of a note on
 
 
-def side_changes(sound: Sound, ticks: Ticks) -> tuple[SideChange, ...]:
-    """When a sound goes to other speakers."""
+def side_changes(sound: Sound, ticks: Ticks, frame: float) -> tuple[SideChange, ...]:
+    """When a sound goes to other speakers. `frame` is how many ticks one of the game lasts."""
     changes = {}
     for after, speakers in sound.sides[1:]:
         at = ticks(after / vgm.RATE)
         on_64th = round(at / SIXTY_FOURTH) * SIXTY_FOURTH
-        changes[max(on_64th if abs(on_64th - at) <= ticks(FRAME_SECONDS) else round(at), 1)] = speakers
+        changes[max(on_64th if abs(on_64th - at) <= frame else round(at), 1)] = speakers
     return tuple(SideChange(at, speakers) for at, speakers in changes.items())
 
 
 def loudness(sound: Sound, instrument: Instrument, sides: tuple[SideChange, ...], ticks: Ticks,
-             room: float) -> Loudness | None:
+             frame: float, room: float) -> Loudness | None:
     """How loud a sound has to be on each of up to `room` ticks, if its instrument doesn't do that by itself."""
     volumes = sound.volumes if isinstance(sound, Note) else ()
     if not (volumes or sides or instrument.correction):
         return None
     length = max(min(room, math.ceil(ticks((sound.end - sound.start) / vgm.RATE))), 1)
-    frame = ticks(FRAME_SECONDS)
     # In the middle of each tick, and from a frame before it to a frame after it
     moments = np.arange(length) + np.array([0.5, *np.linspace(-frame, 1 + frame, MOMENTS)])[:, None]
     softer = _softer(volumes, instrument, ticks, moments.clip(0, length))

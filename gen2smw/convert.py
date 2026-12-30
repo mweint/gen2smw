@@ -30,6 +30,7 @@ from gen2smw.score.arrange import arrange
 from gen2smw.score.notation import Score
 from gen2smw.score.volumes import share_instruments
 from gen2smw.score.write import write_score
+from gen2smw.song_file.by_tempo import split_by_tempo
 from gen2smw.song_file.size import room_for_samples
 from gen2smw.song_file.song_file import write_song_file
 
@@ -68,8 +69,9 @@ def make_port(log: Log, folder: str, names: list[str] | None = None) -> Port:
         instruments, played = recorded.instruments(room)
         played = arrange(played, instruments, song)
         score, shared, numbers = share_instruments(write_score(song, played, instruments), instruments)
-        loops = find_loops(score)
         full_names = _names([_word(sound) for sound in _first_sounds(played, numbers)], shared, names)
+        score, shared, full_names = split_by_tempo(score, shared, full_names)
+        loops = find_loops(score)
         text = write_song_file(log.tags, folder, score, loops, shared, full_names)
         samples = dict(zip(sample_names(shared, full_names), (made.sample.data for made in shared)))
         room = room_for_samples(text, len(samples))

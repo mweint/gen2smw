@@ -43,6 +43,9 @@ class ChannelState:
     def set_manner(self, manner: Manner) -> None:
         self.octave, self.gate = manner
 
+    def set_octave(self, octave: int) -> None:
+        self.octave = octave
+
     def set_gate(self, gate: int) -> None:
         self.gate = gate
 

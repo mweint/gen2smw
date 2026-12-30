@@ -3,6 +3,8 @@
 A tempo starts on a note and lasts a whole number of eighths, so how long it lasts says exactly what it can be. The
 ways to divide the song like that are tried from note to note. The right one makes the times of the notes the most
 likely, although every change counts against it.
+
+All times here are in the game's frames.
 """
 
 from __future__ import annotations
@@ -14,19 +16,19 @@ from typing import NamedTuple
 import numpy as np
 
 from gen2smw.score.notation import QUARTER, SIXTEENTH, SIXTY_FOURTH, THIRTY_SECOND
-from gen2smw.score.tempo import FASTEST, FRAME_SECONDS, PARTS, SLOWEST, likelihoods
+from gen2smw.score.tempo import FASTEST, PARTS, SLOWEST, likelihoods
 
-TOGETHER = 0.6 * FRAME_SECONDS  # notes that start closer to each other than this count as one
+TOGETHER = 0.6  # frames; notes that start closer to each other than this count as one
 # How many of the notes start on a multiple of so many ticks because it is one, in a quarter without triplets and with
 STRAIGHT = {QUARTER: 0.10, QUARTER // 2: 0.10, SIXTEENTH: 0.55, THIRTY_SECOND: 0.17, SIXTY_FOURTH: 0.03}
 TRIPLETS = {QUARTER: 0.10, QUARTER // 3: 0.30, QUARTER // 6: 0.50, QUARTER // 12: 0.05}
 IN_TRIPLETS = 0.25  # how many of the quarters are
 
-TEMPOS = np.geomspace(FASTEST, SLOWEST, 1000)  # seconds per sixteenth
+TEMPOS = np.geomspace(FASTEST, SLOWEST, 1000)  # frames per sixteenth
 OTHER = 0.03  # how much two tempos have to differ, or else they're the same
 SAME_BEAT, EXACTLY = (3 / 2, 2 / 3, 4 / 3, 3 / 4), 0.01  # so many times as fast isn't another one either
-LATE = np.arange(-2, 3) * FRAME_SECONDS / 3  # how late the beat can be after the first note
-FIRST_NOTES, FIRST_SECONDS = 16, 8.0  # the most that a tempo is found from, before it's tried on more notes
+LATE = np.arange(-2, 3) / 3  # how many frames late the beat can be after the first note
+FIRST_NOTES, FIRST_FRAMES = 16, 480  # the most that a tempo is found from, before it's tried on more notes
 MOST_TEMPOS = 6  # to try from each note on
 TRIES, FINENESS = 12, 0.001  # and how many a bit slower and faster than each, and how much
 AHEAD, GO_ON = 8, 0.7  # a tempo doesn't end where so many notes after it still fit it this well on average
@@ -43,8 +45,8 @@ FAILED = 25.0  # after losing this much, a tempo can't still be the same
 class Tempo(NamedTuple):
     """A part of the song that has one tempo."""
 
-    start: float  # seconds
-    sixteenth: float  # seconds
+    start: float  # frames
+    sixteenth: float  # frames
     eighths: int  # how long it lasts, or 0 if the song ends in it
     fit: float  # how likely it makes its notes on average, compared with ones that can be anywhere, as a logarithm
 
@@ -89,7 +91,7 @@ _Ways = dict[tuple[int, int], _Way]  # by how many eighths after a quarter they 
 def find_tempos(starts: np.ndarray, end: float | None) -> list[Tempo]:
     """The tempos, first to last. There are none if the song can't be divided like that.
 
-    `starts` has the seconds when the notes start, in order, and `end` when the first one comes again if the song loops.
+    `starts` has the frames when the notes start, in order, and `end` when one of them comes again if the song loops.
     """
     starts = starts[np.append(True, np.diff(starts) > TOGETHER)]
     tables = _table(STRAIGHT), _table(TRIPLETS)
@@ -135,8 +137,8 @@ def _table(shares: dict[int, float]) -> np.ndarray:
 
 def _likely_tempos(starts: np.ndarray, eighth: int, tables: tuple[np.ndarray, ...]) -> list[float]:
     """The tempos that make the next few notes the most likely."""
-    seconds = starts - starts[0]
-    near = seconds[:max(np.searchsorted(seconds, FIRST_SECONDS), 2)][:FIRST_NOTES]
+    times = starts - starts[0]
+    near = times[:max(np.searchsorted(times, FIRST_FRAMES), 2)][:FIRST_NOTES]
     fits = _fits(near, eighth, TEMPOS, tables)[:, :, -1].max(1)
     found: list[float] = []
     for number in fits.argsort()[::-1].tolist():
@@ -150,25 +152,25 @@ def _likely_tempos(starts: np.ndarray, eighth: int, tables: tuple[np.ndarray, ..
 def _parts_in(sixteenth: float, starts: np.ndarray, place: int, eighth: int, end: float | None,
               tables: tuple[np.ndarray, ...]) -> Iterator[_Part]:
     """The parts that start with a note and are in about this tempo."""
-    seconds = starts[place:] - starts[place]
-    ends = seconds[1:] if end is None else np.append(seconds[1:], end - starts[place])
-    sixteenths, fits = _follow(seconds, eighth, sixteenth, tables)
+    times = starts[place:] - starts[place]
+    ends = times[1:] if end is None else np.append(times[1:], end - starts[place])
+    sixteenths, fits = _follow(times, eighth, sixteenth, tables)
     best = fits.max((0, 1))
     for last, stop in enumerate(ends[:len(best)].tolist()):
         ahead = min(last + AHEAD, len(best) - 1)
         if best[ahead] - best[last] > GO_ON * (ahead - last) and place + last + 1 < len(starts):
             continue
         for eighths in np.unique(np.round(stop / (2 * sixteenths))).astype(int).tolist():
-            able = abs(stop - 2 * eighths * sixteenths) < FRAME_SECONDS
+            able = abs(stop - 2 * eighths * sixteenths) < 1
             if eighths and able.any():
                 likelihood = np.where(able[:, None], fits[:, :, last], -np.inf)
                 number = likelihood.max(1).argmax()
                 yield _Part(place + last + 1, float(sixteenths[number]), eighths, float(likelihood.max()))
-    if end is None and len(best) == len(seconds):
+    if end is None and len(best) == len(times):
         yield _Part(len(starts), float(sixteenths[fits[:, :, -1].max(1).argmax()]), 0, float(best[-1]))
 
 
-def _follow(seconds: np.ndarray, eighth: int, sixteenth: float,
+def _follow(times: np.ndarray, eighth: int, sixteenth: float,
             tables: tuple[np.ndarray, ...]) -> tuple[np.ndarray, np.ndarray]:
     """The tempos around this one that fit the longest, and how well they do, up to the last note that any of them fits.
 
@@ -177,32 +179,32 @@ def _follow(seconds: np.ndarray, eighth: int, sixteenth: float,
     apart, count = FINENESS, FIRST_NOTES
     sixteenths = sixteenth * (1 + apart * np.arange(-TRIES, TRIES + 1))
     while True:
-        fits = _fits(seconds[:count], eighth, sixteenths, tables)
+        fits = _fits(times[:count], eighth, sixteenths, tables)
         best = fits.max((0, 1))
         failed = np.maximum.accumulate(best) - best > FAILED
         if failed.any():
             return sixteenths, fits[:, :, :failed.argmax()]
-        if count >= len(seconds):
+        if count >= len(times):
             return sixteenths, fits
         able = sixteenths[fits[:, :, -1].max(1) > best[-1] - WORSE]
         count *= 2
-        parts = math.ceil(apart * seconds[:count][-1] / (FRAME_SECONDS / 2))
+        parts = math.ceil(apart * times[:count][-1] / 0.5)
         apart /= parts
         finer = 1 + apart * np.arange(-(parts // 2), parts // 2 + 1)
         sixteenths = np.unique(np.outer(able, finer).round(12))
 
 
-def _fits(seconds: np.ndarray, eighth: int, sixteenths: np.ndarray, tables: tuple[np.ndarray, ...]) -> np.ndarray:
+def _fits(times: np.ndarray, eighth: int, sixteenths: np.ndarray, tables: tuple[np.ndarray, ...]) -> np.ndarray:
     """How likely the notes up to each one are, for every tempo and every time in LATE.
 
     The first note is on a quarter or an `eighth` after it. Each quarter either has triplets or doesn't.
     """
     rows = np.round(np.log(sixteenths / FASTEST) / np.log(TEMPOS[1] / TEMPOS[0])).astype(int).clip(0, len(TEMPOS) - 1)
-    quarters = (seconds - LATE[:, None]) / (4 * sixteenths[:, None, None]) + eighth / 2
+    quarters = (times - LATE[:, None]) / (4 * sixteenths[:, None, None]) + eighth / 2
     places = (quarters % 1 * PARTS).astype(int) % PARTS
     numbers = np.floor(quarters + 1 / QUARTER)  # a note that is a tick early is in the next quarter too
     is_first = np.diff(numbers, axis=2, prepend=np.nan) != 0
-    first = np.maximum.accumulate(np.where(is_first, np.arange(len(seconds)), 0), axis=2)
+    first = np.maximum.accumulate(np.where(is_first, np.arange(len(times)), 0), axis=2)
     kinds = []
     for table, share in zip(tables, (1 - IN_TRIPLETS, IN_TRIPLETS)):
         each = table[rows[:, None, None], places]

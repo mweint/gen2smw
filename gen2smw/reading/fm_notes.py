@@ -20,7 +20,7 @@ from gen2smw.reading.held_sound import (
     read_held_sound,
 )
 from gen2smw.reading.sn76489 import SquarePatch
-from gen2smw.reading.vgm import FRAME, RATE, UNHEARD, Command, Log
+from gen2smw.reading.vgm import RATE, UNHEARD, Command, Log
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import DRUM_VOICE, SPECIAL_VOICE, Patch, Pitch, Speakers
 
@@ -177,7 +177,7 @@ def frequency(midi_note: float) -> float:
 
 def read(log: Log) -> list[Note]:
     """All notes that you can hear: they aren't cut off right away, and they're in a speaker."""
-    chip = _Chip(log.speed)
+    chip = _Chip(log.speed, log.frame)
     for command in log.commands:
         chip.run(command)
     chip.stop(log.length)
@@ -225,8 +225,9 @@ class _Voice:
 class _Chip:
     """Follows the chip's registers and collects the notes it plays."""
 
-    def __init__(self, speed: float) -> None:
+    def __init__(self, speed: float, frame: int) -> None:
         self._speed = speed  # of the chip, compared with an NTSC console's
+        self._frame = frame  # how long the game's are, in log steps
         self._registers = [0] * 256, [0] * 256  # one list per port
         for registers in self._registers:
             registers[ym2612.PANNING:ym2612.PANNING + 3] = [Speakers.BOTH] * 3  # how the chip starts
@@ -449,7 +450,7 @@ class _Chip:
         self._settle(voice, time)  # or else it's for the next note
         held, voice.held = voice.held, None
         length = time - held.start
-        if voice.number == DRUM_VOICE and held.start == self._uncovered_at and length < FRAME:
+        if voice.number == DRUM_VOICE and held.start == self._uncovered_at and length < self._frame:
             return  # what comes back from under a drum this briefly is the end of a note, not a new one
         if not (replaced and length < UNHEARD):
             voice.notes.append(_note(voice.number, held, time))

@@ -8,8 +8,8 @@ from collections import Counter
 from gen2smw.loops.steps import events_in, loops_in, steps_in
 from gen2smw.reading.ym2612 import Speakers
 from gen2smw.score.notation import Event
-from gen2smw.song_file.codes import STOP_SLIDE, number_codes, run_codes, stop_slide
-from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND, pan
+from gen2smw.song_file.codes import STOP_SLIDE, number_codes, pan, run_codes, stop_slide
+from gen2smw.song_file.notes import BEND, LEGATO, MOVE, SLIDE_NOWHERE, UNBEND
 from gen2smw.song_file.song_facts import TREMOLO_OFF, VIBRATO_STILL, Manner, NamedSettings, SongFacts
 
 FIRST_INSTRUMENT = 30  # AddmusicK's number for the first of a song's own instruments
@@ -72,7 +72,9 @@ def write_macros(song: SongFacts, macros: dict[str, str]) -> tuple[list[str], di
         explanations[SLIDE_NOWHERE] = SLIDE_WITHOUT_VIBRATO
     comments = {command: f"; {command}: {explanations[command]}" for command in odd_commands if command not in COMMANDS}
     here = [command for command in comments if any(command in commands for commands in macros.values())]
+    tempos = [*dict.fromkeys(song.tempo_endings)]
     return [*(comments.pop(command) for command in here),
+            *([f"; {', '.join(tempos)}: the same instrument, for that tempo"] if tempos else []),
             *(f'"{word:<{width}} = {commands}"' + (f" ; {explanations[word]}" if word in odd_commands else "")
               for word, commands in macros.items())], comments
 

@@ -267,5 +267,5 @@ def _ends_moved(parts: Parts) -> bool:
 
 def _turns_on_legato(intro: Parts, loop: Parts) -> bool:
     """Whether legato has to be on where the loop starts, as at its end, and no note before it turns it on."""
-    hold = steps_in(loop)[0].hold
-    return hold is not None and hold.has_legato and not any(step.hold for step in steps_in(intro))
+    held = next((step.hold for step in steps_in(loop) if step.hold and not step.event), None)
+    return held is not None and held.has_legato and not any(step.hold for step in steps_in(intro))

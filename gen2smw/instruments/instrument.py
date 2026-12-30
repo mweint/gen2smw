@@ -82,6 +82,11 @@ class Instrument:
         return self.sample.power if self.speakers == Speakers.BOTH else self.sample.power / 2
 
     @property
+    def counts_ticks(self) -> bool:
+        """Whether AddmusicK counts ticks for something in it, so that it depends on the song's tempo."""
+        return bool(self.vibrato or self.tremolo or self.slides)
+
+    @property
     def fraction(self) -> int:
         """How far to bend all its notes up with $EE, in 256ths of a semitone: to the middle of its vibrato."""
         return round(self.vibrato.center % 100 * 2.56) if self.vibrato else 0

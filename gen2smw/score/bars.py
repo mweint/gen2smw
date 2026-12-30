@@ -9,6 +9,7 @@ from gen2smw.score.placed_note import PlacedNote
 
 LENGTHS = range(12, 25, 2)  # sixteenths per bar, from 3/4 to 12/8
 DOTTED_QUARTER = QUARTER * 3 // 2
+MUCH_MORE = 1.5
 NO_BASS = 0.25  # the first note isn't on a bar line if there's less bass than this there, compared with elsewhere
 
 
@@ -20,11 +21,13 @@ class Meter(NamedTuple):
 
 
 def find_meter(sixteenths: int, notes: list[PlacedNote]) -> Meter:
-    """The bar is what the song repeats most. A bar of six quarters is two bars of 3/4."""
-    fitting = [length for length in LENGTHS if sixteenths % length == 0]
-    if not fitting:
-        raise ValueError(f"the song is {sixteenths} sixteenths long, which isn't a whole number of bars")
-    bar = SIXTEENTH * max(fitting, key=lambda length: _repeats(notes, length))
+    """The bar is what the song repeats most. A bar of six quarters is two bars of 3/4.
+
+    The song is usually a whole number of bars. If others repeat much more, or none fit, its last bar is short.
+    """
+    fits = {length: sixteenths % length == 0 for length in LENGTHS}
+    repeats = {length: _repeats(notes, length) * (MUCH_MORE if fits[length] else 1) for length in LENGTHS}
+    bar = SIXTEENTH * max(LENGTHS, key=lambda length: (repeats[length], fits[length]))
     beat = _beat_length(bar, notes)
     return Meter(bar // 2 if bar == 6 * beat else bar, beat)
 

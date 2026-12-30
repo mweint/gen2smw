@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
-from gen2smw.score.notation import Event
+from gen2smw.score.notation import Event, TempoChange
 
 PHRASE_NOTES = 4  # the fewest in a phrase that is played by its number, or one less if it is a whole bar
 
@@ -26,7 +26,8 @@ class Step:
     """A note, or a rest if there is no event.
 
     A rest with a `hold` is where the note from before goes on. A skip takes no time: it's what a short bar leaves out.
-    One with a `tempo` has no ticks. It changes the song's tempo.
+    One with a `tempo` has no ticks. It changes the song's tempo. If no channel has a place for one of those, a note has
+    the change in its `tempos`.
     """
 
     ticks: int
@@ -37,6 +38,7 @@ class Step:
     unbend: bool = False  # whether it goes back to normal after it
     is_skip: bool = False
     tempo: int | None = None
+    tempos: tuple[TempoChange, ...] = ()  # by the ticks into the step
     hold: Hold | None = None
 
     @property

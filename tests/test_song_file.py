@@ -16,6 +16,7 @@ from gen2smw.score.notation import FULL_GATE, Event, Score, SideChange, Swell, T
 from gen2smw.score.notation import Slide as Bend
 from gen2smw.score.volumes import share_instruments
 from gen2smw.song_file import channels
+from gen2smw.song_file.by_tempo import split_by_tempo
 from gen2smw.song_file.lines import put_in_brackets
 from gen2smw.song_file.size import song_bytes
 from gen2smw.song_file.song_file import write_song_file
@@ -235,16 +236,78 @@ def test_vibrato_starts_after_half_a_turn() -> None:
     assert f"q7f $DE${waits:02X}${speed:02X}${depth:02X}" in text
 
 
-def test_a_new_tempo_comes_before_its_first_note_with_a_new_vibrato() -> None:
-    """The vibrato is as fast as before, but AddmusicK counts it in ticks. A tempo only has to be set in one channel."""
+def text_in_tempos(notes: dict[int, list[Event]], *tempos: tuple[int, int], bars: int = 2, loop: int | None = 0,
+                   instrument: Instrument = ONE) -> str:
+    """The text of a song that changes its tempo. The first one is 60."""
+    score = Score(BAR, BAR // 4, bars, 60, notes, loop=loop, tempo_changes=tuple(TempoChange(*each) for each in tempos))
+    score, instruments, names = split_by_tempo(score, [instrument], ["one"])
+    return write_song_file(Tags(), "folder", score, find_loops(score), instruments, names)
+
+
+def test_an_instrument_has_a_name_for_each_tempo() -> None:
+    """Its vibrato is as fast as before, but AddmusicK counts it in ticks. One channel sets the tempo for all."""
     vibrating = replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.5 / 6.0))
-    notes = {channel: [Event(0, BAR, FULL_GATE, 0, pitch, tempo=60), Event(BAR, BAR, FULL_GATE, 0, pitch + 2, tempo=45)]
+    notes = {channel: [Event(0, BAR, FULL_GATE, 0, pitch), Event(BAR, BAR, FULL_GATE, 0, pitch + 2)]
              for channel, pitch in enumerate((60, 65))}
-    score = Score(BAR, BAR // 4, 2, 60, notes, tempo_changes=(TempoChange(0, 60), TempoChange(BAR, 45)))
-    text = write_song_file(Tags(), "folder", score, find_loops(score), [vibrating], ["one"])
-    assert '"one = @30 v200 o4 q7f $DE$0A$0D$33"' in text
-    assert "#0 l16 /\n\nt60 one c1\nt45 $DE$07$11$33 d1\n" in text
-    assert "#1 l16 /\n\none f1\n$DE$07$11$33 g1\n" in text
+    text = text_in_tempos(notes, (0, 60), (BAR, 45), instrument=vibrating)
+    assert "; T45: the same instrument, for that tempo\n" in text
+    assert '"one    = @30 v200 $DE$0A$0D$33"\n"oneT45 = @30 v200 $DE$07$11$33"\n' in text
+    assert "#0 o4 q7f l16 /\n\nt60 one c1\nt45 oneT45 d1\n" in text
+    assert "#1 o4 q7f l16 /\n\none f1\noneT45 g1\n" in text
+
+
+def test_an_instrument_keeps_its_name_if_nothing_in_it_counts_ticks() -> None:
+    notes = {0: [Event(0, BAR, FULL_GATE, 0, 60), Event(BAR, BAR, FULL_GATE, 0, 60)]}
+    text = text_in_tempos(notes, (0, 60), (BAR, 45))
+    assert "#0 one l16 /\n\nt60 c1\nt45 c1\n" in text
+    assert "for that tempo" not in text
+
+
+def test_volume_slides_and_tremolo_are_as_long_in_every_tempo() -> None:
+    swelling = replace(ONE, slides=(Slide(0.0, 0.0, 0.5), Slide(0.0, 0.8, 1.0)), tremolo=Tremolo(6.0, 64, 0.5))
+    notes = {0: [Event(0, BAR, FULL_GATE, 0, 60), Event(BAR, BAR, FULL_GATE, 0, 60)]}
+    text = text_in_tempos(notes, (0, 60), (BAR, 45), instrument=swelling)
+    # 0.8 s are 95.3 ticks of 8.39 ms or 71.9 of 11.13 ms.
+    assert "(!800)[v100 $E8$5F$C8]\n(!801)[v100 $E8$48$C8]\n" in text
+    assert '$E5$3D$0D$40 (!800,-1)"\n' in text
+    assert '$E5$2E$11$40 (!801,-1)"\n' in text
+
+
+def test_a_note_that_is_held_into_another_tempo_goes_on_as_before() -> None:
+    """Its vibrato has started, so it keeps its wait. The slide of the volume has 0.4 s left, which are 36 ticks."""
+    vibrating = replace(ONE, vibrato=Vibrato(6.0, 20.0, 0.5 / 6.0), tremolo=Tremolo(6.0, 64, 0.0),
+                        slides=(Slide(0.0, 0.0, 0.5), Slide(0.0, 0.8, 1.0)))
+    held = Event(0, 96, FULL_GATE, 0, 60, tempos=(TempoChange(48, 45),))
+    notes = {0: [held, Event(96, 96, FULL_GATE, 0, 60)], 1: [Event(48, 144, FULL_GATE, 0, 60)]}
+    text = text_in_tempos(notes, (48, 45), bars=1, loop=None, instrument=vibrating)
+    assert "\noneT60 c $DE$0A$11$33 $E5$01$11$40 $E8$24$C8 ^ one c2\n" in text
+
+
+def test_a_tempo_can_change_in_a_rest() -> None:
+    held, later = Event(0, BAR, FULL_GATE, 0, 60), Event(BAR, BAR, FULL_GATE, 0, 60)
+    text = text_in_tempos({0: [held, later], 1: [later]}, (48, 45), loop=None)
+    assert "#0 one l16\n\nc1\nc1\n" in text
+    assert "#1 one l16\n\nr4 t45 r2.\nc1\n" in text
+
+
+def test_a_tempo_can_change_in_a_held_note() -> None:
+    """AddmusicK only cuts off a part of what comes after the last tie, so that's in the note that isn't cut short."""
+    short, held = Event(0, 96, 3, 0, 62), Event(0, 96, FULL_GATE, 0, 60)
+    text = text_in_tempos({0: [short], 1: [held]}, (48, 45), bars=1, loop=None)
+    assert "\nd2 r2\n" in text
+    assert "\nq7f c t45 ^ r2\n" in text
+
+
+def test_a_tempo_can_change_in_the_intro_and_in_the_loop() -> None:
+    notes = {0: [Event(BAR * number, BAR, FULL_GATE, 0, 60 + 2 * (number % 2)) for number in range(4)]}
+    text = text_in_tempos(notes, (BAR, 50), (2 * BAR, 60), (3 * BAR, 45), bars=4, loop=2 * BAR)
+    assert text.endswith("\nc1\nt50 d1\n\n/\n\nt60 c1\nt45 d1\n")
+
+
+def test_a_note_can_bend_after_the_song_has_looped() -> None:
+    held = Event(96, 192, FULL_GATE, 0, 60, (Bend(48, 24, 62), Bend(144, 24, 72)))
+    text = text_in_tempos({0: [Event(48, 48, FULL_GATE, 0, 67), held]}, bars=1)
+    assert text.endswith("#0 one l4 legato /\n\nlegato ^ ^4 $DD$00$18>c <g legato c2 $DD$30$18d\n")
 
 
 def test_a_vibrato_can_swing_around_another_pitch_than_the_note() -> None:

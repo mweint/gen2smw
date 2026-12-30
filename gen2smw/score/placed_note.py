@@ -9,7 +9,7 @@ from typing import NamedTuple
 import numpy as np
 
 from gen2smw.reading.song import Sound
-from gen2smw.score.notation import SideChange, Slide, Swell, VibratoChange
+from gen2smw.score.notation import SideChange, Slide, Swell, TempoChange, VibratoChange
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,7 @@ class PlacedNote:
     wanted: float  # how long it should sound
     lasts: float  # until it has faded away
     tick: float  # how long one is when it starts, in seconds
+    frame: float  # how long one of the game's is, in seconds
     rings: float = 0.0  # until it has faded away or is cut off, if its instrument has a release
     slides: tuple[Slide, ...] = ()
     vibrato: VibratoChange | None = None  # as in Event
@@ -84,6 +85,7 @@ class PlacedNote:
     volume: int | None = None  # as in Event, but as in its instrument
     swells: tuple[Swell, ...] = ()
     sides: tuple[SideChange, ...] = ()
+    tempos: tuple[TempoChange, ...] = ()
     seam: float = math.inf  # until the song gets to where it loops, or to its loop: a longer note is tied there
 
     @property

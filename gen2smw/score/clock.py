@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import accumulate, pairwise
+from itertools import groupby, pairwise
 from typing import NamedTuple
 
 import numpy as np
@@ -14,12 +14,11 @@ from gen2smw.instruments.instrument import Played
 from gen2smw.reading import vgm
 from gen2smw.reading.song import Song, is_struck
 from gen2smw.score.notation import QUARTER, SIXTEENTH
-from gen2smw.score.tempo import FRAME_SECONDS, count_sixteenths, share_in_tempo, time_sixteenths
-from gen2smw.score.tempo_changes import Tempo, find_tempos
+from gen2smw.score.tempo import count_sixteenths, share_in_tempo, time_sixteenths
+from gen2smw.score.tempo_changes import OTHER, Tempo, find_tempos
 
 EIGHTH = QUARTER // 2
 LIKELY = 0.5  # how well every tempo has to fit its notes if there are several
-MOSTLY = 0.85  # how much of a song has to keep to its tempo, if the rest isn't in any
 FEW = 64  # notes; almost any tempo fits fewer than these well enough
 
 
@@ -33,9 +32,10 @@ class Stretch(NamedTuple):
 
 @dataclass(frozen=True)
 class Clock:
-    """The song's tempos, first to last. If it changes them and loops, there's the first one again where it does."""
+    """The song's tempos, first to last. If it changes them and loops, the loop's come a second time after its end."""
 
     stretches: tuple[Stretch, ...]
+    frame: float  # how long the game's are, in seconds
     looped: int = 0  # how many ticks are looped, or 0 if the song ends
 
     @property
@@ -52,7 +52,7 @@ class Clock:
 
     def divide(self, played: Played) -> Iterator[tuple[Stretch, Played]]:
         """The sounds of every stretch that has any. The first ones of a stretch can start a bit sooner than others."""
-        begins = [-math.inf, *(stretch.seconds - FRAME_SECONDS / 2 for stretch in self.stretches[1:]), math.inf]
+        begins = [-math.inf, *(stretch.seconds - self.frame / 2 for stretch in self.stretches[1:]), math.inf]
         for stretch, (begin, end) in zip(self.stretches, pairwise(begins)):
             sounds = {channel: [(sound, number) for sound, number in same_channel
                                 if begin <= sound.start / vgm.RATE < end] for channel, same_channel in played.items()}
@@ -70,36 +70,118 @@ class Clock:
             seconds -= left * stretch.tick
         return ticks + seconds / stretch.tick
 
+    def seconds(self, start: int, count: int) -> np.ndarray:
+        """When each of the ticks from some tick on comes, in seconds after that one."""
+        ticks = np.arange(count)
+        seconds = ticks * self.stretch_at(start).tick
+        for before, after in pairwise(self.stretches):
+            if after.start > start:
+                seconds += np.maximum(ticks - (after.start - start), 0) * (after.tick - before.tick)
+        return seconds
+
 
 def find_clock(song: Song, played: Played) -> Clock:
-    """Find the song's tempo, or the ones that it changes between."""
-    starts = np.sort([sound.start for sounds in played.values() for sound, _ in sounds if is_struck(sound)]) / vgm.RATE
-    seconds = None if song.loop is None else song.seconds - song.loop
-    steady = _steady_clock(starts, seconds)
-    share = share_in_tempo(starts, steady.shortest_tick * SIXTEENTH) if steady else 0.0
-    if not song.loop and (share < 1 or len(starts) < FEW):
-        tempos = find_tempos(starts, None if seconds is None else starts[0] + seconds)
-        if len(tempos) > 1 and all(tempo.fit >= LIKELY for tempo in tempos):
-            return _changing_clock(tempos, loops=seconds is not None)
-    if share < MOSTLY:
-        raise ValueError("the beat can't be found: the notes don't fit one tempo clearly better than all others"
-                         + (", and it can't change in a song with an intro" if song.loop else ""))
-    return steady
+    """Find the song's tempo, or the ones that it changes between.
+
+    If it has none, it gets a steady one that suits it best. Every note is within a frame of some tick anyway.
+    """
+    frame = song.frame / vgm.RATE
+    starts = np.sort([sound.start for sounds in played.values() for sound, _ in sounds if is_struck(sound)]) / song.frame
+    length = None if song.loop is None else (song.seconds - song.loop) / frame
+    steady, share = _steady_clock(starts, length, frame)
+    if share == 1 and len(starts) >= FEW:
+        return steady
+    tempos, again = _tempos(starts, length, (song.loop or 0) / frame)
+    good = [tempo.sixteenth for tempo in tempos if tempo.fit >= LIKELY]
+    # A part without a beat isn't a reason to leave the song's tempo.
+    if len(tempos) < 2 or share and max(good) / min(good) < 1 + OTHER:
+        return steady
+    return _changing_clock(tempos, again, length, frame)
 
 
-def _steady_clock(starts: np.ndarray, seconds: float | None) -> Clock | None:
-    """The clock of a song that has one tempo, if any fits. `seconds` is how long the loop is, if there's one."""
-    if seconds is None:
-        return Clock((Stretch(0, 0.0, time_sixteenths(starts) / SIXTEENTH),))
-    looped = (count_sixteenths(starts, seconds) or 0) * SIXTEENTH
-    return Clock((Stretch(0, 0.0, seconds / looped),), looped) if looped else None
+def _steady_clock(starts: np.ndarray, length: float | None, frame: float) -> tuple[Clock, float]:
+    """The clock with one tempo that fits best, and how much of the song is in it. `length` is the loop's, in frames."""
+    if length is None:
+        sixteenth, is_clear, looped = time_sixteenths(starts), True, 0
+    else:
+        count, is_clear = count_sixteenths(starts, length)
+        sixteenth, looped = length / count, count * SIXTEENTH
+    share = share_in_tempo(starts, sixteenth) if is_clear else 0.0
+    return Clock((Stretch(0, 0.0, sixteenth * frame / SIXTEENTH),), frame, looped), share
 
 
-def _changing_clock(tempos: list[Tempo], loops: bool) -> Clock:
-    ends = [*accumulate(tempo.eighths * EIGHTH for tempo in tempos)]
-    stretches = [Stretch(start, tempo.start, tempo.sixteenth / SIXTEENTH)
-                 for start, tempo in zip([0, *ends], tempos)]
-    if not loops:
-        return Clock(tuple(stretches))
-    seconds = stretches[-1].seconds + (ends[-1] - stretches[-1].start) * stretches[-1].tick
-    return Clock((*stretches, Stretch(ends[-1], seconds, stretches[0].tick)), ends[-1])
+def _tempos(starts: np.ndarray, length: float | None, loop: float) -> tuple[list[Tempo], float]:
+    """The tempos that fit best, up to where a note of the loop comes again, and when that is the first time.
+
+    All times are in frames, also where the `loop` starts. How long a tempo lasts shows exactly how fast it is, so the
+    last one has to end on a note too. That one has to be on an eighth, and only the tempos show which notes are.
+    There are no tempos if the song can't be divided like that, or if its notes don't fit any.
+    """
+    if length is None:
+        return _steadied(find_tempos(starts, None)), 0.0
+    looped = starts[starts >= loop - 0.5]
+    again, tried = float(looped[0]), set()
+    while again not in tried:
+        tried.add(again)
+        tempos = _steadied(find_tempos(np.append(starts, looped[looped < again] + length), again + length))
+        on_eighth = [start for start in looped.tolist() if tempos and _off_eighth(start, tempos) <= 1]
+        if again in on_eighth:
+            return tempos, again
+        again = min(on_eighth, default=again)
+    return [], again
+
+
+def _steadied(tempos: list[Tempo]) -> list[Tempo]:
+    """The tempos, but where the notes don't fit any, the one before goes on. At the start, it's the one after that."""
+    good = [tempo.sixteenth for tempo in tempos if tempo.fit >= LIKELY]
+    if not good:
+        return []
+    usual, steadied = good[0], []
+    for fits, part in groupby(tempos, key=lambda tempo: tempo.fit >= LIKELY):
+        same = [*part]
+        if fits:
+            usual = same[-1].sixteenth
+            steadied += same
+        elif not same[-1].eighths:  # up to the end of the song
+            steadied.append(Tempo(same[0].start, usual, 0, 0.0))
+        else:
+            length = sum(2 * tempo.eighths * tempo.sixteenth for tempo in same)
+            eighths = max(round(length / (2 * usual)), 1)
+            steadied.append(Tempo(same[0].start, length / (2 * eighths), eighths, 0.0))
+    return steadied
+
+
+def _tempo_at(start: float, tempos: list[Tempo]) -> Tempo:
+    return next((tempo for tempo in reversed(tempos) if tempo.start <= start), tempos[0])
+
+
+def _off_eighth(start: float, tempos: list[Tempo]) -> float:
+    """How many frames a note is away from an eighth."""
+    tempo = _tempo_at(start, tempos)
+    eighths = (start - tempo.start) / (2 * tempo.sixteenth)
+    return abs(eighths - round(eighths)) * 2 * tempo.sixteenth
+
+
+def _stretches(tempos: list[Tempo], frame: float) -> Iterator[Stretch]:
+    start = 0
+    for tempo in tempos:
+        yield Stretch(start, tempo.start * frame, tempo.sixteenth * frame / SIXTEENTH)
+        start += tempo.eighths * EIGHTH
+
+
+def _changing_clock(tempos: list[Tempo], again: float, length: float | None, frame: float) -> Clock:
+    """The clock with these tempos. If the song loops, the last one ends where the note at `again` comes again.
+
+    All times but `frame` are in frames, as is the `length` of the loop.
+    """
+    stretches = [*_stretches(tempos, frame)]
+    if length is None:
+        return Clock(tuple(stretches), frame)
+    first = _tempo_at(again, tempos)
+    begin = stretches[tempos.index(first)]
+    loop = begin.start + EIGHTH * round((again - first.start) / (2 * first.sixteenth))
+    end = stretches[-1].start + tempos[-1].eighths * EIGHTH
+    looped = [Stretch(loop, again * frame, begin.tick), *(stretch for stretch in stretches if stretch.start > loop)]
+    later = [Stretch(start + turn * (end - loop), seconds + turn * length * frame, tick)
+             for turn in (1, 2) for start, seconds, tick in looped]
+    return Clock((*stretches, *later), frame, end - loop)

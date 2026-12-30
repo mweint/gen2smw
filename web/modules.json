@@ -4,5 +4,5 @@
   "instruments": ["brr", "volume", "envelope", "interpolation", "sample", "tuning", "slides", "tremolo", "instrument", "listen", "record", "split", "room", "carried", "changing", "strikes", "square", "make"],
   "score": ["notation", "placed_note", "combine", "crossings", "sections", "sort_notes", "volumes", "arrange", "tempo", "tempo_changes", "clock", "beat", "bars", "follow", "bends", "swells", "lengths", "write"],
   "loops": ["steps", "score_to_steps", "song_steps", "phrases", "repeats", "shortest", "growing", "folding"],
-  "song_file": ["codes", "labels", "pitches", "note_lengths", "paragraphs", "song_facts", "channel_state", "notes", "lines", "macros", "late_channels", "channels", "size", "song_file"]
+  "song_file": ["codes", "labels", "pitches", "note_lengths", "paragraphs", "song_facts", "by_tempo", "channel_state", "notes", "lines", "macros", "late_channels", "channels", "size", "song_file"]
 }

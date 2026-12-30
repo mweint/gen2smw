@@ -13,7 +13,7 @@ from gen2smw.reading import vgm
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.fm_notes import Note, midi
 from gen2smw.reading.song import Sound
-from gen2smw.score.beat import FRAME_SECONDS
+from gen2smw.score.clock import Clock
 from gen2smw.score.follow import Written, follow
 from gen2smw.score.notation import LONGEST_WAIT, SETTLE, SIXTY_FOURTH, Event, Slide, VibratoChange
 from gen2smw.score.placed_note import Bend, PlacedNote
@@ -28,30 +28,33 @@ class _SharedBend:
     indexes: list[int]  # of the notes
 
 
-def pitch_and_bend(sound: Sound, instrument: Instrument, tuning: float, tick: float,
+def pitch_and_bend(sound: Sound, instrument: Instrument, tuning: float, clock: Clock, start: int,
                    room: float) -> tuple[float, Bend | None]:
-    """The pitch a sound starts at, and how it bends in the `room` ticks that it has."""
-    times, pitches = _hit_pitches(sound) if isinstance(sound, Hit) else _heard_pitches(sound, instrument, tuning)
+    """The pitch of a sound that starts on some tick, and how it bends in the `room` ticks that it has."""
+    if isinstance(sound, Hit):
+        times, pitches = _hit_pitches(sound)
+    else:
+        times, pitches = _heard_pitches(sound, instrument, tuning, clock.frame)
     if np.ptp(pitches) <= PITCH_TOLERANCE:
         return min(pitches, key=lambda pitch: abs(pitch - round(pitch))), None
-    length = min(room, math.ceil((sound.end - sound.start) / vgm.RATE / tick))
-    offsets = np.linspace(-FRAME_SECONDS, FRAME_SECONDS, 9)  # up to a frame early or late
+    length = min(room, math.ceil(clock.ticks(start, (sound.end - sound.start) / vgm.RATE)))
+    offsets = np.linspace(-clock.frame, clock.frame, 9)  # up to a frame early or late
     if isinstance(sound, Hit):
         # AddmusicK plays a change a tick late. You hear that if a drum goes far at once, so it can't be later.
         offsets = offsets[offsets >= 0]
-    seconds = np.arange(length) * tick + offsets[:, None]
+    seconds = clock.seconds(start, length) + offsets[:, None]
     paths = np.array(pitches)[np.searchsorted(times, seconds, "right").clip(1) - 1]
     on_time = paths[np.flatnonzero(offsets == 0)[0]]
     return pitches[0], Bend(on_time, paths.min(axis=0) - PITCH_TOLERANCE, paths.max(axis=0) + PITCH_TOLERANCE)
 
 
-def vibratos(sound: Sound, instrument: Instrument, tuning: float,
-             tick: float) -> tuple[VibratoChange | None, tuple[VibratoChange, ...]]:
+def vibratos(sound: Sound, instrument: Instrument, tuning: float, clock: Clock,
+             start: int) -> tuple[VibratoChange | None, tuple[VibratoChange, ...]]:
     """The vibrato that a sound waits for, if it isn't its instrument's, and those that come after the first."""
     if isinstance(sound, Hit):
         return None, ()
-    until = _heard_until(sound, instrument, tuning)
-    ticks = {_on_64th((time - sound.start) / vgm.RATE / tick): vibrato
+    until = _heard_until(sound, instrument, tuning, clock.frame)
+    ticks = {_on_64th(clock.ticks(start, (time - sound.start) / vgm.RATE)): vibrato
              for time, vibrato in sound.later_vibratos if time < until}
     changes = [VibratoChange(at, vibrato.hz, vibrato.cents) if vibrato else VibratoChange(at, 0, 0)
                for at, vibrato in ticks.items()]
@@ -64,20 +67,21 @@ def _on_64th(ticks: float) -> int:
     return round(ticks / SIXTY_FOURTH) * SIXTY_FOURTH
 
 
-def _heard_until(note: Note, instrument: Instrument, tuning: float) -> float:
-    """When a change of a note's pitch isn't heard anymore, in log steps."""
+def _heard_until(note: Note, instrument: Instrument, tuning: float, frame: float) -> float:
+    """When a change of a note's pitch isn't heard anymore, in log steps. `frame` is in seconds."""
     # The sound can be gone, and the game may set the next note's pitch a frame early.
     gone = note.start + instrument.lasts(midi(note.hz) - tuning) * vgm.RATE
-    return min(note.end - vgm.FRAME, gone)
+    return min(note.end - frame * vgm.RATE, gone)
 
 
-def _heard_pitches(note: Note, instrument: Instrument, tuning: float) -> tuple[np.ndarray, list[float]]:
+def _heard_pitches(note: Note, instrument: Instrument, tuning: float,
+                   frame: float) -> tuple[np.ndarray, list[float]]:
     """When a note goes to each pitch, in seconds after its start, and the pitches in semitones.
 
     With vibrato, that's the middle of it.
     """
     center = instrument.vibrato.center / 100 if instrument.vibrato else 0
-    until = _heard_until(note, instrument, tuning)
+    until = _heard_until(note, instrument, tuning, frame)
     heard = [(time, hz) for time, hz in note.pitches if time == note.start or time < until]
     times = (np.array([time for time, _ in heard]) - note.start) / vgm.RATE
     return times, [_middle(midi(hz) - tuning, center) for _, hz in heard]

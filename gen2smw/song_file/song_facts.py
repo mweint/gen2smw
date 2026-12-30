@@ -10,8 +10,8 @@ from gen2smw.instruments.instrument import Instrument, sample_names
 from gen2smw.loops.steps import Loop, Parts, Step, events_in, instruments_in, split_at
 from gen2smw.reading.vibrato import Vibrato
 from gen2smw.reading.ym2612 import Speakers
-from gen2smw.score.notation import Event, Score, VibratoChange, tick_seconds
-from gen2smw.song_file.codes import instrument_codes
+from gen2smw.score.notation import LONGEST_WAIT, Event, Score, VibratoChange, tick_seconds
+from gen2smw.song_file.codes import instrument_codes, pan, slide_command
 from gen2smw.song_file.labels import number_phrases
 from gen2smw.song_file.paragraphs import paragraphs
 from gen2smw.song_file.pitches import WrittenPitch, written_pitches
@@ -30,7 +30,8 @@ class Preset(NamedTuple):
     """What a channel is set to play with."""
 
     instrument: int
-    vibrato: str  # the command for it, which is another one for a slide or in another tempo
+    vibrato: str  # the command for it, which is another one for a slide
+    is_whole: bool = True  # whether everything else is still as the instrument's name sets it
 
 
 class Manner(NamedTuple):
@@ -57,6 +58,9 @@ class SongFacts:
         self.bar, self.beat, self.loop = score.bar, score.beat, score.loop  # ticks
         self.channels = channels
         self.instruments = instruments
+        # The ones that are only another name for the same instrument in another tempo end in that.
+        self.tempo_endings = [ending for name, tempo in zip(names, score.instrument_tempos)
+                              if name.endswith(ending := f"T{tempo}")]
         self.names = [name + SIDES[instrument.speakers] for name, instrument in zip(names, instruments)]
         samples = sample_names(instruments, names)
         self.samples = [*dict.fromkeys(samples)]
@@ -69,18 +73,18 @@ class SongFacts:
         loop = score.end if score.loop is None else score.loop
         self.intro_paragraphs, self.loop_paragraphs = paragraphs(score, 0, loop), paragraphs(score, loop, score.end)
 
-        self._tempo = score.tempo
+        self._ticks = [score.tick_of(number) for number in range(len(instruments))]  # in seconds
         self._bent = {event.instrument for event in self.events if event.slides and not event.slides_far}
         self.vibratos = self._usual_vibratos()  # that the instruments' names set
         self.have_vibrato = {event.instrument for event in self.events
                              if {VIBRATO_OFF} != {self.vibratos[event.instrument], self.preset_of(event).vibrato,
-                                                  *self.vibrato_changes(event)}}
+                                                  *self.vibrato_changes(event).values()}}
         self.fractions = self._usual_fractions()  # that the instruments' names set
         self.instruments_before = self._instruments_before()  # what one of those sets stays until another sets its own
         self.set_fraction = {number for number, before in enumerate(self.instruments_before)
                              if any(self.fractions[other] for other in (number, *before))}
-        self.codes = [instrument_codes(instrument, score.tick) for instrument in instruments]
-        self.tremolos = [_tremolo_command(instrument, score.tick) for instrument in instruments]
+        self.codes = [*map(instrument_codes, instruments, self._ticks)]
+        self.tremolos = [*map(tremolo_command, instruments, self._ticks)]
         self.set_by_channel = self._instruments_set_by_channel()
         self.presets_before: dict[Parts, set[Preset | None]] = {}  # what can be set when a loop with this body starts
         self.volumes_before: dict[Parts, set[int | None]] = {}
@@ -105,35 +109,71 @@ class SongFacts:
         """What has to be set for a note: its instrument and vibrato."""
         instrument = self.instruments[event.instrument]
         if event.vibrato:
-            return Preset(event.instrument, _vibrato_command(event.vibrato, event.vibrato.at, self._tick_in(event.tempo)))
+            return Preset(event.instrument, vibrato_command(event.vibrato, event.vibrato.at,
+                                                           self._ticks[event.instrument]))
         # AddmusicK plays a slide's $EE too early while vibrato is on.
         is_off = event.slides_far if not event.vibrato_changes else not instrument.vibrato
-        return Preset(event.instrument, VIBRATO_OFF if is_off else self._own_vibrato(event.instrument, event.tempo))
+        return Preset(event.instrument, VIBRATO_OFF if is_off else self._own_vibrato(event.instrument))
 
     def preset_after(self, event: Event) -> Preset:
         """What is still set after a note."""
         preset = self.preset_of(event)
-        changes = self.vibrato_changes(event)
-        return preset._replace(vibrato=changes[-1]) if changes else preset
+        *_, vibrato = [preset.vibrato, *self.vibrato_changes(event).values()]
+        return Preset(event.instrument, vibrato, is_whole=not self._other_changes(event))
 
-    def vibrato_changes(self, event: Event) -> list[str]:
-        """The commands for the changes of its vibrato within a note."""
-        tick = self._tick_in(event.tempo)
+    def commands_within(self, event: Event) -> dict[int, list[str]]:
+        """What changes in a note while it's held besides its pitch, by the ticks into it."""
+        commands = {at: [command] for at, command in self.vibrato_changes(event).items()}
+        for at, others in self._other_changes(event).items():
+            commands.setdefault(at, []).extend(others)
+        for side in event.sides:
+            commands.setdefault(side.at, []).append(pan(side.speakers))
+        for swell in event.swells:
+            command = f"$E8${swell.ticks:02X}${swell.volume:02X}" if swell.ticks else f"v{swell.volume}"
+            commands.setdefault(swell.at, []).append(command)
+        return commands
+
+    def vibrato_changes(self, event: Event) -> dict[int, str]:
+        """The commands for the changes of its vibrato within a note, and for the same one in another tempo."""
+        tick, vibrato = self._ticks[event.instrument], event.vibrato or self.instruments[event.instrument].vibrato
         # AddmusicK counts how long a vibrato waits only once for each note. With another number, it waits again.
         wait = event.vibrato.at if event.vibrato else self.instruments[event.instrument].wait(tick)
-        return [VIBRATO_OFF if not change.cents and event.slides_far else _vibrato_command(change, wait, tick)
-                for change in event.vibrato_changes]
+        if self.preset_of(event).vibrato in (VIBRATO_OFF, VIBRATO_STILL):
+            vibrato = None
+        changes = {change.at: change for change in event.vibrato_changes}
+        ticks = _ticks_within(event)
+        commands = {}
+        for at in sorted(changes.keys() | ticks.keys()):
+            vibrato = changes.get(at, vibrato)
+            wait, tick = _wait_in(wait, at, tick, ticks.get(at, tick)), ticks.get(at, tick)
+            if vibrato:
+                is_off = not vibrato.cents and event.slides_far
+                commands[at] = VIBRATO_OFF if is_off else vibrato_command(vibrato, wait, tick)
+        return commands
 
-    def _own_vibrato(self, number: int, tempo: int | None) -> str:
+    def _other_changes(self, event: Event) -> dict[int, list[str]]:
+        """The commands that go on with a note's tremolo and the slides of its volume in another tempo."""
+        instrument, tick = self.instruments[event.instrument], self._ticks[event.instrument]
+        wait = _tremolo_wait(instrument, tick)
+        commands: dict[int, list[str]] = {}
+        seconds = before = 0
+        for at, new_tick in _ticks_within(event).items():
+            seconds += (at - before) * tick
+            wait, tick, before = _wait_in(wait, at, tick, new_tick), new_tick, at
+            if instrument.tremolo:
+                commands.setdefault(at, []).append(tremolo_command(instrument, tick, wait))
+            for slide in instrument.slides[1:]:
+                if slide.start <= seconds < slide.start + slide.seconds - tick:
+                    left = slide._replace(seconds=slide.start + slide.seconds - seconds)
+                    commands.setdefault(at, []).append(slide_command(instrument, left, tick))
+        return commands
+
+    def _own_vibrato(self, number: int) -> str:
         """The command that turns an instrument's vibrato on, or off if it has none."""
-        instrument, tick = self.instruments[number], self._tick_in(tempo)
+        instrument, tick = self.instruments[number], self._ticks[number]
         if instrument.vibrato:
-            return _vibrato_command(instrument.vibrato, instrument.wait(tick), tick)
+            return vibrato_command(instrument.vibrato, instrument.wait(tick), tick)
         return VIBRATO_STILL if number in self._bent else VIBRATO_OFF
-
-    def _tick_in(self, tempo: int | None) -> float:
-        """How long one is in some tempo, or in the song's first one, in seconds."""
-        return tick_seconds(self._tempo if tempo is None else tempo)
 
     def intro_and_loop(self, parts: Parts) -> tuple[Parts, Parts]:
         """What a channel plays before the / and after it. A song that ends is all intro."""
@@ -160,21 +200,15 @@ class SongFacts:
         return after_intro if after_intro == self.preset_after(events_in(parts)[-1]) else None
 
     def _usual_vibratos(self) -> list[str]:
-        """Each instrument's own vibrato, or another one that most of its notes wait for.
-
-        If the song changes its tempo, it's the command for the one that most of its notes are in.
-        """
+        """Each instrument's own vibrato, or another one that most of its notes wait for."""
         waited_for: list[Counter[str]] = [Counter() for _ in self.instruments]
-        tempos: list[Counter[int | None]] = [Counter() for _ in self.instruments]
         for event in self.events:
             waited_for[event.instrument][self.preset_of(event).vibrato] += bool(event.vibrato)
-            tempos[event.instrument][event.tempo] += event.tempo is not None
         notes = Counter(event.instrument for event in self.events)
         usual = []
-        for number, (commands, in_tempos) in enumerate(zip(waited_for, tempos)):
+        for number, commands in enumerate(waited_for):
             command, times = commands.most_common(1)[0] if commands else ("", 0)
-            tempo = in_tempos.most_common(1)[0][0] if in_tempos else None
-            usual.append(command if 2 * times > notes[number] else self._own_vibrato(number, tempo))
+            usual.append(command if 2 * times > notes[number] else self._own_vibrato(number))
         return usual
 
     def _usual_fractions(self) -> list[int]:
@@ -239,7 +273,7 @@ def _instrument_lines(instruments: list[Instrument], samples: list[str]) -> list
     return lines
 
 
-def _vibrato_command(vibrato: Vibrato | VibratoChange, wait: int, tick: float) -> str:
+def vibrato_command(vibrato: Vibrato | VibratoChange, wait: int, tick: float) -> str:
     """The command for a vibrato that starts after so many ticks. If it has no depth, it only lets $EE bend a note."""
     if not vibrato.cents:
         return f"$DE${wait:02X}$00$01"
@@ -249,9 +283,31 @@ def _vibrato_command(vibrato: Vibrato | VibratoChange, wait: int, tick: float) -
     return f"$DE${wait:02X}${speed:02X}${depth:02X}"
 
 
-def _tremolo_command(instrument: Instrument, tick: float) -> str:
-    """The command that turns an instrument's tremolo on, or off if it has none."""
+def tremolo_command(instrument: Instrument, tick: float, wait: int | None = None) -> str:
+    """The command that turns an instrument's tremolo on, or off if it has none.
+
+    It starts after so many ticks, or as many as it takes from the start of a note.
+    """
     if not instrument.tremolo:
         return TREMOLO_OFF
-    hz, depth, wait = instrument.tremolo
-    return f"$E5${round(wait / tick) + EARLY:02X}${round(256 * hz * tick):02X}${depth:02X}"
+    hz, depth, _ = instrument.tremolo
+    wait = _tremolo_wait(instrument, tick) if wait is None else wait
+    return f"$E5${wait:02X}${round(256 * hz * tick):02X}${depth:02X}"
+
+
+def _tremolo_wait(instrument: Instrument, tick: float) -> int:
+    """How many ticks it is from the start of a note to the tremolo."""
+    return round(instrument.tremolo.wait / tick) + EARLY if instrument.tremolo else 0
+
+
+def _wait_in(wait: int, at: int, tick: float, new_tick: float) -> int:
+    """How many ticks something waits in a note if a tick lasts longer or shorter from some time on.
+
+    What has already started has to keep its number, or AddmusicK waits again.
+    """
+    return min(at + round((wait - at) * tick / new_tick), LONGEST_WAIT) if at < wait else wait
+
+
+def _ticks_within(event: Event) -> dict[int, float]:
+    """How long a tick is from each change of the tempo within a note on, by the ticks into it."""
+    return {change.tick: tick_seconds(change.tempo) for change in event.tempos}

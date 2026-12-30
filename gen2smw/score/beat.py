@@ -2,51 +2,79 @@
 
 The game rounds every start and end to a video frame, and its clock drifts by up to a frame, so the same bar
 comes out a little different each time. Times that are less than a frame apart are the same here. Anything
-more is music, and stays.
+more is music, and stays. Where the game doesn't keep to a tempo there's no beat to look for, so the notes only
+go to the closest place.
+
+All times here are in the game's frames.
 """
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple
 
 import numpy as np
 
 from gen2smw.instruments.instrument import Played
-from gen2smw.reading import vgm
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.song import Sound, is_struck
 from gen2smw.score.notation import SIXTEENTH, THIRTY_SECOND
+from gen2smw.score.tempo import are_in_tempo
 
-FRAME_SECONDS = vgm.FRAME / vgm.RATE
 AROUND = 24 * SIXTEENTH  # how many ticks before and after a note show where the beat is
 OFFSETS = 0, 6, 3, 9, 2, 10, 1, 5, 7, 11, 4, 8  # ticks after a sixteenth, plainest first
 TRIPLET_OFFSETS = 0, 4, 8, 6, 3, 9, 2, 10, 1, 5, 7, 11  # the same in a triplet, where thirds are plain too
 TRIPLETS = 8, 16, 32  # ticks per sixteenth, eighth and quarter of one
 TRIPLET_GROUPS = (8, 3), (16, 3), (16, 6)  # ticks per note, and how many are looked at together
-TOO_FAR = 1.0  # what it costs to move a note by more than a frame: enough to only do it if nothing else fits
+TOO_FAR = 60.0  # what it costs to move a note by more than a frame: enough to only do it if nothing else fits
 
 
 class _Placement(NamedTuple):
     """Ticks for the first few notes of a channel."""
 
-    cost: float  # seconds that the notes are moved, plus a frame for every offset that is plainer
+    cost: float  # frames that the notes are moved, and one more for every offset that is plainer
     ticks: list[int]
 
 
-def place_sounds(played: Played, tick: float) -> dict[int, list[int]]:
-    """The ticks that the sounds of each channel start on."""
+class _Beat(NamedTuple):
+    """What shows where the beat is around a note, and whether it's in a triplet."""
+
+    tick: float
+    grid: float  # how far apart the notes usually are: sixteenths, or 32nds if many of those are used
+    starts: np.ndarray  # when all notes start
+    in_tempo: np.ndarray  # when those start that are in the tempo
+
+
+def place_sounds(played: Played, tick: float, frame: int, limits: dict[int, float]) -> dict[int, list[int]]:
+    """The ticks that the sounds of each channel start on. A frame is so many log steps.
+
+    `limits` has the tick that a channel's sounds have to come before, if there's anything after them.
+    """
     sounds = [sound for same_channel in played.values() for sound, _ in same_channel if is_struck(sound)]
-    grid = _grid(_start_seconds(sounds), tick)
-    delays = _usual_delays(sounds, grid)
-    delay_of = {sound: delays.get(_drum(sound), 0.0) for same_channel in played.values() for sound, _ in same_channel}
-    starts = {channel: np.array([sound.start / vgm.RATE - delay_of[sound] for sound, _ in same_channel])
-              for channel, same_channel in played.items()}
-    all_starts = np.array([sound.start / vgm.RATE - delay_of[sound] for sound in sounds])
-    return {channel: _place(channel_starts, all_starts, tick, grid) for channel, channel_starts in starts.items()}
+    fits = _are_in_tempo(sounds, tick, frame)
+    in_tempo = [sound for sound, is_in_tempo in zip(sounds, fits) if is_in_tempo]
+    grid = _grid(_starts(in_tempo, frame), tick)
+    delays = _usual_delays(in_tempo, grid, frame)
+
+    def on_time(some: list[Sound]) -> np.ndarray:
+        return np.array([sound.start / frame - delays.get(_drum(sound), 0.0) for sound in some])
+
+    beat = _Beat(tick, grid, on_time(sounds), on_time(in_tempo))
+    return {channel: _place(on_time([sound for sound, _ in same_channel]), beat, limits.get(channel, math.inf))
+            for channel, same_channel in played.items()}
 
 
-def _start_seconds(sounds: list[Sound]) -> np.ndarray:
-    return np.array([sound.start for sound in sounds]) / vgm.RATE
+def _starts(sounds: list[Sound], frame: int) -> np.ndarray:
+    return np.array([sound.start for sound in sounds]) / frame
+
+
+def _are_in_tempo(sounds: list[Sound], tick: float, frame: int) -> np.ndarray:
+    """Whether each sound is in a part of the song that keeps to the tempo."""
+    starts = _starts(sounds, frame)
+    order = starts.argsort()
+    fits = np.empty(len(sounds), bool)
+    fits[order] = are_in_tempo(starts[order], tick * SIXTEENTH)
+    return fits
 
 
 def _drum(sound: Sound) -> int | None:
@@ -55,13 +83,13 @@ def _drum(sound: Sound) -> int | None:
 
 
 def _grid(starts: np.ndarray, tick: float) -> float:
-    """How far apart the places are that show where the beat is, in seconds: sixteenths, or 32nds if many are used."""
+    """How far apart the places are that show where the beat is: sixteenths, or 32nds if many are used."""
     return tick * max((SIXTEENTH, THIRTY_SECOND), key=lambda length: _evenness(starts, tick * length))
 
 
 def _evenness(starts: np.ndarray, step: float) -> float:
     """1 if all notes are equally late after a multiple of the step, 0 if they are anywhere."""
-    return float(abs(np.exp(2j * np.pi * starts / step).mean()))
+    return float(abs(np.exp(2j * np.pi * starts / step).mean())) if len(starts) else 0.0
 
 
 def _off_grid(starts: np.ndarray, grid: float) -> np.ndarray:
@@ -69,44 +97,44 @@ def _off_grid(starts: np.ndarray, grid: float) -> np.ndarray:
     return starts / grid - np.round(starts / grid)
 
 
-def _usual_delays(sounds: list[Sound], grid: float) -> dict[int | None, float]:
-    """How long after the beat notes and each drum usually start, in seconds.
+def _usual_delays(sounds: list[Sound], grid: float, frame: int) -> dict[int | None, float]:
+    """How long after the beat notes and each drum usually start.
 
     Drums start a little sooner than notes. One may differ from the others by a frame; more is music.
     """
     by_drum: dict[int | None, list[Sound]] = {}
     for sound in sounds:
         by_drum.setdefault(_drum(sound), []).append(sound)
-    delays = {drum: _usual_delay(same, grid) for drum, same in by_drum.items()}
+    delays = {drum: _usual_delay(same, grid, frame) for drum, same in by_drum.items()}
     hits = [sound for sound in sounds if isinstance(sound, Hit)]
     if hits:
-        usual = _usual_delay(hits, grid)
+        usual = _usual_delay(hits, grid, frame)
         for drum in delays.keys() - {None}:
-            delays[drum] = min(max(delays[drum], usual - FRAME_SECONDS), usual + FRAME_SECONDS)
+            delays[drum] = min(max(delays[drum], usual - 1), usual + 1)
     return delays
 
 
-def _usual_delay(sounds: list[Sound], grid: float) -> float:
-    return float(np.median(_off_grid(_start_seconds(sounds), grid))) * grid
+def _usual_delay(sounds: list[Sound], grid: float, frame: int) -> float:
+    return float(np.median(_off_grid(_starts(sounds, frame), grid))) * grid
 
 
-def _place(starts: np.ndarray, all_starts: np.ndarray, tick: float, grid: float) -> list[int]:
-    """Put each note of a channel on the plainest tick within a frame, all at once.
+def _place(starts: np.ndarray, beat: _Beat, limit: float) -> list[int]:
+    """Put each note of a channel on the plainest tick within a frame, all at once, and before the `limit`.
 
-    One by one, a hit just before the beat would take the beat from the next. `all_starts` is when the notes
-    of all channels start: they show where the beat is around a note, and whether it's in a triplet.
+    One by one, a hit just before the beat would take the beat from the next.
     """
-    thirds = _near_thirds(all_starts, tick)
-    on_time = starts - np.array([_drift(start, all_starts, AROUND * tick, grid) for start in starts])
+    tick = beat.tick
+    thirds = _near_thirds(beat.starts, tick)
+    on_time = starts - np.array([_drift(start, beat) for start in starts])
     best = {-1: _Placement(0.0, [])}  # for each tick that the last note can be on
     for start, moved, is_in_triplets in zip(starts, on_time, _in_triplets(on_time, tick)):
         offsets = TRIPLET_OFFSETS if is_in_triplets or _in_triplet(start, thirds, tick) else OFFSETS
-        best = _place_next(best, moved, offsets, tick)
+        best = _place_next(best, moved, offsets, tick, limit)
     return min(best.values()).ticks
 
 
-def _place_next(best: dict[int, _Placement], start: float, offsets: tuple[int, ...],
-                tick: float) -> dict[int, _Placement]:
+def _place_next(best: dict[int, _Placement], start: float, offsets: tuple[int, ...], tick: float,
+                limit: float) -> dict[int, _Placement]:
     """Add a note to the best placement before each tick that it can be on."""
     placements = {}
     sixteenth = int(start / (tick * SIXTEENTH))
@@ -114,17 +142,17 @@ def _place_next(best: dict[int, _Placement], start: float, offsets: tuple[int, .
         for near in (sixteenth - 1, sixteenth, sixteenth + 1):
             at = max(near, 0) * SIXTEENTH + offset
             before = min((placement for last, placement in best.items() if last < at), default=None)
-            if before is not None:
+            if before is not None and at < limit:
                 miss = abs(start - at * tick)
-                cost = before.cost + miss + rank * FRAME_SECONDS + TOO_FAR * (miss > FRAME_SECONDS)
+                cost = before.cost + miss + rank + TOO_FAR * (miss > 1)
                 placements[at] = _Placement(cost, [*before.ticks, at])
     return placements
 
 
-def _drift(start: float, all_starts: np.ndarray, around: float, grid: float) -> float:
-    """How late the notes are that start within so many seconds of this one."""
-    near = all_starts[abs(all_starts - start) <= around]
-    return np.median(_off_grid(near, grid)) * grid
+def _drift(start: float, beat: _Beat) -> float:
+    """How late the notes are that start around this one, if there's a beat there."""
+    near = beat.in_tempo[abs(beat.in_tempo - start) <= AROUND * beat.tick]
+    return np.median(_off_grid(near, beat.grid)) * beat.grid if len(near) else 0.0
 
 
 def _in_triplets(starts: np.ndarray, tick: float) -> np.ndarray:
@@ -143,7 +171,7 @@ def _are_triplets(starts: np.ndarray, length: int, tick: float) -> bool:
     misses = abs(starts - places * tick)
     misses_of_32nds = abs(_off_grid(starts, THIRTY_SECOND * tick)) * THIRTY_SECOND * tick
     has_thirds = np.count_nonzero(places % SIXTEENTH) >= 2
-    return bool(has_thirds and misses.max() <= FRAME_SECONDS and misses.sum() < misses_of_32nds.sum())
+    return bool(has_thirds and misses.max() <= 1 and misses.sum() < misses_of_32nds.sum())
 
 
 def _near_thirds(starts: np.ndarray, tick: float) -> np.ndarray:

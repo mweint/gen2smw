@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -62,36 +63,51 @@ class SideChange:
     speakers: Speakers
 
 
-def ticks_to_settle(slides: tuple[Slide, ...], changes: tuple[VibratoChange, ...] = ()) -> int:
+def ticks_to_settle(slides: tuple[Slide, ...], ties: Iterable[int] = ()) -> int:
     """The fewest ticks from the last of a note's slides to the next command, or to the end of the note.
 
     AddmusicK reads a $DD while its tie plays, but not on the first tick, nor while the slide before still goes on.
-    If the tie ends before that, AddmusicK crashes.
+    If the tie ends before that, AddmusicK crashes. `ties` has the ticks where the note has other commands.
     """
     late = 0
     for slide, after in pairwise(slides):
-        late = ticks_late(slide, late, after.at, changes)
+        late = ticks_late(slide, late, after.at, ties)
     return SETTLE + late
 
 
-def ticks_late(before: Slide, late: int, at: int, changes: tuple[VibratoChange, ...] = ()) -> int:
+def ticks_late(before: Slide, late: int, at: int, ties: Iterable[int] = ()) -> int:
     """How late AddmusicK reads a slide that comes `at` some tick, if it was `late` for the one before.
 
     A slide stands still on the first tick of every tie, so it takes a tick longer for each one that starts before
     it's over.
     """
     ticks, over = at - before.at, 1 + late + max(before.ticks, before.early)
-    ties = {*range(LONGEST_NOTE, ticks, LONGEST_NOTE), ticks, *(change.at - before.at for change in changes)}
+    ties = {*range(LONGEST_NOTE, ticks, LONGEST_NOTE), ticks, *(tie - before.at for tie in ties)}
     for tie in sorted(tie for tie in ties if 0 < tie <= ticks):
         over += tie < over
     return max(over - ticks - 1, 0)
+
+
+def next_free_tick(at: int, slides: tuple[Slide, ...], ties: tuple[int, ...] = ()) -> int:
+    """The first tick from `at` on where a note can have another command, so that AddmusicK still reads its slides.
+
+    `ties` has the ticks of the others. There's always room where a slide starts, and after the last one.
+    """
+    settled = slides[-1].at + ticks_to_settle(slides, ties) if slides else 0
+    return next((tick for tick in range(at, settled) if _reads_slides(slides, (*ties, tick))), max(at, settled))
+
+
+def _reads_slides(slides: tuple[Slide, ...], ties: tuple[int, ...]) -> bool:
+    return not any(slide.at < tick < slide.at + ticks_to_settle(slides[:number], ties)
+                   for number, slide in enumerate(slides, 1) if slide.has_command
+                   for tick in (*ties, *(after.at for after in slides[number:])))
 
 
 @dataclass(frozen=True, order=True)
 class TempoChange:
     """AddmusicK's t in the middle of a song."""
 
-    tick: int
+    tick: int  # of the song, or how many ticks into a note
     tempo: int
 
 
@@ -113,7 +129,7 @@ class Event:
     lowered: bool = False  # whether it's in a channel where its instrument bends down
     vibrato: VibratoChange | None = None  # one that it waits for, instead of its instrument's
     vibrato_changes: tuple[VibratoChange, ...] = ()  # after its first vibrato has started
-    tempo: int | None = None  # that it's played in, if it has vibrato and the song changes its tempo
+    tempos: tuple[TempoChange, ...] = ()  # that start while it's held, if anything in it counts ticks
     volume: int | None = None  # AddmusicK's v at the start, if not all notes of its instrument have the same
     swells: tuple[Swell, ...] = ()
     sides: tuple[SideChange, ...] = ()
@@ -151,6 +167,7 @@ class Score:
     skips: tuple[range, ...] = ()
     loop: int | None = 0  # the tick it loops back to, or None if it ends
     tempo_changes: tuple[TempoChange, ...] = ()
+    instrument_tempos: tuple[int, ...] = ()  # the one that each instrument is for, if the song changes its tempo
 
     @property
     def end(self) -> int:
@@ -167,8 +184,12 @@ class Score:
         """How long it takes to get to a tick."""
         changes = [TempoChange(0, self.tempo), *(change for change in self.tempo_changes if change.tick < tick)]
         ends = [*(change.tick for change in changes[1:]), tick]
-        return sum((end - change.tick - sum(len(skip) for skip in self.skips if change.tick <= skip.start < end))
-                   * tick_seconds(change.tempo) for change, end in zip(changes, ends))
+        return sum(self.ticks_between(change.tick, end) * tick_seconds(change.tempo)
+                   for change, end in zip(changes, ends))
+
+    def ticks_between(self, start: int, end: int) -> int:
+        """How many ticks are played from one to another, without the ones that are left out."""
+        return end - start - sum(len(skip) for skip in self.skips if start <= skip.start < end)
 
     def tempo_at(self, tick: int) -> int:
         return next((change.tempo for change in reversed(self.tempo_changes) if change.tick <= tick), self.tempo)
@@ -177,3 +198,7 @@ class Score:
     def tick(self) -> float:
         """In seconds, in the first tempo."""
         return tick_seconds(self.tempo)
+
+    def tick_of(self, instrument: int) -> float:
+        """In seconds, in the tempo that an instrument is for."""
+        return tick_seconds(self.instrument_tempos[instrument]) if self.instrument_tempos else self.tick

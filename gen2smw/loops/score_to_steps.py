@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import math
+from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import replace
 from itertools import accumulate
 from typing import NamedTuple
 
 from gen2smw.loops.steps import Hold, Step
-from gen2smw.score.notation import SIXTEENTH, Event, Score, TempoChange
+from gen2smw.score.lengths import key_off
+from gen2smw.score.notation import SIXTEENTH, Event, Score, TempoChange, next_free_tick
 
 
 class _Section(NamedTuple):
@@ -24,29 +27,76 @@ class _Section(NamedTuple):
     held: int = 0  # for how many ticks, if this is the loop
 
 
+class _Place(NamedTuple):
+    """Where a channel can have a change of the tempo."""
+
+    cost: float  # 0 between two steps, a bit more in a rest, and the most in a note that would sound longer
+    channel: int
+    step: int  # the number of the one that it comes before, or in
+    ticks: int  # how far into that
+
+
 def score_to_steps(score: Score) -> list[list[Step]]:
     """The notes and rests of every channel. If there's an intro, it's apart from the loop, so no phrase is in both."""
-    channels = [_section_steps(section, score) for events in score.channels.values()
-                for section in _sections(score, events)]
-    return _with_tempos(channels, score.tempo_changes) if score.tempo_changes else channels
+    by_channel = [_sections(score, events) for events in score.channels.values()]
+    # All channels go through the intro, and then all through the loop.
+    by_section = [_with_tempos([_section_steps(section, score) for section in sections], sections[0].ticks, score)
+                  for sections in zip(*by_channel)]
+    return [steps for sections in zip(*by_section) for steps in sections]
 
 
-def _with_tempos(channels: list[list[Step]], changes: tuple[TempoChange, ...]) -> list[list[Step]]:
-    """The channels of a song without an intro, with its changes of the tempo.
+def _with_tempos(channels: list[list[Step]], during: range, score: Score) -> list[list[Step]]:
+    """What the channels play in some ticks, with the changes of the song's tempo.
 
-    Each comes before a note or a rest, in the first channel that has one there. If one channel can have all of them, it
-    does.
+    A change comes before a note or a rest, in the first channel that has one there. If one channel can have all of
+    them, it does. If none has one there, the change is in a rest, or in a note that sounds as long as before with it.
     """
-    starts = [[*accumulate((step.ticks for step in steps), initial=0)][:-1] for steps in channels]
-    able = [{number for number, in_channel in enumerate(starts) if change.tick in in_channel} for change in changes]
-    able_to_all = set.intersection(*able)
+    changes = [change for change in score.tempo_changes if change.tick in during]
+    places = [[_place(change, number, steps, during.start, score) for number, steps in enumerate(channels)]
+              for change in changes]
+    able_to_all = [number for number in range(len(channels)) if all(able[number].cost == 0 for able in places)]
     out = [list(steps) for steps in channels]
-    for change, numbers in zip(reversed(changes), reversed(able)):
-        if not numbers:
-            raise ValueError("the tempo changes while every channel holds a note, which isn't supported")
-        number = min(able_to_all or numbers)
-        out[number].insert(starts[number].index(change.tick), Step(0, None, 1, 1, tempo=change.tempo))
+    for change, able in zip(reversed(changes), reversed(places)):
+        _, number, index, ticks = able[able_to_all[0]] if able_to_all else min(able)
+        step, tempo = out[number][index], Step(0, None, 1, 1, tempo=change.tempo)
+        if ticks == 0:
+            new = [tempo, step]
+        elif step.event or step.hold:
+            new = [replace(step, tempos=(TempoChange(ticks, change.tempo), *step.tempos))]
+        else:
+            new = [replace(step, ticks=ticks), tempo, replace(step, ticks=step.ticks - ticks)]
+        out[number][index:index + 1] = new
     return out
+
+
+def _place(change: TempoChange, channel: int, steps: list[Step], start: int, score: Score) -> _Place:
+    """Where a channel can have a change. Its steps begin at the tick `start`."""
+    starts = [*accumulate((step.ticks for step in steps[:-1]), initial=start)]
+    index = bisect_right(starts, change.tick) - 1
+    if starts[index] == change.tick:
+        return _Place(0, channel, index, 0)
+    if steps[index].is_skip:
+        index -= 1  # the note before is held over it
+    step, ticks = steps[index], score.ticks_between(starts[index], change.tick)
+    event = step.event or step.hold and step.hold.event
+    if not event:
+        return _Place(0.5, channel, index, ticks)
+    begin = 0 if step.event else event.length - step.ticks
+    tie = _tie(event, begin + ticks)
+    cost = 1 + _sounds_longer(event, tie) if tie < begin + step.ticks else math.inf
+    return _Place(cost, channel, index, tie - begin)
+
+
+def _tie(event: Event, tick: int) -> int:
+    """Where a note can be tied for a change of the tempo: where its vibrato changes with that, or as soon as it can."""
+    ties = (*event.changes, *(change.tick for change in event.tempos))
+    return next((change.tick for change in event.tempos if change.tick >= tick), next_free_tick(tick, event.slides, ties))
+
+
+def _sounds_longer(event: Event, tie: int) -> int:
+    """How many ticks longer a note sounds with one more tie. The gate only counts after the last one."""
+    last = max([0, *(slide.at for slide in event.slides), *event.changes, *(change.tick for change in event.tempos)])
+    return max(tie + key_off(event.length - tie, event.gate) - last - key_off(event.length - last, event.gate), 0)
 
 
 def _sections(score: Score, events: list[Event]) -> list[_Section]:
@@ -78,11 +128,8 @@ def _section_steps(section: _Section, score: Score) -> list[Step]:
         ticks = min(event.length, section.seam - event.start)
         steps += _silence(tick, event.start, score)
         cost = _cost(event, before)
-        changes, swells, sides = (tuple(change for change in changes if change.at < ticks)
-                                  for changes in (event.vibrato_changes, event.swells, event.sides))
         # Without its start, the same note is equal wherever it is in the song.
-        anywhere = replace(event, start=0, length=ticks, vibrato_changes=changes, swells=swells, sides=sides)
-        steps.append(Step(ticks, anywhere, cost, cost, bend=event.lowered and is_tuned,
+        steps.append(Step(ticks, replace(event, start=0), cost, cost, bend=event.lowered and is_tuned,
                           unbend=event.lowered and after is not None and not after.lowered,
                           hold=section.hold if ticks < event.length else None))
         tick, before, is_tuned = event.start + ticks, [event], not event.lowered

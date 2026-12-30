@@ -7,7 +7,6 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from gen2smw.score.beat import FRAME_SECONDS
 from gen2smw.score.notation import LONGEST_NOTE, SIXTEENTH, SIXTY_FOURTH, THIRTY_SECOND, ticks_to_settle
 from gen2smw.score.placed_note import PlacedNote
 
@@ -152,7 +151,7 @@ def _fitting_options(note: PlacedNote, bar: int, delay: float) -> _Options:
 
     `delay` is how many seconds later than usual the note starts.
     """
-    frame, wanted = FRAME_SECONDS / note.tick, min(note.wanted, note.lasts)
+    frame, wanted = note.frame / note.tick, min(note.wanted, note.lasts)
     room = _room(note, max(wanted, note.rings) - frame + delay / note.tick, bar)
     for grid in TRIPLET_GRIDS if _is_in_triplet(note) else GRIDS:
         options = _options_ending_on(grid, note, room)
@@ -191,23 +190,24 @@ def _options_ending_on(grid: int, note: PlacedNote, room: int) -> _Options:
 def _sounding(note: PlacedNote, length: int, gate: int) -> float:
     """Ticks that a note sounds. The gate only counts after the last tie, which comes with a bend or where it loops."""
     tied = note.seam if length > note.seam else _last_tie(note, length)
-    return min(tied + _key_off(length - tied, gate), note.lasts)
+    return min(tied + key_off(length - tied, gate), note.lasts)
 
 
 def _ringing_until(note: PlacedNote, length: int, gate: int, bar: int) -> int:
     """The tick where a note with a release is cut off. The gate also counts for the rest after it, up to the next bar."""
     end = note.start + length
     rest = min(note.room - length, bar - end % bar)
-    return length + _key_off(rest, gate) if rest else length
+    return length + key_off(rest, gate) if rest else length
 
 
 def _last_tie(note: PlacedNote, length: int) -> int:
     """The tick where the last tie of a note is written, or 0 if there's none."""
     slides = () if _is_one_length(note, length) else note.slides
     last_slide = slides[-1].at if slides else 0
-    if slides and last_slide >= note.last_change and slides[-1].has_command and length - last_slide > LONGEST_NOTE:
+    last_change = max([note.last_change, *(change.tick for change in note.tempos if change.tick < length)])
+    if slides and last_slide >= last_change and slides[-1].has_command and length - last_slide > LONGEST_NOTE:
         return last_slide + LONGEST_NOTE  # the slide is written after this much of it
-    return max(last_slide, note.last_change)
+    return max(last_slide, last_change)
 
 
 def _is_one_length(note: PlacedNote, length: int) -> bool:
@@ -218,7 +218,7 @@ def _is_one_length(note: PlacedNote, length: int) -> bool:
     return slide.ticks > 0 and slide.pitch % 1 == note.pitch % 1
 
 
-def _key_off(length: int, gate: int) -> int:
+def key_off(length: int, gate: int) -> int:
     """Ticks until AddmusicK lets go of a note. If it splits it, the gate only counts for the last part."""
     last = length if length < SPLIT_FROM else (length - 1) % LONGEST_NOTE + 1
     return length - last + max(last * GATES[gate] >> 8, 1)

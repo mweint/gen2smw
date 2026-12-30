@@ -39,6 +39,7 @@ class Song:
     voices: Voices
     drums: tuple[Drum, ...]
     loop: float | None = 0.0  # the second it loops back to, or None if it ends
+    frame: int = FRAME  # how long the game's are, in log steps
 
     @property
     def loop_steps(self) -> range | None:
@@ -85,25 +86,25 @@ def read_song(log: Log) -> Song:
         loop = _loop_start(passes, log.loop, period)
         end = loop + period
         sounds = [*(sound for sound in passes if sound.start < loop),
-                  *(moved(sound, -period) for sound in _second_pass(passes, range(end, end + period)))]
+                  *(moved(sound, -period) for sound in _second_pass(passes, range(end, end + period), log.frame))]
     first = min(sound.start for sound in sounds)
     voices = _by_voice([moved(sound, -first) for sound in sounds])
     notes = [sound for sounds in voices.values() for sound in sounds if isinstance(sound, Note)]
     known = dict(zip(notes, with_vibrato(notes)))
     voices = {voice: [known.get(sound, sound) for sound in sounds] for voice, sounds in voices.items()}
     if loop is None:
-        song = Song((end - first) / RATE, voices, log_drums.drums, loop=None)
+        song = Song((end - first) / RATE, voices, log_drums.drums, None, log.frame)
     else:
         intro = max(loop - first, 0)  # a loop can start just before its first sound
-        song = Song((intro + period) / RATE, voices, log_drums.drums, intro / RATE)
+        song = Song((intro + period) / RATE, voices, log_drums.drums, intro / RATE, log.frame)
     return replace(song, voices=_with_cuts(song, log.length - first))
 
 
-def _second_pass(passes: list[Sound], times: range) -> list[Sound]:
+def _second_pass(passes: list[Sound], times: range, frame: int) -> list[Sound]:
     """What starts in the second pass. If the log loops just after the next one has started, that starts again."""
-    again = {identity(sound) for sound in passes if times.stop <= sound.start < times.stop + FRAME}
+    again = {identity(sound) for sound in passes if times.stop <= sound.start < times.stop + frame}
     return [sound for sound in passes if sound.start in times
-            and not (sound.start > times.stop - FRAME and identity(sound) in again)]
+            and not (sound.start > times.stop - frame and identity(sound) in again)]
 
 
 def _with_cuts(song: Song, logged: int) -> Voices:
