@@ -611,7 +611,7 @@ def test_a_sound_that_rings_for_long_is_recorded_with_its_ring(monkeypatch: pyte
     monkeypatch.setattr(record, "render_note", ringing)
     alone, before_others = (record.fm_instrument([replace(NOTE, end=RATE // 10, cut=cut)], tuning=0.0, gain=1.0,
                                                  top=9600) for cut in (math.inf, 0.4 * RATE))
-    assert alone.ring == pytest.approx(1.2, abs=0.05)
+    assert alone.ring == pytest.approx(2.0)  # the longest there is, because you still hear it then
     assert alone.lasts(69) > 0.1 + alone.ring
     assert before_others.ring == pytest.approx(0.3)  # the next note cuts it off
     assert before_others.lasts(69) >= 0.4
