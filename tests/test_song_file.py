@@ -528,6 +528,16 @@ def test_a_bend_that_is_held_into_the_loop_is_undone_there() -> None:
     assert text.endswith("\nlegato ^4 $EE$00 c1\nlegato c2 $EE$80 ^2\n")
 
 
+def test_a_note_that_is_held_into_the_loop_stays_out_of_a_phrase() -> None:
+    """AddmusicK decides by what is written behind a phrase whether to let go of the note before it. Behind this one
+    would be the tie of the held note, and the note with q4 before the phrase would sound for its whole length."""
+    run = [(6, 0, pitch) for pitch in range(62, 78)]
+    held = (96, 0, 79)
+    text = song_file((48, 0, 60), *run, held, (96, 0, 48), (96, 0, 50), *run, held, gates=(4,), loop=192, held=48)
+    notes = "d32 d+32 e32 f32 f+32 g32 g+32 a32 a+32 b32 >c32 c+32 d32 d+32 e32 f32"
+    assert text.endswith(f"#0 one l4\n\nq4f c (00)[q7f o4 {notes}] legato g\n\n/\n\nlegato ^ o3 c2 d2\n(00) legato o5 g\n")
+
+
 def test_a_song_that_ends_does_not_loop() -> None:
     text = song_file((192, 0, 60), (192, 0, 62), loop=None)
     assert "\n? ; play it once, without a loop\n" in text

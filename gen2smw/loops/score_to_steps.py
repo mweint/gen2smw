@@ -114,7 +114,9 @@ def _sections(score: Score, events: list[Event]) -> list[_Section]:
     held = max(from_intro, from_end, 0)
     hold = Hold(from_end > 0, looped[-1] if from_end > 0 else intro[-1]) if held else None
     loop = _Section(range(score.loop, end), score.end, looped, [*intro[-1:], *looped[-1:]], first, is_tuned, hold, held)
-    return [_Section(range(score.loop), score.loop, intro, [], first, is_tuned, hold), loop] if score.loop else [loop]
+    # The intro has a hold of its own. With the loop's, the last notes of both would be equal and could share a phrase.
+    in_intro = replace(hold) if hold else None
+    return [_Section(range(score.loop), score.loop, intro, [], first, is_tuned, in_intro), loop] if score.loop else [loop]
 
 
 def _section_steps(section: _Section, score: Score) -> list[Step]:
