@@ -9,9 +9,10 @@ from build_vgm import A4, A5, DRUMS_ON, KEY_OFF, KEY_ON, SPEAKERS_ON, drum_hit, 
 from pyodide.ffi import JsBuffer
 
 from gen2smw import convert as converting
-from gen2smw.convert import _names, convert, record_as_loud
+from gen2smw.convert import _names, convert, make_port, record_as_loud
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.sample import Sample, TooLoudError
+from gen2smw.reading import vgm
 from gen2smw.reading.song import Song
 from gen2smw.reading.vibrato import Vibrato
 
@@ -32,6 +33,21 @@ def test_a_song_becomes_a_zip_with_its_text_and_samples() -> None:
     assert "w255 t48" in lines
     assert "[[a8. r >a8. r <a8. r a8. r]]4" in lines
     assert "[[c]]16" in lines
+
+
+def test_a_song_says_which_samples_were_changed_to_make_it_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    drum = random.Random(1).randbytes(4000)
+    beat = KEY_ON + drum_hit(len(drum)) + wait(0.127) + KEY_OFF + wait(0.26)
+    log = vgm.read(vgm_file(drum_samples(drum) + DRUMS_ON + SPEAKERS_ON + (A4 + beat) * 4, loop=0))
+
+    whole = make_port(log, "my-song")
+    monkeypatch.setattr(converting, "room_for_samples", lambda *_: sum(map(len, whole.samples.values())) - 200)
+    fitted = make_port(log, "my-song")
+
+    assert whole.cut == frozenset()
+    assert fitted.cut == {"drum"}  # the tone has the same sample in both
+    assert len(fitted.samples["drum"]) < len(whole.samples["drum"])
+    assert fitted.samples["tone"] == whole.samples["tone"]
 
 
 def test_instruments_with_the_same_sample_have_the_same_letter() -> None:

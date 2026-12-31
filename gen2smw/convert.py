@@ -56,6 +56,7 @@ class Port(NamedTuple):
     played: Played
     instruments: list[Instrument]
     names: list[str]  # by instrument; the same for those that only differ in volume
+    cut: frozenset[str] = frozenset()  # the names of those whose sample was changed to make the song fit
 
 
 def convert(file: JsBuffer, name: str) -> bytes:
@@ -70,9 +71,12 @@ def make_port(log: Log, folder: str, names: list[str] | None = None) -> Port:
     """
     song = read_song(log)
     recorded = record_as_loud(song, emulator.render_loop(log))
-    room = math.inf
+    room, whole = math.inf, {}
     while True:
         instruments, played = recorded.instruments(room)
+        whole = whole or _samples(played, instruments)
+        cut = {number for sound, number in itertools.chain(*played.values())
+               if instruments[number].sample.data != whole[sound]}
         played = arrange(played, instruments, song)
         louder = find_louder(played, instruments, song.tuning)
         score, shared, numbers = share_instruments(write_score(song, played, instruments, louder), instruments)
@@ -84,7 +88,13 @@ def make_port(log: Log, folder: str, names: list[str] | None = None) -> Port:
         samples = dict(zip(sample_names(shared, full_names), (bytes(made.sample.data) for made in shared)))
         room = room_for_samples(text, len(samples))
         if sum(map(len, samples.values())) <= room:
-            return Port(text, samples, song, score, played, instruments, [full_names[number] for number in numbers])
+            return Port(text, samples, song, score, played, instruments, [full_names[number] for number in numbers],
+                        frozenset(full_names[numbers[number]] for number in cut))
+
+
+def _samples(played: Played, instruments: list[Instrument]) -> dict[Sound, bytes]:
+    """The sample that plays each sound."""
+    return {sound: instruments[number].sample.data for sounds in played.values() for sound, number in sounds}
 
 
 def record_as_loud(song: Song, wave: np.ndarray) -> RecordedSong:
