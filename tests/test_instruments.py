@@ -52,6 +52,21 @@ def decode(data: bytes) -> np.ndarray:
     return np.array(samples[2:])
 
 
+def played(data: bytes, count: int) -> np.ndarray:
+    """So many samples of BRR as the S-DSP plays them: round the loop, in whole numbers that wrap around."""
+    loop, samples, start = int.from_bytes(data[:2], "little"), [0, 0], 2
+    while len(samples) < count + 2:
+        header, *steps = data[start:start + 9]
+        for step in (nibble for pair in steps for nibble in (pair >> 4, pair & 15)):
+            last, before = samples[-1], samples[-2]
+            guess = (0, last + (-last >> 4), 2 * last + (-3 * last >> 5) - before + (before >> 4),
+                     2 * last + (-13 * last >> 6) - before + (3 * before >> 4))[header >> 2 & 3]
+            sample = max(min(guess + ((step - 16 if step > 7 else step) << (header >> 4) >> 1), 32767), -32768)
+            samples.append((sample + 16384) % 32768 - 16384)
+        start = 2 + loop if header & 1 else start + 9
+    return np.array(samples[2:count + 2], float)
+
+
 def test_an_encoded_sample_sounds_like_the_original() -> None:
     time = np.arange(1600) / SNES_RATE
     wave = 10000 * np.sin(2 * np.pi * 440 * time) + 2000 * np.sin(2 * np.pi * 3000 * time)
@@ -67,6 +82,24 @@ def test_a_loop_is_marked_in_the_sample() -> None:
     data = bytes(Brr(np.zeros(64), loop=32))
     assert int.from_bytes(data[:2], "little") == 2 * 9  # the block it goes back to, in bytes
     assert [header & 3 for header in data[2::9]] == [2, 2, 2, 3]
+
+
+def test_a_loop_sounds_like_the_original_every_time_it_plays() -> None:
+    """The decoder comes back to the loop's start from its end, not from the samples before the loop."""
+    wave = 6000 * np.sin(2 * np.pi * np.arange(-400, 48) / 12)
+    heard = played(bytes(Brr(wave, loop=400)), 400 + 12 * 48)[400:].reshape(12, 48)
+    assert (np.std(heard - wave[400:], axis=1) < 0.05 * np.std(wave)).all()
+
+
+@pytest.mark.parametrize(("hz", "ratio", "depth"), [(440.0, 2, 1), (311.0, 1, 3)])
+def test_a_bright_loop_does_not_fall_apart_when_it_repeats(hz: float, ratio: int, depth: int) -> None:
+    """Its samples are coarse, so the decoder comes back to its start from far off."""
+    time = np.arange(2 * SNES_RATE) / SNES_RATE
+    wave = 0.2 * np.sin(2 * np.pi * hz * time + depth * np.sin(2 * np.pi * ratio * hz * time))
+    sample = looped(wave, hz, longest=1.5, gain=1.0, top=9600)
+    loop = sample.samples[sample.loop:]
+    heard = played(bytes(sample.data), len(sample.samples) + 11 * len(loop))[sample.loop:].reshape(12, -1)
+    assert (np.std(heard - loop, axis=1) < 0.1 * np.std(loop)).all()
 
 
 def cents_off(written: int, multiplier: int, rate: float) -> float:

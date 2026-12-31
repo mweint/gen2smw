@@ -18,6 +18,8 @@ PEAK = 14500  # the SNES distorts samples much louder than this
 # of that (as a multiple, and how far that is shifted down), less the one before it, plus some of that (in 16ths)
 FILTERS = (0, 0, 0, 0, 0), (1, 1, 4, 0, 0), (2, 3, 5, 1, 1), (2, 13, 6, 1, 3)
 SHIFTS = range(1, 13)
+LOOP_TRIES = 9  # times to encode a loop; 17 got 1 more of 89 loops within 3 dB of one that plays once (measured)
+LOOP_PASSES = 16  # times to play a loop: the decoder forgets what it came from by 4.5 dB a block or more, if at all
 
 
 class _Block(NamedTuple):
@@ -63,6 +65,8 @@ class Brr:
 def _encoded(wave: tuple[int, ...], loop: int | None) -> bytes:
     loop_bytes = (loop or 0) // BLOCK * BLOCK_BYTES
     blocks = _best_blocks(wave)
+    if loop:  # one from the start begins with filter 0, which plays the same after anything
+        blocks[loop // BLOCK:] = _best_loop(wave[loop:], blocks[loop // BLOCK:], blocks[loop // BLOCK - 1])
     encoded = bytearray(loop_bytes.to_bytes(HEADER, "little"))
     for block in blocks:
         encoded.append(block.shift << 4 | block.filter << 2 | (loop is not None) << 1 | (block is blocks[-1]))
@@ -71,14 +75,50 @@ def _encoded(wave: tuple[int, ...], loop: int | None) -> bytes:
     return bytes(encoded)
 
 
-def _best_blocks(wave: tuple[int, ...]) -> list[_Block]:
-    """Try every filter and shift for each block and keep the best.
+def _best_loop(wave: tuple[int, ...], blocks: list[_Block], before: _Block) -> list[_Block]:
+    """Encode a loop so that it's close to the wave every time it plays, and not only the first.
+
+    From the second time on, the decoder comes to its start from its own end and not from the block `before` it. What
+    it guesses from that can be far off, for as long as the note is held. So the loop is encoded again after what the
+    decoder holds by then, which changes what it holds, a few times. The one that it plays best is kept. That can be
+    the one that begins with filter 0, which is coarse but plays the same after anything.
+    """
+    best = _best_blocks(wave)
+    least, *_ = _repeated(best, before, wave)
+    for _ in range(LOOP_TRIES):
+        error, last, before_last = _repeated(blocks, before, wave)
+        if error < least:
+            best, least = blocks, error
+        blocks = _best_blocks(wave, blocks[-1]._replace(last=last, before_last=before_last))
+    return best
+
+
+def _repeated(blocks: list[_Block], before: _Block, wave: tuple[int, ...]) -> tuple[int, int, int]:
+    """How far the decoder is from the wave when it plays a loop over and over (squared), and its last two samples.
+
+    It comes from the block `before` the loop. A sample that is too loud for it wraps around.
+    """
+    error, last, before_last = 0, before.last, before.before_last
+    for _ in range(LOOP_PASSES):
+        wanted = iter(wave)
+        for block in blocks:
+            times, less, down, times_before, more = FILTERS[block.filter]
+            for step in block.steps:
+                guess = times * last + (-less * last >> down) - times_before * before_last + (more * before_last >> 4)
+                sample = max(min(guess + step * (1 << block.shift >> 1), 32767), -32768)
+                before_last, last = last, (sample + 16384) % 32768 - 16384
+                error += (last - next(wanted)) ** 2
+    return error, last, before_last
+
+
+def _best_blocks(wave: tuple[int, ...], after: _Block | None = None) -> list[_Block]:
+    """Try every filter and shift for each block and keep the best. `after` is the block that the decoder comes from.
 
     What was best for the block before often is again. So it comes first, and most others soon turn out to be worse.
     """
-    blocks: list[_Block] = []
+    blocks: list[_Block] = [after] if after else []
     options = [*product(range(len(FILTERS)), SHIFTS)]
-    last = before_last = 0
+    last, before_last = (after.last, after.before_last) if after else (0, 0)
     for start in range(0, len(wave), BLOCK):
         samples, best = wave[start:start + BLOCK], None
         # The first block has nothing before it, which only filter 0 doesn't need
@@ -88,7 +128,7 @@ def _best_blocks(wave: tuple[int, ...]) -> list[_Block]:
                 best = block
         last, before_last = best.last, best.before_last
         blocks.append(best)
-    return blocks
+    return blocks[1:] if after else blocks
 
 
 def _encoded_block(samples: tuple[int, ...], number: int, shift: int, last: int, before_last: int,
