@@ -617,6 +617,18 @@ def test_a_sound_that_rings_for_long_is_recorded_with_its_ring(monkeypatch: pyte
     assert before_others.lasts(69) >= 0.4
 
 
+@pytest.mark.parametrize("decibels_per_second, seconds", [(15, 1.6), (20, 1.2), (40, 0.6), (60, 0.4)])
+def test_a_sound_rings_until_it_is_24_decibels_softer(monkeypatch: pytest.MonkeyPatch, decibels_per_second: int,
+                                                      seconds: float) -> None:
+    def fading(note: Note, held: float, length: float) -> np.ndarray:
+        time = np.arange(round(length * SNES_RATE)) / SNES_RATE
+        return 0.1 * np.sin(2 * np.pi * note.hz * time) * 10 ** (-decibels_per_second * time / 20)
+
+    monkeypatch.setattr(record, "render_note", fading)
+    instrument = record.fm_instrument([replace(NOTE, end=RATE // 10, cut=math.inf)], tuning=0.0, gain=1.0, top=9600)
+    assert instrument.ring == pytest.approx(seconds, abs=0.05)
+
+
 def test_a_short_note_has_vibrato_while_it_rings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(record, "render_note", ringing)
     vibrato = replace(PATCH, vibrato=3)
