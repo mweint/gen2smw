@@ -14,6 +14,7 @@ from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments import interpolation
 from gen2smw.instruments.brr import BLOCK, PEAK, Brr
 from gen2smw.instruments.envelope import FASTEST, INSTANT, NO_FALL, RATE_STEPS, Envelope, curves, times_in
+from gen2smw.instruments.remembered import remembered
 from gen2smw.instruments.volume import GONE, STEP, band_power, levels
 
 RATE_RATIO = 2.5  # sample rate / highest frequency kept
@@ -23,6 +24,7 @@ DULLEST = 3200  # Hz; always keep at least this much, if that's possible
 POWER_KEPT = 1 - 1e-4  # the share below the highest frequency that matters
 FADE_OUT = 0.005  # seconds
 UPSAMPLING = 8
+LAST_WAVES = 64  # to remember
 FILTERED = 3200  # samples of the recording that can still change the ones before them
 SONG_VOLUME = 255  # AddmusicK's w
 HIGHEST_VOLUME = 255  # AddmusicK's v
@@ -277,6 +279,7 @@ def _with_highs(wave: np.ndarray) -> np.ndarray:
     return np.fft.irfft(np.fft.rfft(wave) / interpolation.dulled(share), len(wave))
 
 
+@remembered(LAST_WAVES)
 def _resampled(wave: np.ndarray, rate: float, count: int) -> np.ndarray:
     """The first `count` samples at any rate, whole number or not."""
     wave = wave[:math.ceil(count / rate * SNES_RATE) + FILTERED]

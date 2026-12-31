@@ -19,6 +19,7 @@ from gen2smw.instruments.brr import BLOCK
 from gen2smw.instruments.envelope import RATE_STEPS, Envelope
 from gen2smw.instruments.instrument import SHORT_RING, Instrument, Keys
 from gen2smw.instruments.listen import alone, furthest_off, game_levels, our_levels
+from gen2smw.instruments.remembered import remembered
 from gen2smw.instruments.sample import (
     AFTER_LOOP_START,
     BEST_LOOP,
@@ -80,6 +81,7 @@ HIGHEST_BUZZ = 5000  # Hz
 SAME_TURN = 0.01  # share that the speed of a wave may be off, because it's measured
 DETUNED, MOST_DETUNED = 4, 20  # cents; less isn't heard, and more is something else
 AGREE = 0.9  # how much the overtones have to have the same detune, from 0 to 1
+LAST_WAVES = 64  # to remember
 AFTER_CHANGE = 0.03  # seconds after the last change of a note's tone when a loop can start
 
 DRUM_TOP = 0.8  # highest frequency to keep in a drum / its sample rate
@@ -323,7 +325,7 @@ def buzzes(notes: list[Note]) -> bool:
 def _turns(note: Note, wave: np.ndarray) -> float:
     """How often the wave repeats, in Hz. It's the note's pitch, unless an envelope restarts it at another speed."""
     if not note.patch.repeats:
-        return note.hz * _detune(note.hz, wave)
+        return note.hz * _detune(wave, note.hz)
     piece = wave[-round((RELEASE + BUZZ) * SNES_RATE):-round(RELEASE * SNES_RATE)]
     alike = np.fft.irfft(abs(np.fft.rfft(piece, 2 * len(piece))) ** 2)[:len(piece) // 2]
     alike /= alike[0] * (1 - np.arange(len(alike)) / len(piece)) + 1e-12  # 1 if it's the same so many samples later
@@ -337,7 +339,8 @@ def _turns(note: Note, wave: np.ndarray) -> float:
     return SNES_RATE * float(turns @ turns) / float(lags @ turns)
 
 
-def _detune(hz: float, wave: np.ndarray) -> float:
+@remembered(LAST_WAVES)
+def _detune(wave: np.ndarray, hz: float) -> float:
     """How many times higher the chip plays a note than it says, if you can hear that.
 
     Each operator can be a bit higher or lower. If they are on different sides, the note is in the middle.
