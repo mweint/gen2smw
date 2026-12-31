@@ -272,6 +272,13 @@ def test_a_drum_that_is_only_uneven_keeps_its_speed() -> None:
     assert hit.later_speeds == ()
 
 
+def test_pauses_do_not_make_a_drum_lower() -> None:
+    times = np.cumsum([5] * 900 + [80] + [5] * 20 + [80] + [5] * 300)
+    events = [(time / RATE, b"\x80") for time in times]
+    [drum] = read(timed(events, 1, drum_samples(DRUMS[2]) + b"\xe0" + bytes(4))).drums
+    assert drum.rate == pytest.approx(RATE / 5, rel=0.001)
+
+
 def sides(*changes: tuple[float, Speakers]) -> list[tuple[float, bytes]]:
     return [(time, bytes((0x53, 0xB6, speakers))) for time, speakers in changes]
 

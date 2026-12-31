@@ -16,6 +16,7 @@ SPEED_SLACK = 1.05  # hits whose speeds differ less than this have the same one
 CLOSE = 1.015  # if a hit changes its speed, this much is a change
 SAME = 1.01  # and speeds of several such hits that differ less than this are the same
 FEWEST = 16  # samples that show the speed in a frame
+PAUSE = 4  # if a sample takes this many times as long as usual, the game stopped to do something else
 
 Speeds = list[tuple[int, float]]  # when a hit goes to each speed, and that in Hz
 
@@ -49,7 +50,8 @@ def _usual_rate(run: Run) -> float:
 
 
 def _average_rate(run: Run) -> float:
-    return (len(run.samples) - 1) * RATE / (run.end - run.start)
+    steps = np.diff(run.times)
+    return RATE / float(steps[steps <= PAUSE * np.median(steps)].mean())
 
 
 def _median(rates: Iterable[float]) -> float:
