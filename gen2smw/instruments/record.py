@@ -9,6 +9,7 @@ import math
 from bisect import bisect
 from collections import Counter
 from dataclasses import replace
+from functools import partial
 
 import numpy as np
 
@@ -94,18 +95,31 @@ def fm_instrument(notes: list[Note], tuning: float, gain: float, top: float,
     `tuning` is the song's, `gain` turns the original up or down, and `top` is the highest frequency to keep.
     If it needs a loop, `loop` says which. Returns None if it gets louder again after the loop starts.
     """
+    seconds = _seconds(notes)
+    ringing = _ringing(_recorded(notes), float(np.median(seconds)), max(_longest_ring(notes), RELEASE))
+    ring = _until_below(ringing, RELEASED)
+    held_on = partial(_usual_instrument, notes, tuning, gain, top, loop, _until_below(ringing, SOFTER), lets_go=False)
+    with_ring = partial(_usual_instrument, notes, tuning, gain, top, loop, ring, lets_go=True)
+    if ring >= RELEASE:  # mostly you hear the ring, which can be nothing like the sound while it's held
+        return with_ring()
+    if ring < max(*seconds, SHORT_RING):
+        return held_on()
+    return min((instrument for instrument in (held_on(), with_ring()) if instrument),
+               key=lambda instrument: furthest_off(instrument, notes, tuning, gain), default=None)
+
+
+def _usual_instrument(notes: list[Note], tuning: float, gain: float, top: float, loop: Loop, ring: float,
+                      lets_go: bool) -> Instrument | None:
+    """The same for notes that ring for `ring` seconds. Either the recording lets go of its note, or it's held until then."""
     recorded = _recorded(notes)
     top = min(top, highest_top(notes, recorded.hz))
     seconds = _seconds(notes)
     usual, longest = float(np.median(seconds)), max(seconds)
-    ringing = _ringing(recorded, usual, max(_longest_ring(notes), RELEASE))
-    ring = _until_below(ringing, RELEASED)
     speedup = max(note.hz for note in notes) / recorded.hz  # the highest note uses up the sample fastest
-    if ring >= RELEASE:  # mostly you hear the ring, which can be nothing like the sound while it's held
+    if lets_go:
         wave = render_note(recorded, usual, max(HELD, longest + ring) + RELEASE)
         made = _fm_sample(recorded, wave, longest + ring, 0.0, speedup, gain, top, loop)
     else:
-        ring = _until_below(ringing, SOFTER)
         wave = _record(recorded, max(HELD, longest))
         made = _fm_sample(recorded, wave, longest, ring, speedup, gain, top, loop)
     if not made:
