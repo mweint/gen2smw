@@ -55,6 +55,17 @@ def test_a_volume_that_goes_down_and_jumps_up_makes_notes_of_one_instrument() ->
     assert first.patch.shape == ((0, 0), (FRAME, 2), (2 * FRAME, 4), (3 * FRAME, 6))
 
 
+def test_a_note_whose_loud_start_is_over_much_sooner_is_another_instrument() -> None:
+    def hit(loud: int) -> bytes:
+        """A loud start that lasts some time steps, and then five frames that are 8 dB softer."""
+        return write(0x90 | TONE_1 << 5 | 7) + b"\x61" + loud.to_bytes(2, "little") + volume(TONE_1, *[11] * 5)
+
+    *usual, short = notes(pitch(TONE_1, C5) + b"".join(map(hit, [FRAME] * 5 + [FRAME // 4])) + volume(TONE_1, 15))
+    assert len({note.patch for note in usual}) == 1
+    assert short.patch != usual[0].patch
+    assert short.patch.shape[1][0] == FRAME // 4
+
+
 def test_a_pitch_that_moves_a_little_on_every_frame_is_a_bend() -> None:
     slide = b"".join(pitch(TONE_1, C5 - 6 * frame) + volume(TONE_1, 0) for frame in range(5))
     [note] = notes(slide + volume(TONE_1, 15))

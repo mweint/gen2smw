@@ -13,9 +13,13 @@ from dataclasses import dataclass, replace
 from itertools import groupby, pairwise
 from statistics import median
 
+import numpy as np
+
 from gen2smw.reading import sn76489
 from gen2smw.reading.fm_notes import Note, Pitches, midi
-from gen2smw.reading.sn76489 import NOISE_VOICE, PITCH, SILENT, THIRD_SQUARE, VOLUME, Shape, SquarePatch, Waveform
+from gen2smw.reading.sn76489 import (
+    NOISE_VOICE, PITCH, SILENT, THIRD_SQUARE, VOLUME, VOLUMES, Shape, SquarePatch, Waveform,
+)
 from gen2smw.reading.square_samples import first_sample
 from gen2smw.reading.vgm import FRAME, RATE, SQUARE, UNHEARD, Log
 
@@ -26,6 +30,8 @@ HELD = 3 * FRAME  # what is held this long isn't part of a slide or a fade
 RELEASE = 6 * FRAME  # a fade at the end of a note that is no longer than this is only the note being let go
 RELEASED = 3  # steps; half as loud, which counts as the end of a note that is let go
 SLACK = FRAME + UNHEARD  # how much two notes of an instrument may differ in timing
+NOTICED = 1.5  # dB; about what listeners notice in one note of a melody (Friberg & Sundberg)
+MOMENT = round(0.03 * RATE)  # how long the loudest moment of a note lasts
 
 
 @dataclass(frozen=True)
@@ -182,7 +188,42 @@ def _instruments(played: list[_Played]) -> list[tuple[Shape, list[_Played]]]:
                 break
         else:
             groups.append([note])
-    return [(_usual_shape(group), group) for group in groups]
+    return [instrument for group in groups for instrument in _as_loud(group)]
+
+
+def _as_loud(notes: list[_Played]) -> list[tuple[Shape, list[_Played]]]:
+    """Split a group until no note is clearly louder or softer in the game than with the usual shape of its group.
+
+    The game's timing varies by a frame. A step that is shorter than that can be over in a quarter of the time.
+    """
+    usual = _usual_shape(notes)
+    louder = [_louder(note, usual) for note in notes]
+    parts = [[note for note, side in zip(notes, louder) if side == one] for one in (0, -1, 1)]
+    parts = [part for part in parts if part]
+    if len(parts) == 1:
+        return [(usual, notes)]
+    return [instrument for part in parts for instrument in _as_loud(part)]
+
+
+def _louder(note: _Played, shape: Shape) -> int:
+    """1 if a note is clearly louder than it would be with another shape, -1 if it's softer, or else 0.
+
+    That takes both its loudest moment and all of it.
+    """
+    length = note.end - note.start
+    apart = 10 * np.log10(_energy(note.shape, note.attenuation, length) / _energy(shape, note.attenuation, length))
+    return int(np.sign(apart[0])) if apart.prod() > 0 and abs(apart).min() > NOTICED else 0
+
+
+def _energy(shape: Shape, attenuation: int, length: int) -> np.ndarray:
+    """How much the emulator plays of a note with a shape: in its loudest MOMENT, and in all of it."""
+    steps = [(time, step) for time, step in shape if time < length]
+    edges = np.array([*(time for time, _ in steps), length], dtype=float)
+    power = np.array([VOLUMES[min(attenuation + step, SILENT)] ** 2 for _, step in steps]) + 1e-9
+    so_far = np.append(0, np.cumsum(np.diff(edges) * power))
+    starts = np.concatenate([edges, edges - MOMENT]).clip(0, max(length - MOMENT, 0))  # it's loudest from or to a change
+    moments = np.interp(starts + MOMENT, edges, so_far) - np.interp(starts, edges, so_far)
+    return np.array([moments.max(), so_far[-1]])
 
 
 def _end_as(note: _Played, longer: _Played) -> int | None:
