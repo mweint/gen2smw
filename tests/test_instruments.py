@@ -629,6 +629,20 @@ def test_a_sound_rings_until_it_is_24_decibels_softer(monkeypatch: pytest.Monkey
     assert instrument.ring == pytest.approx(seconds, abs=0.05)
 
 
+def test_a_sound_that_rings_longer_than_it_is_held_is_recorded_with_its_ring(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fades_once_let_go(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        return 0.1 * np.sin(2 * np.pi * note.hz * time) * 10 ** (-100 * np.maximum(time - held, 0) / 20)
+
+    listen.game_levels.cache_clear()
+    monkeypatch.setattr(record, "render_note", fades_once_let_go)
+    monkeypatch.setattr(listen, "render_note", fades_once_let_go)
+    note = replace(NOTE, end=RATE // 20, cut=math.inf)
+    instrument = record.fm_instrument([note], tuning=0.0, gain=1.0, top=9600)
+    heard = listen.our_levels(instrument, listen.alone(note), 0.0)
+    assert heard[round(0.15 / STEP)] - heard[round(0.03 / STEP)] == pytest.approx(-10, abs=1.5)
+
+
 def test_a_short_note_has_vibrato_while_it_rings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(record, "render_note", ringing)
     vibrato = replace(PATCH, vibrato=3)
