@@ -301,7 +301,7 @@ def drum_instrument(drum: Drum, hits: list[Hit], gain: float, top: float) -> Ins
 
     The Genesis doesn't smooth its samples, which is what makes the drums bright.
     """
-    seconds, top = len(drum.samples) / drum.rate, min(top, DRUM_TOP * drum.rate)
+    seconds, top = drum.seconds, min(top, DRUM_TOP * drum.rate)
     if drum.repeats:
         wave = render_drum(drum, times=3)
         sample = repeated(_second_turn(wave, seconds), seconds, gain, top)

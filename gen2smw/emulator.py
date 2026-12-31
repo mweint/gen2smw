@@ -156,10 +156,10 @@ def _pitch_writes(sound: Change, pitch: Pitch, times: float, voice: int) -> list
 
 
 def render_drum(drum: Drum, times: int = 1) -> np.ndarray:
-    """Render a drum in mono, so many times in a row, as its fastest hits play it."""
+    """Render a drum in mono, as its fastest hits play it: so many times in a row if it repeats."""
     count = times * len(drum.samples)
-    at = np.round(np.arange(count) * (vgm.RATE / drum.rate)).astype(int).tolist()
-    wave = _render_samples([*zip(at, drum.samples * times)], round(count * vgm.RATE / drum.rate))
+    at = drum.times or np.round(np.arange(count) * (vgm.RATE / drum.rate)).astype(int).tolist()
+    wave = _render_samples([*zip(at, drum.samples * times)], round(times * drum.seconds * vgm.RATE))
     return wave * drum.square_voices * SQUARE_SAMPLES if drum.square_voices else wave
 
 

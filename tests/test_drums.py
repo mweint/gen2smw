@@ -9,6 +9,7 @@ import pytest
 from build_vgm import A4, DRUMS_ON, KEY_OFF, KEY_ON, SPEAKERS_ON, drum_samples, fm, vgm_file
 
 from gen2smw.convert import make_port
+from gen2smw.emulator import SNES_RATE, render_drum
 from gen2smw.reading import drums, vgm
 from gen2smw.reading.drums import Drums
 from gen2smw.reading.packed import Tables
@@ -277,6 +278,22 @@ def test_pauses_do_not_make_a_drum_lower() -> None:
     events = [(time / RATE, b"\x80") for time in times]
     [drum] = read(timed(events, 1, drum_samples(DRUMS[2]) + b"\xe0" + bytes(4))).drums
     assert drum.rate == pytest.approx(RATE / 5, rel=0.001)
+
+
+def test_a_drum_is_recorded_with_the_pauses_of_its_most_usual_hit() -> None:
+    """The chip holds a sample while the game pauses, so the drum takes that much longer, and that's heard."""
+    def times(pauses: Iterable[int]) -> list[int]:
+        """When a hit plays each sample, in log steps: one every 5, and 72 more after those where it pauses."""
+        pauses = set(pauses)
+        return np.cumsum([0, *(77 if sample in pauses else 5 for sample in range(len(DRUMS[2]) - 1))]).tolist()
+
+    usual, unusual = times([900]), times(range(400, 2400, 400))
+    events = [(hit / 2, b"\xe0" + bytes(4)) for hit in range(5)]
+    events += [(hit / 2 + time / RATE, b"\x80") for hit, own in enumerate([unusual, *[usual] * 4]) for time in own]
+    [drum] = read(timed(events, 2.5, drum_samples(DRUMS[2]))).drums
+    assert drum.samples == DRUMS[2]
+    assert len(render_drum(drum)) / SNES_RATE == pytest.approx((usual[-1] + 5) / RATE, abs=0.0005)
+    assert [*drum.times] == usual
 
 
 def sides(*changes: tuple[float, Speakers]) -> list[tuple[float, bytes]]:
