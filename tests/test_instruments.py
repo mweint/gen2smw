@@ -13,6 +13,8 @@ from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments import carried, changing, interpolation, listen, record, slid
 from gen2smw.instruments.brr import Brr
 from gen2smw.instruments.changing import split_changes, with_all_changes
+from gen2smw.instruments.envelope import Envelope
+from gen2smw.instruments.group import as_loud
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.make import record_song
 from gen2smw.instruments.own_loudness import find_louder
@@ -694,6 +696,21 @@ def test_a_loop_fades_at_another_speed_once_it_is_let_go(monkeypatch: pytest.Mon
     looping = record.looped_fm_instrument([replace(NOTE, cut=3 * RATE)], tuning=0.0, gain=1.0, top=9600)
     assert looping.sample.sustain_rate == 0
     assert decibels_per_second(looping.release) == pytest.approx(-20, rel=0.2)
+
+
+def test_a_note_that_fades_as_fast_when_it_is_let_go_is_held_while_it_rings(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fading(note: Note, held: float, seconds: float) -> np.ndarray:
+        time = np.arange(round(seconds * SNES_RATE)) / SNES_RATE
+        return 0.1 * np.sin(2 * np.pi * note.hz * time) * 10 ** (decibels_per_second(14) * time / 20)
+
+    listen.game_levels.cache_clear()
+    monkeypatch.setattr(record, "render_note", fading)
+    monkeypatch.setattr(listen, "render_note", fading)
+    ringing = replace(NOTE, cut=3 * RATE)
+    maker = partial(record.looped_fm_instrument, envelope=Envelope(sustain_rate=14))
+    assert maker([ringing], tuning=0.0, gain=1.0, top=9600).release == 14
+    held = as_loud(maker, [ringing], tuning=0.0, gain=1.0, top=9600)
+    assert held.release is None and held.let_go(ringing) > ringing.end
 
 
 def test_a_loop_of_a_very_low_note_starts_late_enough_to_crossfade() -> None:

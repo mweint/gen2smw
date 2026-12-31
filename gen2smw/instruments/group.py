@@ -103,7 +103,7 @@ def as_loud(maker: Callable[..., Instrument | None], notes: list[Note], tuning: 
             **settings: Loop) -> Instrument | None:
     """What a maker makes of the notes, on average as loud as they are in the game, if the SNES can play that."""
     instrument = _with_best_release(maker(notes, tuning, gain, top, **settings), notes, tuning, gain)
-    return balanced(instrument, notes, tuning, gain) if instrument else None
+    return balanced(_without_idle_release(instrument), notes, tuning, gain) if instrument else None
 
 
 def balanced(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> Instrument:
@@ -126,3 +126,8 @@ def _with_best_release(instrument: Instrument | None, notes: list[Note], tuning:
     options = [replace(instrument, release=release, ring=fade / decibels_per_second(release))
                for release in releases if 0 < release < len(RATE_STEPS)]
     return min(options, key=lambda option: furthest_off(option, notes, tuning, gain))
+
+
+def _without_idle_release(instrument: Instrument) -> Instrument:
+    """The same without its release if that fades as fast as a held note. Then its notes are held while they ring."""
+    return replace(instrument, release=None) if instrument.release == instrument.sample.envelope.sustain_rate else instrument
