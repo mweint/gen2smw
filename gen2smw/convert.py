@@ -21,6 +21,7 @@ from gen2smw.emulator import SNES_RATE
 from gen2smw.instruments.brr import Brr
 from gen2smw.instruments.instrument import Instrument, Played, sample_names
 from gen2smw.instruments.make import RecordedSong, record_song
+from gen2smw.instruments.own_loudness import find_louder
 from gen2smw.instruments.sample import TooLoudError
 from gen2smw.loops.folding import find_loops
 from gen2smw.reading import vgm
@@ -73,7 +74,8 @@ def make_port(log: Log, folder: str, names: list[str] | None = None) -> Port:
     while True:
         instruments, played = recorded.instruments(room)
         played = arrange(played, instruments, song)
-        score, shared, numbers = share_instruments(write_score(song, played, instruments), instruments)
+        louder = find_louder(played, instruments, song.tuning)
+        score, shared, numbers = share_instruments(write_score(song, played, instruments, louder), instruments)
         words = [*map(_word, _first_sounds(played, numbers), shared, _usual_pitches(score))]
         full_names = _names(words, shared, names)
         score, shared, full_names = split_by_tempo(score, shared, full_names)

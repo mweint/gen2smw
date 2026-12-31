@@ -25,6 +25,8 @@ HEARD_BANDS = 30  # dB; a band this far below the loudest one is hidden by it
 LISTENING = 2.0  # seconds after a note is let go
 MOST_NOTES = 6  # that show how loud an instrument is
 LAST_LEVELS = 256  # to remember
+MOMENT = 3  # STEPs that the loudest moment of a note lasts
+MILLISECOND = RATE / 1000
 
 
 def furthest_off(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> float:
@@ -43,6 +45,15 @@ def too_loud(instrument: Instrument, notes: list[Note], tuning: float, gain: flo
         ours += times * (10 ** (our_levels(instrument, note, tuning) / 10)).sum()
         game += times * (10 ** (game_levels(note) / 10)).sum() * gain ** 2
     return float(10 * np.log10(ours / game))
+
+
+@cache
+def louder_than_game(instrument: Instrument, note: Note, tuning: float) -> tuple[float, float]:
+    """How many dB louder a note from `alone` is than in the game: its loudest moment, and all of it."""
+    ours, game = our_levels(instrument, note, tuning), game_levels(note)
+    moment = np.convolve(10 ** (ours / 10), np.ones(MOMENT)).max() / np.convolve(10 ** (game / 10), np.ones(MOMENT)).max()
+    whole = (10 ** (ours / 10)).sum() / (10 ** (game / 10)).sum()
+    return 10 * math.log10(moment), 10 * math.log10(whole)
 
 
 def tone_off(instrument: Instrument, notes: list[Note], tuning: float, gain: float) -> float:
@@ -85,8 +96,8 @@ def lacks_tremolo(instrument: Instrument, notes: list[Note], tuning: float) -> b
 
 
 @cache
-def alone(note: Note) -> Note:
-    """The note without what makes no difference here, and with rounded times."""
+def alone(note: Note, exactly: bool = False) -> Note:
+    """The note without what makes no difference here, and with rounded times. `exactly` is to the millisecond."""
     if not note.slides_far:
         note = note.where_it_stays()
     step = STEP * RATE
@@ -95,7 +106,8 @@ def alone(note: Note) -> Note:
     if note.cut < math.inf:
         heard = min(heard, round((note.cut - note.start) / step))
     pitches = tuple((time - note.start, hz) for time, hz in note.pitches)
-    lone = replace(note, voice=0, start=0, end=round(held * step), pitches=pitches, cut=round(heard * step),
+    end = round(round((note.end - note.start) / MILLISECOND) * MILLISECOND) if exactly else round(held * step)
+    lone = replace(note, voice=0, start=0, end=end, pitches=pitches, cut=max(round(heard * step), end),
                    own_vibrato=None, later_vibratos=(), volumes=(), sides=())
     return lone.without("vibrato")  # AddmusicK adds it
 

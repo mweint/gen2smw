@@ -9,6 +9,7 @@ from functools import partial
 from itertools import count, groupby, pairwise
 
 from gen2smw.instruments.instrument import Instrument, Played
+from gen2smw.instruments.own_loudness import Louder, louder_by
 from gen2smw.instruments.sample import decibels_per_second
 from gen2smw.reading import vgm
 from gen2smw.reading.drums import Hit
@@ -38,18 +39,22 @@ FIRST_LATE = 0.010  # seconds; about how late AddmusicK starts the first notes, 
 
 
 
-def write_score(song: Song, played: Played, instruments: list[Instrument]) -> Score:
-    """Turn the song into notes that AddmusicK can play. `played` is what each SNES channel plays, from `arrange`."""
+def write_score(song: Song, played: Played, instruments: list[Instrument], louder: Louder | None = None) -> Score:
+    """Turn the song into notes that AddmusicK can play. `played` is what each SNES channel plays, from `arrange`.
+
+    `louder` has the notes that are too loud with the volume of their instrument.
+    """
     clock = find_clock(song, played)
     sounds = _placed_sounds(song, played, clock)
-    notes = _placed_notes(sounds, instruments, song.tuning, clock, None)
+    louder = louder or {}
+    notes = _placed_notes(sounds, instruments, song.tuning, clock, louder, None)
     (bar, beat), pickup = WITHOUT_A_BEAT, 0
     if clock.has_beat:
         bar, beat = find_meter(0 if clock.changes else clock.looped // SIXTEENTH, notes)
         pickup = find_pickup([note for note in notes if note.start < min(clock.changes, default=math.inf)], bar)
     skips = _skips(clock, math.inf if clock.looped else max(note.start for note in notes), bar, pickup)
     for looped_sounds, loop in _ways_to_loop(sounds, song, clock.looped, bar, skips):
-        notes = _placed_notes(looped_sounds, instruments, song.tuning, clock, loop)
+        notes = _placed_notes(looped_sounds, instruments, song.tuning, clock, louder, loop)
         if not _holds_other_notes(notes):
             break
     if loop:
@@ -179,7 +184,7 @@ def _later(sound: PlacedSound, ticks: int) -> PlacedSound:
     return replace(sound, start=sound.start + ticks)
 
 
-def _placed_notes(sounds: list[PlacedSound], instruments: list[Instrument], tuning: float, clock: Clock,
+def _placed_notes(sounds: list[PlacedSound], instruments: list[Instrument], tuning: float, clock: Clock, louder: Louder,
                   loop: range | None) -> list[PlacedNote]:
     """The sounds as notes, with the room they have until the next one in their channel."""
     notes = []
@@ -200,7 +205,9 @@ def _placed_notes(sounds: list[PlacedSound], instruments: list[Instrument], tuni
                                     clock.stretch_at(placed.start).tick, clock.frame,
                                     clock.ticks(placed.start, _rings_until(sound, instrument)),
                                     vibrato=vibrato, vibrato_changes=vibrato_changes,
-                                    loudness=loudness(sound, instrument, sides, ticks, frame, room), sides=sides,
+                                    loudness=loudness(sound, instrument, louder_by(sound, placed.instrument, louder),
+                                                      sides, ticks, frame, room),
+                                    sides=sides,
                                     tempos=tuple(TempoChange(tick - placed.start, tempo) for tick, tempo in tempos
                                                  if 0 < tick - placed.start < room),
                                     seam=_ticks_to_seam(placed.start, loop)))

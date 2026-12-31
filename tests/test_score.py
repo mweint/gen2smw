@@ -1,9 +1,11 @@
+import math
 import random
 from dataclasses import replace
 from itertools import accumulate
 
 import pytest
 
+from gen2smw.instruments import listen
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.sample import Sample
 from gen2smw.reading.drums import Hit
@@ -301,6 +303,15 @@ def test_notes_that_fade_alike_are_written_alike() -> None:
     notes = [replace(note(start, (0, 440.0)), volumes=fades[start // 8 % 2]) for start in range(0, 64, 8)]
     events = score({0: notes})[0]
     assert len({(event.volume, event.swells) for event in events}) == 1
+
+
+def test_a_note_that_is_too_loud_has_its_own_volume() -> None:
+    notes = [note(start, (0, 440.0 + start)) for start in range(0, 64, 8)]
+    song, instrument = Song(64 * STEP / RATE, {0: notes}, ()), Instrument(Sample(b"", 32000, 200, 0), 0x0400, 0)
+    louder = {(0, listen.alone(notes[3], exactly=True)): 6.0}
+    events = write_score(song, {0: [(note, 0) for note in notes]}, [instrument], louder).channels[0]
+    assert [event.volume for event in events if event != events[3]] == [None] * 7
+    assert 40 * math.log10(events[3].volume / 200) == pytest.approx(-6, abs=1.5)  # AddmusicK squares it
 
 
 def test_a_swell_that_is_cut_short_stops_on_its_way() -> None:

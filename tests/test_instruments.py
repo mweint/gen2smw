@@ -15,6 +15,7 @@ from gen2smw.instruments.brr import Brr
 from gen2smw.instruments.changing import split_changes, with_all_changes
 from gen2smw.instruments.instrument import Instrument
 from gen2smw.instruments.make import record_song
+from gen2smw.instruments.own_loudness import find_louder
 from gen2smw.instruments.record import pitch_ranges
 from gen2smw.instruments.room import Recording, fit
 from gen2smw.instruments.sample import Sample, TooLoudError, decibels_per_second, looped, whole
@@ -641,6 +642,20 @@ def test_a_sound_that_rings_longer_than_it_is_held_is_recorded_with_its_ring(mon
     instrument = record.fm_instrument([note], tuning=0.0, gain=1.0, top=9600)
     heard = listen.our_levels(instrument, listen.alone(note), 0.0)
     assert heard[round(0.15 / STEP)] - heard[round(0.03 / STEP)] == pytest.approx(-10, abs=1.5)
+
+
+def test_only_notes_that_are_clearly_louder_than_the_others_need_their_own_volume(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The game can let go of a short note before it's loud. A bit less loud isn't noticed."""
+    in_game = {RATE: 0.0, RATE // 2: -1.0, RATE // 50: -6.0}
+    monkeypatch.setattr(listen, "our_levels", lambda instrument, note, tuning: np.zeros(20))
+    monkeypatch.setattr(listen, "game_levels", lambda note: np.full(20, in_game[note.end]))
+    listen.louder_than_game.cache_clear()
+    long, softer, short = (replace(NOTE, end=length, cut=2 * RATE) for length in in_game)
+    instrument = Instrument(Sample(b"", 32000, 200, 0), 0x0400, 0)
+    played = {0: [(long, 0), (moved(long, 3 * RATE), 0), (softer, 0), (short, 0)]}
+    [((number, note), louder)] = find_louder(played, [instrument], tuning=0.0).items()
+    assert (number, note.end) == (0, RATE // 50)
+    assert louder == pytest.approx(6, abs=0.6)  # than what is usual, which is between the first two
 
 
 def test_a_short_note_has_vibrato_while_it_rings(monkeypatch: pytest.MonkeyPatch) -> None:

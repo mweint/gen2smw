@@ -40,16 +40,19 @@ def side_changes(sound: Sound, ticks: Ticks, frame: float) -> tuple[SideChange, 
     return tuple(SideChange(at, speakers) for at, speakers in changes.items())
 
 
-def loudness(sound: Sound, instrument: Instrument, sides: tuple[SideChange, ...], ticks: Ticks,
+def loudness(sound: Sound, instrument: Instrument, louder: float, sides: tuple[SideChange, ...], ticks: Ticks,
              frame: float, room: float) -> Loudness | None:
-    """How loud a sound has to be on each of up to `room` ticks, if its instrument doesn't do that by itself."""
+    """How loud a sound has to be on each of up to `room` ticks, if its instrument doesn't do that by itself.
+
+    `louder` is how many dB louder than in the game that is.
+    """
     volumes = sound.volumes if isinstance(sound, Note) else ()
-    if not (volumes or sides or instrument.correction):
+    if not (volumes or sides or instrument.correction or louder):
         return None
     length = max(min(room, math.ceil(ticks((sound.end - sound.start) / vgm.RATE))), 1)
     # In the middle of each tick, and from a frame before it to a frame after it
     moments = np.arange(length) + np.array([0.5, *np.linspace(-frame, 1 + frame, MOMENTS)])[:, None]
-    softer = _softer(volumes, instrument, ticks, moments.clip(0, length))
+    softer = _softer(volumes, instrument, ticks, moments.clip(0, length)) + louder
     faintest = softer.min() + FAINTEST
     on_time, softest, loudest = softer[0], softer.max(axis=0), softer.min(axis=0)
     usual = np.full(length, float(instrument.volume))
