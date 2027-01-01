@@ -95,17 +95,33 @@ def _rate(wave, top):
     return RATE_RATIO * min(top, max(MIN_TOP, edge))
 
 
-def _period(power, hz, repeating, wobble):
+def _period(power, hz, repeating, wobble, wave):
     """Two cycles include half-frequency operators. SSG-EG and the chip's tremolo can repeat a longer envelope."""
+    period = 2 / hz
+    lag = period * SNES_RATE
+    count = len(wave) - math.ceil(lag)
+    if count > 0:
+        a = wave[:count] - wave[:count].mean()
+        b = np.interp(np.arange(count) + lag, np.arange(len(wave)), wave)
+        b -= b.mean()
+        energy = np.sqrt(np.sum(a * a) * np.sum(b * b))
+        # Gain-normalized cancellation; borrow YIN's 0.1 aperiodicity tolerance,
+        # not an audibility threshold: de Cheveigne & Kawahara (2002), sec. II D,
+        # https://doi.org/10.1121/1.1458024 . Fractional delay avoids rounding the pitch.
+        if energy and 1 - np.sum(a * b) / energy > 0.1:
+            # At recorded pitch, PSG's 0.5 s avoids rapid motorboating, not all repetition:
+            # Warren et al. (2001), https://doi.org/10.3758/BF03200511 , reports
+            # motorboating at 50-250 ms, slower whooshing at 250-1000 ms.
+            period = max(period, 0.5)
     if wobble and len(power) * STEP >= 2 * wobble:  # two turns distinguish it from a swell
-        return max(1, round(wobble * hz / 2)) * 2 / hz
+        return max(period, max(1, round(wobble * hz / 2)) * 2 / hz)
     if repeating:
         peaks, _ = signal.find_peaks(10 * np.log10(power), prominence=LEVEL)
         if len(peaks) >= 2:
             # Estimate the turn across all cycles, retaining sub-frame timing.
             turn = np.polyfit(np.arange(len(peaks)), peaks, 1)[0] * STEP
-            return max(2 / hz, turn)
-    return 2 / hz
+            return max(period, turn)
+    return period
 
 
 def _loop(wave, hz, rate, seconds, repeating, wobble):
@@ -116,11 +132,11 @@ def _loop(wave, hz, rate, seconds, repeating, wobble):
     # decay before choosing the rate would move its end by half a window.
     power = 10 ** (levels(wave)[:round(seconds / STEP)] / 10)
     bands = band_power(wave, len(power))
-    period = _period(power, hz, repeating, wobble)
+    first = max(round(0.05 / STEP), math.ceil(2 / hz / STEP))
+    period = _period(power, hz, repeating, wobble, wave[round(first * STEP * SNES_RATE):])
     length = brr.BLOCK * math.ceil(period * rate / brr.BLOCK)
     rate = length / period
     width = max(1, round(period / STEP))
-    first = max(round(0.05 / STEP), math.ceil(2 / hz / STEP))
     floor = power.max() * 10 ** (-GONE / 10)
     last = np.flatnonzero(power >= floor)[-1] + 1
     # Include the first complete quiet window: a held key can already be silent.

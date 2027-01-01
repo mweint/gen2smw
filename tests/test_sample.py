@@ -53,5 +53,7 @@ def test_long_dac_take_keeps_write_times(monkeypatch):
 
 def test_loop_holds_a_wobble_and_whole_cycles():
     power = np.ones(100)
-    assert sample._period(power, 100, False, 1 / 6) == pytest.approx(0.16)
-    assert sample._period(power, 40, False, 1 / 70) == pytest.approx(2 / 40)  # faster than the note itself
+    time = np.arange(SNES_RATE) / SNES_RATE
+    assert sample._period(power, 100, False, 1 / 6, np.sin(2 * np.pi * 100 * time)) == pytest.approx(0.16)
+    # Faster than the note itself.
+    assert sample._period(power, 40, False, 1 / 70, np.sin(2 * np.pi * 40 * time)) == pytest.approx(2 / 40)
