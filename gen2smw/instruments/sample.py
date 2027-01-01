@@ -125,7 +125,7 @@ def _period(power, hz, repeating, wobble, wave):
 
 
 def _loop(wave, hz, rate, seconds, repeating, wobble):
-    """Earliest turn whose tone and S-DSP decay follow the audible sustain."""
+    """Earliest level-neutral turn whose tone follows the audible sustain."""
     if seconds < STEP:
         return None
     # The hardware rate acts on instantaneous amplitude. Integrating a fast
@@ -157,19 +157,24 @@ def _loop(wave, hz, rate, seconds, repeating, wobble):
         times = np.arange(stop - i)
         target = power[i:stop]
         phase = times * STEP % period / STEP if period > 2 / hz else np.zeros_like(times)
-        reference = np.interp(phase, times, target)
+        # Equal phases a turn apart measure the non-repeating level change.
+        # Remove that trend, not the within-turn tremolo or repeating envelope.
+        level = 10 * np.log10(np.maximum(target, floor))
+        slope = (np.interp(period / STEP, times, level) - level[0]) / period
+        reference = np.interp(phase, times, target) / 10 ** (slope * phase * STEP / 10)
         relative = 10 * np.log10(np.maximum(target, floor) / np.maximum(reference, floor))
         end = math.ceil((start + length) * SNES_RATE / rate)
         envelope = _envelope(i, relative, 10 * np.log10(floor / np.maximum(reference, floor)),
-                             time[:end], db[:end])
+                             np.minimum(time[:end], start / rate),
+                             db[:end] - slope * np.maximum(time[:end] - start / rate, 0))
         if envelope is None:
             continue
         shape, sustain, fade = envelope
-        turn = bands[:, i:i + width].mean(axis=1)
+        turn = (bands[:, i:i + width] / 10 ** (slope * np.arange(width) * STEP / 10)).mean(axis=1)
         played = energy[:, i - 1] + turn * fade.sum()
         error = max(abs(10 * np.log10(played[heard] / played.sum() / share[heard])))
         if error <= TONE and error < best:
-            best, choice = error, (rate, start, length, shape, sustain)
+            best, choice = error, (rate, start, length, shape, sustain, slope)
             if best <= MIX:
                 break
     return choice
@@ -198,13 +203,19 @@ def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None):
         count = brr.BLOCK * max(1, math.ceil(seconds * rate / brr.BLOCK))
         samples = _resample(wave, count, rate) * np.minimum(1, (count - np.arange(count)) / (FADE * rate))
     else:
-        rate, start, length, shape, sustain = loop
+        rate, start, length, shape, sustain, slope = loop
         end = start + length
         samples = _resample(held, end + length, rate)[:end]
-        samples /= _held(np.arange(len(samples)) / rate, shape, sustain)
+        time = np.arange(len(samples)) / rate
+        samples /= (_held(np.minimum(time, start / rate), shape, sustain)
+                    * 10 ** (slope * np.maximum(time - start / rate, 0) / 20))
         join = min(start, length, round(2 * rate / hz))
         mix = np.sin(np.arange(join) / join * np.pi / 2) ** 2
-        samples[end-join:end] = samples[end-join:end] * (1 - mix) + samples[start-join:start] * mix
+        tail, head = samples[end-join:end].copy(), samples[start-join:start]
+        # Preserve power for noise as well as phase-matched tones: Var(aX+bY).
+        correlation = np.dot(tail, head) / max(np.linalg.norm(tail) * np.linalg.norm(head), np.finfo(float).tiny)
+        power = (1 - mix) ** 2 + mix ** 2 + 2 * mix * (1 - mix) * correlation
+        samples[end-join:end] = (tail * (1 - mix) + head * mix) / np.sqrt(np.maximum(power, np.finfo(float).eps))
     return _encode(samples, rate, start, sustain, shape)
 
 
