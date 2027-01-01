@@ -29,7 +29,8 @@ def levels(wave: np.ndarray) -> np.ndarray:
 def band_power(wave: np.ndarray, steps: int) -> np.ndarray:
     """Power per octave, measured every STEP around the proposed loop."""
     padded = np.pad(wave[:steps * SIZE], len(WINDOW) // 2)
-    frames = np.lib.stride_tricks.sliding_window_view(padded, len(WINDOW))[::SIZE][:steps]
+    starts = np.arange(0, len(padded) - len(WINDOW) + 1, SIZE)[:steps]
+    frames = padded[starts[:, None] + np.arange(len(WINDOW))]
     spectrum = fft.rfft(frames * (WINDOW / WINDOW.sum()).astype(wave.dtype))
     return np.add.reduceat(abs(spectrum) ** 2, BANDS, axis=1)[:, :-1].T + 1e-12
 
