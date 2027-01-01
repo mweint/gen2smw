@@ -11,51 +11,54 @@ from . import brr, interpolation
 from .power import GONE, STEP, band_power, levels
 
 TONE, LEVEL = 5.3, 3  # dB, audible differences in colour and level
-MIX = 2.7  # dB in any audible octave, since the loop colours every note
+MIX = 2.7  # dB in any audible band, since the loop colours every note
 
 TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordings
 MIN_TOP = 3200  # Hz, retain the attack even on bass sounds
 POWER = 1 - 1e-4  # over 40 dB down, masked by the note
 RATE_RATIO = 2.5  # Nyquist plus the transition band
+KNEE = 0.47  # of the rate, just below Nyquist, where the low pass starts
 FADE = 0.005  # seconds to avoid a click at the end of a one-shot
 # S-DSP samples per exponential step. Zero holds indefinitely.
 PERIODS = np.array([np.inf, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32,
                     24, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2, 1])
-SLOPES = 20 * np.log10(1 - 1 / 256) * SNES_RATE / PERIODS  # dB/s
+SLOPES = 20 * np.log10(1 - 1 / 256) * SNES_RATE / PERIODS  # dB/s; record.py's PSG chooser still uses this
+# ADSR1 decay selects even rates 16..30; ADSR2 sustain levels are eighths of full scale.
+DECAY, LEVELS = np.indices((8, 8)).reshape(2, -1)
+# S-DSP's 11-bit decrement: https://snes.nesdev.org/wiki/DSP_envelopes
+ENVELOPE = [2047]
+while ENVELOPE[-1]:
+    ENVELOPE.append(ENVELOPE[-1] - (ENVELOPE[-1] + 255) // 256)
+ENVELOPE = np.array(ENVELOPE)
+TURNS = np.array([max(0, np.flatnonzero(ENVELOPE < (level + 1) * 256)[0] - 1) for level in LEVELS])
 
 
-# ADSR1 decay selects even rates 16..30. ADSR2 changes to sustain
-# at one of eight levels in eighths of full scale.
-DECAY = np.repeat(np.arange(8), 8)
-LEVELS = np.tile(np.arange(8), 8)
-FALL = SLOPES[16 + 2 * DECAY]
-BREAK = 20 * np.log10((LEVELS + 1) / 8) / FALL
+def _held(time, shape, sustain):
+    """Integer ADSR, with counter phase anchored at key-on."""
+    period = PERIODS[16 + 2 * DECAY[shape]]
+    # DSP tests the next level before the counter fires (SPC_DSP::run_envelope).
+    turn = TURNS[shape] * period / SNES_RATE
+    steps = (np.minimum(time, turn) * SNES_RATE / period
+             + np.maximum(time - turn, 0) * SNES_RATE / PERIODS[sustain])
+    return ENVELOPE[np.minimum(np.floor(steps).astype(int), len(ENVELOPE) - 1)] / 2047
 
 
-def _db(time, shape, sustain):
-    turn = BREAK[shape]
-    return FALL[shape] * np.minimum(time, turn) + SLOPES[sustain] * np.maximum(time - turn, 0)
-
-
+@np.errstate(divide='ignore', invalid='ignore')
 def _envelope(i, relative, floor, stored_time, stored_db):
     """Fit the held fade without sacrificing the attack to sample normalization."""
     time = (i + np.arange(len(relative))) * STEP
-    # Once decay has finished, only the sustain slope matters.
-    shapes = np.r_[7, np.flatnonzero((time[0] < BREAK) & (BREAK < time[-1]))]
-    turn = np.maximum(BREAK[shapes, None], time[0])
-    decay = FALL[shapes, None] * (np.minimum(time, turn) - time[0])
-    held = np.maximum(time - turn, 0)
-    slope = (held * (relative - decay)).sum(1) / (held ** 2).sum(1)
-    rates = abs(slope[:, None] - SLOPES).argmin(axis=1)
-    model = decay + SLOPES[rates, None] * held
-    error = np.mean((relative - np.maximum(model, floor)) ** 2, axis=1)
-    # The chip starts the envelope at key-on. Its inverse must fit through
-    # the last sample of the loop, including any decay before the loop.
-    eligible = [j for j in np.flatnonzero(error <= LEVEL ** 2)
-                if np.max(stored_db - _db(stored_time, shapes[j], rates[j])) <= LEVEL]
-    if eligible:
-        best = min(eligible, key=error.__getitem__)
-        return int(shapes[best]), int(rates[best]), 10 ** (model[best] / 10)
+    shapes, rates = np.indices((len(DECAY), len(PERIODS))).reshape(2, -1)
+    absolute = _held(time, shapes[:, None], rates[:, None])
+    model = 20 * np.log10(absolute / absolute[:, :1])
+    # Volume can write the remaining downward fade, but cannot revive silence.
+    faded = model + np.minimum.accumulate(np.minimum(relative - model, 0), axis=1)
+    for played in (model, faded):
+        error = np.mean((relative - np.maximum(played, floor)) ** 2, axis=1)
+        for best in np.argsort(error)[:np.count_nonzero(error <= LEVEL ** 2)]:
+            shape, rate = int(shapes[best]), int(rates[best])
+            inverse = stored_db - 20 * np.log10(_held(stored_time, shape, rate))
+            if np.max(inverse) <= LEVEL:
+                return shape, rate, 10 ** (played[best] / 10)
 
 
 @dataclass(frozen=True)
@@ -80,7 +83,7 @@ class Sample:
             positions = np.where(positions >= end, self.loop + (positions - end) % (end - self.loop), positions)
         padded = np.r_[0, self.wave, following]
         audio = interpolation.play(padded, np.minimum(positions, end + 1))
-        return audio * 10 ** (_db(np.arange(len(audio)) / SNES_RATE, self.shape, self.sustain) / 20)
+        return audio * _held(np.arange(len(audio)) / SNES_RATE, self.shape, self.sustain)
 
 
 def _rate(wave, top):
@@ -92,18 +95,36 @@ def _rate(wave, top):
     return RATE_RATIO * min(top, max(MIN_TOP, edge))
 
 
-def _period(power, hz, repeating):
-    """Two cycles include half-frequency operators. SSG-EG can repeat a longer envelope."""
+def _period(power, hz, repeating, wobble, wave):
+    """Two cycles include half-frequency operators. SSG-EG and the chip's tremolo can repeat a longer envelope."""
+    period = 2 / hz
+    lag = period * SNES_RATE
+    count = len(wave) - math.ceil(lag)
+    if count > 0:
+        a = wave[:count] - wave[:count].mean()
+        b = np.interp(np.arange(count) + lag, np.arange(len(wave)), wave)
+        b -= b.mean()
+        energy = np.sqrt(np.sum(a * a) * np.sum(b * b))
+        # Gain-normalized cancellation; borrow YIN's 0.1 aperiodicity tolerance,
+        # not an audibility threshold: de Cheveigne & Kawahara (2002), sec. II D,
+        # https://doi.org/10.1121/1.1458024 . Fractional delay avoids rounding the pitch.
+        if energy and 1 - np.sum(a * b) / energy > 0.1:
+            # At recorded pitch, PSG's 0.5 s avoids rapid motorboating, not all repetition:
+            # Warren et al. (2001), https://doi.org/10.3758/BF03200511 , reports
+            # motorboating at 50-250 ms, slower whooshing at 250-1000 ms.
+            period = max(period, 0.5)
+    if wobble and len(power) * STEP >= 2 * wobble:  # two turns distinguish it from a swell
+        return max(period, max(1, round(wobble * hz / 2)) * 2 / hz)
     if repeating:
         peaks, _ = signal.find_peaks(10 * np.log10(power), prominence=LEVEL)
         if len(peaks) >= 2:
             # Estimate the turn across all cycles, retaining sub-frame timing.
             turn = np.polyfit(np.arange(len(peaks)), peaks, 1)[0] * STEP
-            return max(2 / hz, turn)
-    return 2 / hz
+            return max(period, turn)
+    return period
 
 
-def _loop(wave, hz, rate, seconds, repeating):
+def _loop(wave, hz, rate, seconds, repeating, wobble):
     """Earliest turn whose tone and S-DSP decay follow the audible sustain."""
     if seconds < STEP:
         return None
@@ -111,11 +132,11 @@ def _loop(wave, hz, rate, seconds, repeating):
     # decay before choosing the rate would move its end by half a window.
     power = 10 ** (levels(wave)[:round(seconds / STEP)] / 10)
     bands = band_power(wave, len(power))
-    period = _period(power, hz, repeating)
+    first = max(round(0.05 / STEP), math.ceil(2 / hz / STEP))
+    period = _period(power, hz, repeating, wobble, wave[round(first * STEP * SNES_RATE):])
     length = brr.BLOCK * math.ceil(period * rate / brr.BLOCK)
     rate = length / period
     width = max(1, round(period / STEP))
-    first = max(round(0.05 / STEP), math.ceil(2 / hz / STEP))
     floor = power.max() * 10 ** (-GONE / 10)
     last = np.flatnonzero(power >= floor)[-1] + 1
     # Include the first complete quiet window: a held key can already be silent.
@@ -135,7 +156,7 @@ def _loop(wave, hz, rate, seconds, repeating):
             break
         times = np.arange(stop - i)
         target = power[i:stop]
-        phase = times * STEP % period / STEP if repeating else np.zeros_like(times)
+        phase = times * STEP % period / STEP if period > 2 / hz else np.zeros_like(times)
         reference = np.interp(phase, times, target)
         relative = 10 * np.log10(np.maximum(target, floor) / np.maximum(reference, floor))
         end = math.ceil((start + length) * SNES_RATE / rate)
@@ -159,18 +180,17 @@ def _resample(wave, count, rate):
     fine = 8  # sub-samples for interpolation at non-integer rates
     audio = signal.resample_poly(wave[:math.ceil(count * SNES_RATE / rate) + SNES_RATE // 10], fine, 1)
     if rate < SNES_RATE:
-        # Tenth-order low pass with its knee just below Nyquist.
-        filt = signal.butter(10, 0.47 * rate, fs=fine * SNES_RATE, output='sos')
+        filt = signal.butter(10, KNEE * rate, fs=fine * SNES_RATE, output='sos')
         audio = signal.sosfiltfilt(filt, audio)
-    audio = np.interp(np.arange(count) * fine * SNES_RATE / rate, np.arange(len(audio)), audio)
+    audio = np.interp(np.arange(count, dtype=float) * fine * SNES_RATE / rate, np.arange(len(audio)), audio)
     return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)
 
 
-def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0):
+def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None):
     """Fit the loop to the held sound. Only a one-shot must store the ring."""
     held = wave[:round(seconds * SNES_RATE)]
     rate = _rate(held, top)
-    loop = _loop(held, hz, rate, seconds, repeating) if hz else None
+    loop = _loop(held, hz, rate, seconds, repeating, wobble) if hz else None
     if loop is None:
         start, shape, sustain = None, 7, 0
         seconds = min(seconds + ring, len(wave) / SNES_RATE)
@@ -181,7 +201,7 @@ def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0):
         rate, start, length, shape, sustain = loop
         end = start + length
         samples = _resample(held, end + length, rate)[:end]
-        samples *= 10 ** (-_db(np.arange(len(samples)) / rate, shape, sustain) / 20)
+        samples /= _held(np.arange(len(samples)) / rate, shape, sustain)
         join = min(start, length, round(2 * rate / hz))
         mix = np.sin(np.arange(join) / join * np.pi / 2) ** 2
         samples[end-join:end] = samples[end-join:end] * (1 - mix) + samples[start-join:start] * mix

@@ -109,23 +109,34 @@ def _slides(times, path):
         if len(bends) > 1 and at == prev.at:
             at += 1
             ticks -= 1
-        target = _key(at, path[b], ticks)
-        if ticks > 1:
-            # $DD moves by whole semitones with the current fine tuning.
-            step = round(path[b] - current)
-            if step:
-                target = Bend(at, prev.key + step, prev.fraction, ticks)
-            else:
-                target = _key(round((times[a] + times[b]) / 2), path[b])
-        bends.append(target)
+        if ticks == 1:
+            bends.append(_key(at, path[b]))
+            continue
+        # $DD moves by whole semitones with the current fine tuning. What's left is tuned after it. A move of less than
+        # a semitone that it can't make is a change of tuning halfway.
+        move = path[b] - current
+        step = round(move)
+        in_tune = abs(move - step) <= tolerance[b]
+        if step and (in_tune or abs(move) >= 1):
+            bends.append(Bend(at, prev.key + step, prev.fraction, ticks))
+            if not in_tune and at + ticks <= times[-1]:
+                bends.append(_key(at + ticks, path[b]))
+        else:
+            bends.append(_key(round((times[a] + times[b]) / 2), path[b]))
     return tuple(bends)
 
 
 def _pitch(note, tuning, beat):
     source = note.part.source
-    points = {beat.ticks(note.start, (time - source.start) / RATE): tuning.pitch(hz)
-              for time, hz in note.part.pitches}
-    ticks, path = np.array([(t, p) for t, p in points.items() if t < note.sounds]).T
+    # A discrete pitch needs one following tick to close its legato region
+    # before a section jump. This only moves a write on a note's final tick.
+    last = max(0, min(note.sounds - 1, note.ticks - 2))
+    points = {}
+    for time, hz in note.part.pitches:
+        at = beat.ticks(note.start, (time - source.start) / RATE)
+        if at < note.sounds:
+            points[min(last, at)] = tuning.pitch(hz)
+    ticks, path = np.array(list(points.items())).T
     times = beat.seconds(note.start, ticks)
     wave = _vibrato(times, path, beat.frame)
     vibrato, wait = None, 0
@@ -133,8 +144,8 @@ def _pitch(note, tuning, beat):
         onset, centre, delay, hz, depth = wave
         ticks, path = ticks[:onset + 1], np.r_[path[:onset], centre]
         wait = min(BYTE, beat.ticks(note.start, delay))
-        if depth > STILL:
-            vibrato = round(256 * hz * beat.at(note.start)), min(0xF1, round(256 * depth))
+        # A small one counts too: two voices that have it at different times sound like a chorus.
+        vibrato = round(256 * hz * beat.at(note.start)), min(0xF1, round(256 * depth))
     elif (getattr(source, 'lfo', 0) & ym.LFO_ON and source.patch.vibrato
           and source.lfo & 7 < len(ym.VIBRATO_SPEEDS)):
         hz = ym.VIBRATO_SPEEDS[source.lfo & 7]

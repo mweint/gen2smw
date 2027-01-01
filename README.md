@@ -12,24 +12,27 @@ Everything runs in your browser. Your song isn't uploaded anywhere.
 
 ## What it can't do
 
-It'll tell you if it can't do your song. The usual reasons:
+- The SNES plays eight voices at once, and the Genesis ten. Where a song needs more than eight, the quietest are left out.
+- Some songs are too big for the SNES's sound memory. You still get the song, but AddmusicK will say that it doesn't fit.
 
-- More than eight of the Genesis's ten voices sound at once. The SNES can only play eight.
-- It's too big for the SNES's sound memory.
+If it can't read your file at all, it'll tell you why.
 
 I've only tried it on ToeJam & Earl so far, so expect some surprises with other games.
 
 ## How the code is laid out
 
-`gen2smw/` is the converter, in Python. `convert.py` runs its steps, and each step has a folder:
+`gen2smw/` is the converter, in Python. `convert.py` runs its steps, and each step has a file or a folder:
 
-| Step | Folder | What it does |
+| Step | Where | What it does |
 | --- | --- | --- |
 | 1 | `reading/` | Finds the notes and drum hits in the file |
-| 2 | `instruments/` | Records each Genesis instrument and makes a SNES sample of it |
-| 3 | `score/` | Gives every part a SNES channel and puts its notes on the beat |
-| 4 | `loops/` | Finds what the song repeats, so that it's written once |
-| 5 | `song_file/` | Writes the AddmusicK text |
+| 2 | `beat.py` | Finds the tempo and puts the notes on the beat |
+| 3 | `instruments/` | Records each Genesis instrument and makes a SNES sample of it |
+| 4 | `channels.py` | Gives every note a SNES channel |
+| 5 | `lengths.py` | Chooses how long each note is written |
+| 6 | `volume.py` | Sets each note's volume, fades and tremolo |
+| 7 | `pitch.py` | Sets each note's slides and vibrato |
+| 8 | `text.py` | Writes the AddmusicK text, with what repeats written once |
 
 `emulator.py` plays the song and its instruments, so that the converter can hear what they sound like.
 

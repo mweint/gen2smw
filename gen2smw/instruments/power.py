@@ -14,7 +14,9 @@ STEP = 0.01  # seconds between measurements
 GONE = 25  # dB below the peak: too quiet to hear under the rest of the song
 SIZE = round(STEP * SNES_RATE)  # samples in a STEP
 WINDOW = ss.windows.hann(SNES_RATE // 20, sym=False)  # 50 ms resolves two periods at 40 Hz
-BANDS = 40 * 2 ** np.arange(9) * len(WINDOW) // SNES_RATE  # 40 Hz to 10,240 Hz
+# 20 Hz to 10 kHz in the bands that the ear tells apart (Glasberg & Moore 1990). An octave would hide a partial that's
+# missing behind the one next to it.
+BANDS = np.unique(np.rint((10 ** (np.arange(1, 36) / 21.4) - 1) / 0.00437 * len(WINDOW) / SNES_RATE).astype(int))
 
 
 def levels(wave: np.ndarray) -> np.ndarray:
@@ -27,7 +29,7 @@ def levels(wave: np.ndarray) -> np.ndarray:
 
 
 def band_power(wave: np.ndarray, steps: int) -> np.ndarray:
-    """Power per octave, measured every STEP around the proposed loop."""
+    """Power per band, measured every STEP around the proposed loop."""
     padded = np.pad(wave[:steps * SIZE], len(WINDOW) // 2)
     starts = np.arange(0, len(padded) - len(WINDOW) + 1, SIZE)[:steps]
     frames = padded[starts[:, None] + np.arange(len(WINDOW))]

@@ -1,4 +1,5 @@
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -42,9 +43,10 @@ def test_natural_decay_uses_chip_envelope(song, monkeypatch):
     monkeypatch.setattr(emulator, 'render', strike)
     parts = [replace(n, audio=n.audio * np.exp(-20 * np.arange(len(n.audio)) / emulator.SNES_RATE))
              for n in song.parts]
-    instrument, = record(replace(song, parts=parts)).instruments
+    bank = record(replace(song, parts=parts))
+    instrument, = bank.instruments
     assert instrument.sample.loop is not None and instrument.sample.sustain > 0
-    assert instrument.ring == 0
+    assert all(seconds <= part.held for part, seconds in bank.lasts.items())
     assert instrument.sample.data[-brr.BLOCK_BYTES] & 3 == 3
 
 
@@ -59,7 +61,6 @@ def test_self_ending_sound_keeps_its_attack(song, monkeypatch):
 
     monkeypatch.setattr(emulator, 'render', strike)
     instrument, = record.record(song).instruments
-    assert instrument.stop < song.parts[0].held
     sound = instrument.sample
     attack = abs(sound.wave[:round(.05 * sound.rate)]).max()
     assert 20 * np.log10(abs(sound.wave).max() / attack) <= sample.LEVEL
@@ -78,14 +79,15 @@ def test_one_shot_keeps_its_ring(song, monkeypatch):
         return np.column_stack([wave, wave])
 
     monkeypatch.setattr(emulator, 'render', strike)
-    item, = record(replace(song, parts=[part])).instruments
-    sound = item.sample
-    assert sound.loop is None and item.ring > part.held
-    assert len(sound.wave) / sound.rate == pytest.approx(part.held + item.ring, abs=brr.BLOCK / sound.rate)
-    tail = sound.wave[round((part.held + item.ring / 2) * sound.rate):]
+    part = replace(part, audio=strike(SimpleNamespace(length=22050)).mean(1).astype('f'))
+    bank = record(replace(song, parts=[part]))
+    sound, ring = bank.instruments[0].sample, bank.lasts[part] - part.held
+    assert sound.loop is None and ring > part.held
+    assert len(sound.wave) / sound.rate == pytest.approx(part.held + ring, abs=brr.BLOCK / sound.rate)
+    tail = sound.wave[round((part.held + ring / 2) * sound.rate):]
     assert abs(tail).max() > brr.PEAK / 2
     cut = replace(part, audio=part.audio[:round(part.held * emulator.SNES_RATE)])  # the next attack comes at the key-off
-    assert record(replace(song, parts=[cut])).instruments[0].ring == 0
+    assert record(replace(song, parts=[cut])).lasts[cut] == part.held
 
 
 def test_simultaneous_voices(song, bank):
@@ -99,7 +101,7 @@ def test_simultaneous_voices(song, bank):
 def test_ring_over_bar_and_cut_at_attack(song, bank):
     timing = beat.Beat(0.01, {}, 192, None)
     a, b = song.parts[:2]
-    bank = replace(bank, instruments=[replace(bank.instruments[0], ring=0.1)])
+    bank = replace(bank, lasts={a: a.held + .1, b: b.held + .1})
     line = [channels.Play(a, 180, 0), channels.Play(b, 210, 0)]
     first, last = lengths.lengths([line], timing, bank)[0]
     assert first.end == 210
@@ -115,15 +117,15 @@ def test_same_level_and_quiet_notes(song, bank):
 
 
 def test_swell_and_step():
-    rise = volume._commands(volume._levels(25, np.linspace(2, 7, 40) ** 2), 1)
-    assert len(rise) == 2 and rise[1].ticks == 39
-    drop = volume._commands(volume._levels(20, np.repeat([40, 10], 10)), 1)
+    rise = volume._commands(volume._levels(25, np.linspace(2, 7, 40) ** 2, 1))
+    assert len(rise) == 2 and rise[1].ticks > 1
+    drop = volume._commands(volume._levels(20, np.repeat([40, 10], 10), 1))
     assert drop[-1].volume < drop[0].volume
     assert drop[-1].at == 10
 
 
 def test_quiet_fade_uses_both_register_levels():
-    loud, soft = [volume._commands([(0, 0, level)], 1)[0].volume for level in (3, 2)]
+    loud, soft = [volume._commands(volume._levels(level, np.array([level]), 1))[0].volume for level in (3, 2)]
     assert list(volume.REGISTERS[soft:loud + 1]).count(3) > 1
     assert list(volume.REGISTERS[soft:loud + 1]).count(2) > 1
 
@@ -165,7 +167,9 @@ def test_one_extreme_moment_only_saturates_its_own_register(song, bank, monkeypa
     monkeypatch.setattr(volume, '_measure', lambda *args: (10., curve))
     changes = volume.volumes([[note]], bank, beat.Beat(.01, {}, 192, None))[note]
     registers = [volume.REGISTERS[c.volume] for c in changes]
-    assert registers == [round(10 * volume.TARGET / .02), volume.STEPS[-1], registers[0]]
+    usual = round(10 * volume.TARGET / .02)
+    assert registers[:2] == [usual, volume.STEPS[-1]] and len(registers) == 3
+    assert abs(20 * np.log10(registers[2] / usual)) <= volume.CHANGE
 
 
 def test_bend_and_vibrato(song, bank):
@@ -196,7 +200,8 @@ def test_channels_keep_loudest_and_lend_silence(song, bank):
     parts = [replace(a, source=replace(a.source, voice=i), audio=a.audio * (i + 1)) for i in range(9)]
     later = replace(parts[0], start=44100)
     starts = {**dict.fromkeys(parts, 0), later: 96}
-    lines = channels.assign(beat.Beat(.01, starts, 192, None), replace(bank, numbers=dict.fromkeys(starts, 0)))
+    bank = replace(bank, numbers=dict.fromkeys(starts, 0), lasts=dict.fromkeys(starts, .3))
+    lines = channels.assign(beat.Beat(.01, starts, 192, None), bank)
     assert len(lines) == 8
     assert {line[0].part for line in lines} == set(parts[1:])
     assert any(line[-1].part == later for line in lines)
@@ -231,7 +236,7 @@ def test_periodic_drum_repeats_one_turn(renders):
     from gen2smw.reading.drums import Drum
 
     drum = Drum(bytes([0, 255] * 80), 8000, repeats=True)
-    sample, _, _ = _drum(drum)
+    sample = _drum(drum)
     assert len(renders) == 1 and sample.loop == 0
     assert len(sample.wave) / sample.rate == pytest.approx(drum.seconds)
 
@@ -254,21 +259,38 @@ def test_software_vibrato_and_slide():
     assert first.key == 60 and move.key == 53 and move.ticks == 63
 
 
-def test_one_release_measure():
-    from gen2smw.instruments.record import _ring
-    assert _ring(np.array([0., 0., -3., -6., -9.]), .02) == pytest.approx(.03)
-    assert _ring(np.array([0., -60., -60.]), .02) == 0
+def test_each_note_lasts_as_long_as_it_sounds(song):
+    from gen2smw.instruments.record import _lasts
 
+    part = song.parts[0]
+    time = np.arange(16000) / 32000
 
-def test_release_in_isolation_and_silent_hold(bank):
-    item, = bank.instruments
-    # In the source the sound stops at its key-off, 250 ms before the next attack. The isolated take rings for 750 ms.
-    assert item.ring == pytest.approx(.25)
-    item = replace(item, stop=.5)
-    assert item.duration(.25) == .25 + item.ring
-    assert item.duration(1) == .5
+    def lasts(level):
+        return _lasts(replace(part, audio=(np.sin(2 * np.pi * 220 * time) * level).astype('f')))
+    fades = [lasts(np.exp(-fall * np.maximum(time - part.held, 0))) for fall in (10, 40)]
+    assert fades[0] - part.held == pytest.approx(.09, abs=.015)  # 8 dB at 87 dB/s
+    assert fades[1] - part.held == pytest.approx(.02, abs=.015)
+    assert lasts(time < .1) == pytest.approx(.1, abs=.015)  # ends by itself
+    assert _lasts(replace(part, audio=part.audio[:round(part.held * 32000)])) == part.held  # the next attack
 
 
 def test_adjacent_pitch_changes():
     changes = pitch._slides(np.arange(3), np.array([60., 65., 62.]))
     assert [(b.at, b.key) for b in changes] == [(0, 60), (1, 65), (2, 62)]
+
+
+def test_pitch_leaves_a_tick_to_close_before_a_section_jump(song, bank):
+    part = song.parts[0]
+    source = replace(part.source, pitches=((0, 220), (192 * 441, 440), (200 * 441, 880)))
+    note = lengths.Written(replace(part, source=source), 0, 0, 193)
+    path = pitch.pitches([[note]], bank, beat.Beat(.01, {}, 192, None))[note]
+    first, last = path.bends
+    assert last.at == 191 and last.key == first.key + 12
+
+
+def test_rounding_keeps_attacks_on_their_side_of_the_loop(song):
+    # The loop is just before a grid attack; neither may round across the other.
+    parts = [replace(song.parts[0], start=i * 22050 + (100 if i >= 8 else 0)) for i in range(32)]
+    loop = range(8 * 22050 + 50, 32 * 22050 + 50)
+    timing = beat.place(replace(song, parts=parts, loop=loop))
+    assert all((part.start < loop.start) == (at < timing.loop.start) for part, at in timing.starts.items())

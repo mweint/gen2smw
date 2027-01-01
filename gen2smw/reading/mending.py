@@ -17,6 +17,7 @@ HEAD = 64  # how much of a drum's start is enough to recognize it, in samples; t
 UNHEARD_SAMPLES = UNHEARD // 5  # a sample takes about five log steps
 SILENT_HEAD = 12  # a start that moves less than this is silence
 QUIETEST = 3  # what moves less than this isn't heard
+STRIKE = 16  # dB that a new hit rises by: in 36 songs what goes on rises by 10 at most, and a new drum by 23 or more
 ON_FRAMES = 0.95  # 1 if all drums start at the same moment of a frame, 0 if they start at any
 
 
@@ -62,7 +63,12 @@ def _goes_on_longer_elsewhere(before: Run, run: Run, runs: list[Run]) -> bool:
 
 
 def _starts_nowhere_else(before: Run, run: Run, runs: list[Run]) -> bool:
-    """Whether the second run only ever comes right behind the first one's end, which never goes on in another way."""
+    """Whether the second run only ever comes right behind the first one's end, which never goes on in another way.
+
+    A drum is struck once and then fades, so what strikes again is another one.
+    """
+    if _loudest(run.samples) > _loudest(before.samples[-HEAD:]) + STRIKE:
+        return False
     tail, head = before.samples[-HEAD:], run.samples[:HEAD]
     for last, other in pairwise([None, *runs]):
         if other.samples[:HEAD] == head and not (last and _is_right_behind(other, last)
@@ -73,6 +79,13 @@ def _starts_nowhere_else(before: Run, run: Run, runs: list[Run]) -> bool:
     after = [other.samples[end:end + room] for other in runs for end in _ends_of(tail, other.samples)]
     after = [sound for sound in after if len(sound) == room]
     return not after or any(head in sound for sound in after)
+
+
+def _loudest(samples: bytearray) -> float:
+    """How loud the loudest stretch as long as HEAD is, in dB."""
+    wave = np.array(samples, float)
+    stretches = [wave[start:start + HEAD] for start in range(0, max(len(wave) - HEAD, 0) + 1, HEAD // 2)]
+    return 10 * np.log10(max(stretch.var() for stretch in stretches) + 1 / 12)  # and the noise of rounding to 8 bits
 
 
 def _ends_in(sound: bytearray, tail: bytearray) -> bool:

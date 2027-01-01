@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import zip_longest
 
 import numpy as np
 
@@ -96,12 +97,67 @@ def _unit(starts, period):
 
 
 def _attack(time, tick, low, high):
-    """Use the simplest subdivision within the video frame in which the game acted."""
-    for division in (SIXTEENTH, THIRTY_SECOND, SIXTEENTH // 3, SIXTY_FOURTH):
-        at = round(time / tick / division) * division
-        if low <= at <= high and abs(at * tick - time) <= 1:
-            return at
-    return min(high, max(low, round(time / tick)))
+    """The likeliest tick within the video frame in which the game acted. The nearest one if none is a likely place."""
+    nearest = min(high, max(low, round(time / tick)))
+
+    def likely(at):
+        off = abs(at * tick - time)
+        fits = sum(max(1 - off / most, 0) / most for most in MISSES) / len(MISSES)
+        return (fits * tick * sum(share * apart for apart, share in SHARES.items() if at % apart == 0)
+                + (at == nearest) * (1 - sum(SHARES.values())))
+    return max(range(max(low, math.ceil(time / tick - 1 / tick)), min(high, int(time / tick + 1 / tick)) + 1),
+               key=likely, default=nearest)
+
+
+def _origin(starts, sixteenth):
+    """Where the grid starts that the attacks fit best. The first one may itself be early or late.
+
+    It's at most a frame after the first attack, which then counts as on it.
+    """
+    late = _likelihood_if_late(starts - starts[0], sixteenth).argmax() * 4 * sixteenth / PARTS
+    return starts[0] + (late - 1) % sixteenth + 1 - sixteenth
+
+
+def _late(offsets, tick):
+    """How many ticks a whole voice is late, like an echo of another one.
+
+    Its notes then start together by that much after the grid, and not each at the likeliest place around it.
+    Less than a frame late or early doesn't count, because the game acts once a frame.
+    """
+    likely = _likelihood_if_late(offsets, tick * SIXTEENTH)[:PARTS * SIXTEENTH // QUARTER]
+    late = likely.argmax()
+    ticks = round(late * QUARTER / PARTS)
+    apart = min(ticks, SIXTEENTH - ticks) * tick
+    return ticks if apart >= 1 and likely[late] > likely[0] + math.log(PARTS) else 0
+
+
+def _grids(starts, sections, loop):
+    """Where each section's grid starts, its tick in frames, and how many ticks until the next section or the loop's end.
+
+    Steady sections are whole sixteenths long, so that a new tempo starts on the grid, and so does the loop's repeat.
+    """
+    ends = [starts[first] for first, _, _ in sections[1:]]
+    spans = [end - starts[first] for (first, _, _), end in zip(sections, ends)]
+    if loop is not None:
+        back = max((i for i, (first, _, _) in enumerate(sections) if starts[first] <= loop[0]), default=0)
+        spans.append(loop[1] - (loop[0] if back == len(ends) else starts[sections[-1][0]]))
+    units = [_unit(starts[first:after] - starts[first], span)
+             for (first, after, _), span in zip_longest(sections, spans)]
+    origins = [_origin(starts[first:after], unit) if steady else starts[first]
+               for (first, after, steady), unit in zip(sections, units)]
+    ends = origins[1:]
+    if loop is not None:  # as far past the grid as the loop's start is
+        past = loop[0] - origins[back]
+        ends.append(loop[1] - past + units[back] * round(past / units[back]))
+    grids = []
+    for i, (origin, unit, end) in enumerate(zip_longest(origins, units, ends)):
+        ticks = math.inf
+        if end is not None:
+            whole = SIXTEENTH if all(steady for _, _, steady in sections[i:i + 2]) else 1
+            ticks = whole * max(1, round((end - origin) / unit * SIXTEENTH / whole))
+            unit = (end - origin) / ticks * SIXTEENTH
+        grids.append((origin, unit / SIXTEENTH, ticks))
+    return grids
 
 
 def _sections(starts):
@@ -143,29 +199,34 @@ def place(song: Song) -> Beat:
     sections = _sections(starts)
     placed, last, tempos = {}, {}, []
     loop, position = None, 0
-    for first, after, steady in sections:
-        start = starts[first]
-        span = None
-        if after < len(starts):
-            span = starts[after] - start
-        elif song.loop:
-            span = (len(song.loop) if len(sections) == 1 else song.loop.stop) / song.frame
-            if len(sections) > 1:
-                span -= start
-        unit = _unit(starts[first:after] - start, span)
-        tick = unit / SIXTEENTH
+    grids = _grids(starts, sections, song.loop and np.array([song.loop.start, song.loop.stop]) / song.frame)
+    for (first, after, steady), (origin, tick, ticks) in zip(sections, grids):
         tempos.append((position, tick * frame))
-        stop = position + round(span / tick) if span else math.inf
-        if song.loop and start <= song.loop.start / song.frame:
-            marker = position + round((song.loop.start / song.frame - start) / tick)
+        stop = position + ticks
+        if song.loop and (first == 0 or starts[first] <= song.loop.start / song.frame):
+            marker = position + max(0, round((song.loop.start / song.frame - origin) / tick))
         if song.loop and after == len(starts):
-            loop = range(marker, stop + (marker if len(sections) == 1 else 0))
-            stop = loop.stop
+            stop += marker - SIXTEENTH * round(marker / SIXTEENTH)
+            loop = range(marker, stop)
+        voices = np.array([part.source.voice for part in song.parts[first:after]])
+        late = {voice: _late(starts[first:after][voices == voice] - origin, tick) if steady else 0
+                for voice in set(voices.tolist())}
         for part, time in zip(song.parts[first:after], starts[first:after]):
             voice = part.source.voice
             low = max(0, last.get(voice, -1) + 1 - position)
-            offset = time - start
-            at = _attack(offset, tick, low, stop - position - 1) if steady else max(low, round(offset / tick))
+            high = stop - position - 1
+            if song.loop:
+                # Rounding must not put a loop attack in the introduction, or
+                # an introduction attack in the repeated portion of a channel.
+                if part.start < song.loop.start:
+                    high = min(high, marker - position - 1)
+                else:
+                    low = max(low, marker - position)
+            offset = time - origin
+            if steady:
+                at = _attack(offset - late[voice] * tick, tick, low - late[voice], high - late[voice]) + late[voice]
+            else:
+                at = min(high, max(low, round(offset / tick)))
             placed[part] = last[voice] = min(position + at, stop - 1)
         position = stop
     beats = 6 if loop and len(loop) % (4 * QUARTER) and not len(loop) % (6 * QUARTER) else 4

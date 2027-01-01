@@ -149,6 +149,8 @@ def _most_usual(whole: list[np.ndarray], hits: list[np.ndarray], samples: bytes)
 
     That's in its tone and in its tuning, for as long as the usual hit lasts, which is often cut short. Both count in
     the least that's heard. How long a hit takes doesn't tell its tuning: that depends on where the game stops.
+    Of the hits that nobody hears a difference between in those, it's the one that the game stops for as long as usual,
+    because the stops make a drum rough.
     """
     steps = max(int(min(np.median([times[-1] for times in hits]), *(times[-1] for times in whole))), 1)
     waves = [_held(times, samples, steps) for times in hits if times[-1] >= steps]
@@ -161,7 +163,14 @@ def _most_usual(whole: list[np.ndarray], hits: list[np.ndarray], samples: bytes)
         cents = CENTS * (int((moved @ spectrum / (np.linalg.norm(moved, axis=1) + 1e-12)).argmax()) - FURTHEST)
         return max(abs(_tone(wave) - tone).max() / TONE_HEARD, abs(cents) / TUNING_HEARD)
 
-    return min(whole, key=off)
+    usual = np.median([_stopped(times) for times in hits])
+    return min(whole, key=lambda times: (max(off(times), 1), abs(_stopped(times) - usual)))
+
+
+def _stopped(times: np.ndarray) -> float:
+    """The part of a hit that the game stops for."""
+    lasts = np.diff(times)
+    return float(lasts[lasts > 2 * np.median(lasts)].sum() / lasts.sum())
 
 
 def _held(times: np.ndarray, samples: bytes, steps: int) -> np.ndarray:

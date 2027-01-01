@@ -67,8 +67,7 @@ def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Wri
     for line in channels:
         end = beat.loop.stop if beat.loop else float('inf')
         for play, after in zip(line, [*(n.start for n in line[1:]), end]):
-            duration = bank.instruments[play.instrument].duration(play.part.held)
-            choices = _options(play, after - play.start, beat, duration)
+            choices = _options(play, after - play.start, beat, bank.lasts[play.part])
             options[play] = choices
             votes[play.instrument].update({gate for _, gate in choices})
 

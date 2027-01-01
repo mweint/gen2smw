@@ -52,8 +52,7 @@ def _tremolo(note, beat, curve):
     """Separate the audible LFO fundamental from the held level and its slow trend."""
     source = note.part.source
     patch = getattr(source, 'patch', None)
-    if not (isinstance(patch, ym.Patch) and patch.tremolo and source.lfo & ym.LFO_ON
-            and any(op and op[3] & 0x80 for op in patch.operators)):
+    if not (isinstance(patch, ym.Patch) and patch.wobbles(source.lfo)[0]):
         return None, curve
     hz = ym.LFO_SPEEDS[source.lfo & 7]
     if hz > ym.VIBRATO_SPEEDS[-1] or len(curve) * beat.at(note.start) * hz < 2:
@@ -119,31 +118,38 @@ def _groups(values):
     yield group
 
 
-def _levels(base, curve):
-    """Extend a straight fade in v until no slope stays in the audible corridor."""
-    if np.all(abs(20 * np.log10(np.maximum(curve, 1e-12) / max(base, 1e-12))) <= CHANGE):
-        yield 0, 0, base
+def _levels(base, curve, gain):
+    """Keep one volume as long as nobody hears the difference, then the longest straight fade that stays as close.
+
+    Each fade starts at the volume that the last one really ended at.
+    """
+    def steps(level):
+        db = 20 * np.log10(np.maximum(STEPS, 1e-12))
+        return abs(db - 20 * np.log10(np.maximum(gain * np.atleast_1d(level), 1e-12))[:, None]).argmin(axis=1)
+    # Quiet registers are further apart than what is heard. Then the nearest to either edge will do.
+    lowest, highest = steps(curve / 10 ** (CHANGE / 20)), steps(curve * 10 ** (CHANGE / 20))
+    lower, upper, wanted = FIRST[lowest], FIRST[highest] + WIDTH[highest] - 1, CENTERS[steps(curve)]
+    volume, size = int(CENTERS[steps(base)[0]]), len(curve)
+    if lower.max() <= upper.min():
+        yield 0, 0, int(np.clip(volume, lower.max(), upper.min()))
         return
-    # v is proportional to the square root of amplitude. Keep each line within 3 dB.
-    target = np.sqrt(curve)
-    margin = 10 ** (CHANGE / 40)
-    start = 0
-    yield 0, 0, curve[0]
-    while start < len(target) - 1:
-        low, high = -np.inf, np.inf
-        for end in range(start + 1, min(len(target), start + MAX_FADE + 1)):
-            lower = (target[end] / margin - target[start]) / (end - start)
-            upper = (target[end] * margin - target[start]) / (end - start)
-            if max(low, lower) > min(high, upper):
-                end -= 1
-                break
-            low, high = max(low, lower), min(high, upper)
-        if not low <= 0 <= high:
-            duration = end - start
-            slope = np.clip((target[end] - target[start]) / duration, low, high)
-            level = (target[start] + duration * slope) ** 2
-            yield (end, 0, level) if duration == 1 else (start, duration, level)
-        start = end
+    at, volume = 0, int(wanted[0])
+    yield 0, 0, volume
+    while at < size:
+        outside = np.flatnonzero((volume < lower[at:]) | (volume > upper[at:]))
+        if not len(outside):
+            return
+        ticks = np.arange(1, min(MAX_FADE, size - at) + 1)
+        low = np.maximum.accumulate((lower[at:at + len(ticks)] - volume) / ticks)
+        high = np.minimum.accumulate((upper[at:at + len(ticks)] - volume) / ticks)
+        duration = int(np.flatnonzero(low <= high)[-1]) + 1
+        if duration <= outside[0]:  # a fade from here gets no further than the same volume does
+            at += int(outside[0])
+            continue
+        slope = np.clip((wanted[at + duration - 1] - volume) / duration, low[duration - 1], high[duration - 1])
+        volume = round(volume + slope * duration)
+        yield at, duration if duration > 1 else 0, volume
+        at += duration
 
 
 def _mix(parts):
@@ -177,14 +183,10 @@ def _gain(mix, loudest):
     return 1 / limit if limit else 1
 
 
-def _commands(levels, gain, tremolo=None):
-    """Round the chosen endpoints to the driver's available volume steps."""
-    commands = []
-    for at, ticks, level in levels:
-        v = int(CENTERS[abs(STEPS - gain * level).argmin()])
-        if not commands or v != commands[-1].volume:
-            commands.append(Change(at, ticks, v, None if commands else tremolo))
-    return tuple(commands)
+def _commands(levels, tremolo=None):
+    """Pack the already executable plan without changing its endpoints."""
+    return tuple(Change(at, ticks, value, tremolo if i == 0 else None)
+                 for i, (at, ticks, value) in enumerate(levels))
 
 
 def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written, tuple[Change, ...]]:
@@ -209,5 +211,5 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
             high = min(min(base * same, measured[n].min() * motion) for base, n in group)
             level = np.sqrt(low * high) if low <= high else np.mean([base for base, _ in group])
             for _, note in group:
-                result[note] = _commands(_levels(level, measured[note]), gain, tremolos[note])
+                result[note] = _commands(_levels(level, measured[note], gain), tremolos[note])
     return result
