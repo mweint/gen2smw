@@ -3,6 +3,7 @@ import { hidePlayer, showPlayer } from "./player.js";
 const drop = document.getElementById("drop");
 const input = document.getElementById("file");
 const status = document.getElementById("status");
+const working = document.getElementById("working");
 const preview = document.createElement("span");
 const worker = new Worker("web/worker.js", { type: "module" });
 let name = ""; // of the song that is being converted, without its extension
@@ -22,6 +23,7 @@ async function convert(file) {
 function setBusy(busy) {
   input.disabled = busy;
   drop.classList.toggle("busy", busy);
+  working.hidden = !busy;
 }
 
 function download(zip) {
@@ -52,6 +54,7 @@ worker.onmessage = ({ data: { zip, error, previewError, tracks, rate } }) => {
   }
 };
 worker.onerror = () => {
+  working.hidden = true;
   if (preview.isConnected) {
     preview.textContent = " Can't play the SNES port because the audio worker stopped.";
     return;
