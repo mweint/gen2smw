@@ -151,3 +151,20 @@ def test_separated_pitch_changes_share_the_original_attack(song):
     bends = Pitch((Bend(0, 60, 0), Bend(4, 62, 0), Bend(22, 65, 0)), None)
     words = text._note(note, bends, changes, Beat(.01, {}, 192, None), {}, None)
     assert words.endswith('$F4$01 r=1')
+
+
+def test_notes_after_the_loop_start_declare_all_settings(song):
+    """The song's end leaves another instrument, volume, vibrato and tremolo, whether or not a note is held across."""
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    plain, moving = Pitch((Bend(0, 60, 0),), None), Pitch((Bend(0, 60, 0),), (4, 32))
+    for seam in (24, 48):  # inside the first note, and between two
+        notes = [Written(song.parts[0], start, instrument, 48) for start, instrument in ((0, 0), (48, 0), (96, 1))]
+        pitches = dict(zip(notes, (plain, plain, moving)))
+        volumes = dict(zip(notes, ((Change(0, 0, 90),), (Change(0, 0, 90),), (Change(0, 0, 50, (0, 8, 32)),))))
+        words = ' '.join(text._phrases(notes, Beat(.01, {}, 192, slice(seam, 144)), 144, pitches, volumes, ()))
+        repeated = words.partition('/')[2].partition('@31')[0].split()
+        assert {'@30', 'v90', 'y20', '$DF', '$FD', 'q7f', 'o4'} <= set(repeated)

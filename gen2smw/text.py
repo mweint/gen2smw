@@ -172,6 +172,9 @@ def _rest(start, end, tempos):
 def _phrases(line, beat, end, pitches, volumes, tempos):
     """A phrase starts at the first attack of its bar, even when the preceding note rings across it."""
     seam = beat.loop.start if beat.loop else None
+    # The channel comes back to the seam with the settings of the song's end, so what follows declares its own.
+    # Tremolo is off until something turns it on.
+    unknown = {'tremolo': None} if any(volumes[n][0].tremolo for n in line) else {}
     position, bar, words, state = 0, None, [], {}
     for n in line:
         if seam is not None and position <= seam <= n.start:
@@ -180,7 +183,7 @@ def _phrases(line, beat, end, pitches, volumes, tempos):
             if words:
                 yield ' '.join(words)
             yield '/'
-            position, words, state = seam, [], {}
+            position, words, state, seam = seam, [], dict(unknown), None
         if position < n.start:
             words.append(_rest(position, n.start, tempos))
         if words and n.start // beat.bar != bar:
@@ -194,8 +197,8 @@ def _phrases(line, beat, end, pitches, volumes, tempos):
         across = seam - n.start if seam is not None else None
         words.append(_note(n, pitches[n], volumes[n], beat, state, across, tempos))
         position = n.end
-        if n.start == seam or seam is not None and n.start < seam < position:
-            seam = None
+        if seam is not None and seam < position:
+            state, seam = dict(unknown), None
     if seam is not None and position <= seam:
         if position < seam:
             words.append(_rest(position, seam, tempos))
