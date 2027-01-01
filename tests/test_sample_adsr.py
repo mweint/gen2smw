@@ -35,7 +35,7 @@ def test_one_envelope_fits_unwinds_holds_and_reaches_silence():
     # Synthetic held plateau followed by a fast volume fade: ADSR alone cannot
     # fit it. The fallback must keep a live loop for volume.py to turn down.
     relative = np.r_[np.zeros(20), np.linspace(0, -sample.GONE, 5)]
-    fitted = sample._envelope(5, relative, -sample.GONE, np.arange(1600) / 32000, np.zeros(1600))
+    fitted = sample._envelope(sample._envelopes(5 + len(relative))[:, 5:], relative, -sample.GONE, np.arange(1600) / 32000, np.zeros(1600))
     assert fitted is not None
     shape, rate, power = fitted
     assert np.all(sample._held((5 + np.arange(len(relative))) * sample.STEP, shape, rate) > 0)

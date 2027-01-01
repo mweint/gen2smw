@@ -11,6 +11,7 @@ import numpy as np
 BLOCK = 16  # samples per block
 BLOCK_BYTES = 9
 HEADER = 2  # bytes
+MEMORY = 0x10000  # bytes of the sound chip's memory
 PEAK = 14500  # the SNES distorts samples much louder than this
 # What the decoder's filters guess the next sample to be, with their rounding: so many times the last one, less some
 # of that (as a multiple, and how far that is shifted down), less the one before it, plus some of that (in 16ths)

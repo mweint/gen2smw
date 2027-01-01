@@ -43,19 +43,25 @@ def _held(time, shape, sustain):
     return ENVELOPE[np.minimum(np.floor(steps).astype(int), len(ENVELOPE) - 1)] / 2047
 
 
+SHAPES, RATES = np.indices((len(DECAY), len(PERIODS))).reshape(2, -1)
+
+
+@np.errstate(divide='ignore')
+def _envelopes(steps):
+    """Every envelope of the chip in dB at every STEP, worked out once for all loops that are tried."""
+    return 20 * np.log10(_held(np.arange(steps) * STEP, SHAPES[:, None], RATES[:, None]))
+
+
 @np.errstate(divide='ignore', invalid='ignore')
-def _envelope(i, relative, floor, stored_time, stored_db):
+def _envelope(envelopes, relative, floor, stored_time, stored_db):
     """Fit the held fade without sacrificing the attack to sample normalization."""
-    time = (i + np.arange(len(relative))) * STEP
-    shapes, rates = np.indices((len(DECAY), len(PERIODS))).reshape(2, -1)
-    absolute = _held(time, shapes[:, None], rates[:, None])
-    model = 20 * np.log10(absolute / absolute[:, :1])
-    # Volume can write the remaining downward fade, but cannot revive silence.
-    faded = model + np.minimum.accumulate(np.minimum(relative - model, 0), axis=1)
-    for played in (model, faded):
+    model = envelopes - envelopes[:, :1]
+    for written in (False, True):
+        # Volume can write the remaining downward fade, but cannot revive silence.
+        played = model + np.minimum.accumulate(np.minimum(relative - model, 0), axis=1) if written else model
         error = np.mean((relative - np.maximum(played, floor)) ** 2, axis=1)
         for best in np.argsort(error)[:np.count_nonzero(error <= LEVEL ** 2)]:
-            shape, rate = int(shapes[best]), int(rates[best])
+            shape, rate = int(SHAPES[best]), int(RATES[best])
             inverse = stored_db - 20 * np.log10(_held(stored_time, shape, rate))
             if np.max(inverse) <= LEVEL:
                 return shape, rate, 10 ** (played[best] / 10)
@@ -149,10 +155,11 @@ def _loop(wave, hz, rate, seconds, repeating, wobble):
     time = np.arange(len(wave)) / SNES_RATE
     with np.errstate(divide='ignore'):
         db = 20 * np.log10(abs(wave) / max(abs(wave).max(), np.finfo(float).tiny))
+    envelopes = _envelopes(stop)
     best, choice = np.inf, None
     for i in range(first, last - width):
         start = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK
-        if (start + length) / rate >= seconds:
+        if (start + length) / rate >= seconds or (start + length) // brr.BLOCK * brr.BLOCK_BYTES > brr.MEMORY:
             break
         times = np.arange(stop - i)
         target = power[i:stop]
@@ -164,7 +171,7 @@ def _loop(wave, hz, rate, seconds, repeating, wobble):
         reference = np.interp(phase, times, target) / 10 ** (slope * phase * STEP / 10)
         relative = 10 * np.log10(np.maximum(target, floor) / np.maximum(reference, floor))
         end = math.ceil((start + length) * SNES_RATE / rate)
-        envelope = _envelope(i, relative, 10 * np.log10(floor / np.maximum(reference, floor)),
+        envelope = _envelope(envelopes[:, i:], relative, 10 * np.log10(floor / np.maximum(reference, floor)),
                              np.minimum(time[:end], start / rate),
                              db[:end] - slope * np.maximum(time[:end] - start / rate, 0))
         if envelope is None:

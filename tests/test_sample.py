@@ -57,3 +57,11 @@ def test_loop_holds_a_wobble_and_whole_cycles():
     assert sample._period(power, 100, False, 1 / 6, np.sin(2 * np.pi * 100 * time)) == pytest.approx(0.16)
     # Faster than the note itself.
     assert sample._period(power, 40, False, 1 / 70, np.sin(2 * np.pi * 40 * time)) == pytest.approx(2 / 40)
+
+
+def test_loop_starts_within_the_sound_memory():
+    # The sound changes after 5 s, and everything before that is more than the chip holds.
+    time = np.arange(7 * SNES_RATE) / SNES_RATE
+    wave = np.sin(2 * np.pi * np.where(time < 5, 8000, 1000) * time)
+    made = sample.make(wave, 7, hz=1000)
+    assert made.loop is None or made.loop // 16 * 9 < 0x10000
