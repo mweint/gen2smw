@@ -63,9 +63,9 @@ def test_second_strike_is_another_drum():
 
 
 def test_usual_drum_stops_as_long_as_most():
-    samples = bytes((128 + 100 * np.sin(np.arange(1200) / 3)).astype(np.uint8))
-
-    def hit(stop):
-        return np.cumsum(np.where(np.arange(1200) % 150 == 149, stop, 4))
-    hits = [hit(stop) for stop in (150, 100, 102, 104, 50)]
+    fade = np.exp(-np.arange(1200) / 300)
+    samples = bytes((128 + 90 * np.random.default_rng(9).uniform(-1, 1, 1200) * fade).astype(np.uint8))
+    places = np.random.default_rng(7).integers(1, 149, 5)
+    hits = [np.cumsum(np.where(np.arange(1200) % 150 == place, stop, 4))
+            for place, stop in zip(places, (60, 90, 100, 110, 140))]
     assert drums._most_usual(hits, hits, samples) is hits[2]
