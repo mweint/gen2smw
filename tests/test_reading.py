@@ -1,6 +1,8 @@
 from dataclasses import replace
 
-from gen2smw.reading import fm, vgm, ym2612 as ym
+import numpy as np
+
+from gen2smw.reading import fm, mending, vgm, ym2612 as ym
 from gen2smw.reading.song import read_song
 
 
@@ -46,3 +48,15 @@ def test_square_and_noise_follow_the_same_clock():
     assert (tone.patch, noise.patch) == (sn.Waveform.SQUARE, sn.Waveform.NOISE)
     assert len(tone.pitches) == len(noise.pitches) == 2
     assert tone.pitches[-1][1] == sn.NOISE_BITS * noise.pitches[-1][1]
+
+
+def test_second_strike_is_another_drum():
+    rng = np.random.default_rng(1)
+    drum = 128 + 100 * np.exp(-np.arange(1200) / 200) * rng.uniform(-1, 1, 1200)
+
+    def joined(second):
+        first = vgm.Run(0, list(range(0, 4000, 5)), bytearray(drum[:800].astype(np.uint8)))
+        after = vgm.Run(5000, list(range(4000, 4000 + 5 * len(second), 5)), bytearray(second.astype(np.uint8)))
+        return len(mending.mended([first, after])) == 1
+    assert joined(drum[800:])  # the rest of it
+    assert not joined(np.r_[drum[800:1000], drum[:800]])  # a pause and a new hit
