@@ -49,7 +49,7 @@ def test_tempo_during_silence():
     assert text._rest(12, 84, [(36, 't48')]) == 'r8 t48 r4'
 
 
-def test_each_bar_declares_its_octave(song):
+def test_each_bar_declares_its_compiler_state(song):
     from gen2smw.beat import Beat
     from gen2smw.lengths import Written
     from gen2smw.pitch import Bend, Pitch
@@ -60,6 +60,7 @@ def test_each_bar_declares_its_octave(song):
     volumes = dict.fromkeys(notes, (Change(0, 0, 100),))
     bars = list(text._phrases(notes, Beat(.01, {}, 192, None), 768, pitches, volumes, ()))
     assert all('o5 c1' in bar for bar in bars)
+    assert all('q7f' in bar for bar in bars)
 
 
 def test_fractional_bend_one_tick_before_fade(song):
@@ -87,6 +88,8 @@ def test_key_change_one_tick_before_fade(song):
     volume = (Change(0, 0, 120), Change(5, 5, 80))
     words = text._note(note, pitch, volume, Beat(0.01, {}, 192, None), {}, None)
     assert 'd=1' in words and words.count('$F4$01') == 2 and '$DD' not in words
+    assert words.index('$F4$01') < words.index('o4')
+    assert 'd=1 $E8$05$50 $F4$01' in words and words.endswith('q7f ^=2')
 
 
 def test_square_notes_share_one_sample(renders):
@@ -114,3 +117,37 @@ def test_slides_finish_before_the_next_tie():
 
     moves = [Bend(0, 58, 0, 32), Bend(32, 57, 0, 5), Bend(37, 60, 0, 192)]
     assert [steps for _, (_, steps) in text._moves(moves, [0, 12, 229])] == [30, 4, 190]
+
+
+def test_fade_boundary_cannot_extend_a_gated_note(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    note = Written(song.parts[0], 0, 0, 84, 1)
+    changes = (Change(0, 0, 82), Change(30, 2, 95))
+    words = text._note(note, Pitch((Bend(0, 60, 0),), None), changes, Beat(.01, {}, 192, None), {}, None)
+    assert note.sounds == 33
+    assert words.endswith('q7f ^=2 r=50')
+
+
+def test_separated_pitch_changes_share_the_original_attack(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    note = Written(song.parts[0], 0, 0, 24)
+    bends = Pitch((Bend(0, 60, 0), Bend(4, 62, 0), Bend(16, 65, 0)), None)
+    changes = (Change(0, 0, 120), Change(5, 4, 80), Change(17, 4, 100))
+    words = text._note(note, bends, changes, Beat(.01, {}, 192, None), {}, None)
+    assert words.count('$F4$01') == 2
+    assert words.index('$F4$01') < words.index('o4')
+    assert 'd=1' in words and 'f=1' in words and words.endswith('q7f ^=2')
+    assert 'f=1 $E8$04$64 $F4$01' in words
+    # A last-tick pitch closes legato at the chosen release, before the
+    # section jump; the remaining tick is a rest and cannot retrigger.
+    bends = Pitch((Bend(0, 60, 0), Bend(4, 62, 0), Bend(22, 65, 0)), None)
+    words = text._note(note, bends, changes, Beat(.01, {}, 192, None), {}, None)
+    assert words.endswith('$F4$01 r=1')

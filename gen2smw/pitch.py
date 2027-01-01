@@ -123,9 +123,15 @@ def _slides(times, path):
 
 def _pitch(note, tuning, beat):
     source = note.part.source
-    points = {beat.ticks(note.start, (time - source.start) / RATE): tuning.pitch(hz)
-              for time, hz in note.part.pitches}
-    ticks, path = np.array([(t, p) for t, p in points.items() if t < note.sounds]).T
+    # A discrete pitch needs one following tick to close its legato region
+    # before a section jump. This only moves a write on a note's final tick.
+    last = max(0, min(note.sounds - 1, note.ticks - 2))
+    points = {}
+    for time, hz in note.part.pitches:
+        at = beat.ticks(note.start, (time - source.start) / RATE)
+        if at < note.sounds:
+            points[min(last, at)] = tuning.pitch(hz)
+    ticks, path = np.array(list(points.items())).T
     times = beat.seconds(note.start, ticks)
     wave = _vibrato(times, path, beat.frame)
     vibrato, wait = None, 0

@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from itertools import pairwise, groupby
 
 from .beat import Beat, DRIVER_TICK
-from .lengths import LONGEST, PLAIN, SPLIT_FROM, TRIPLETS, WHOLE
+from .lengths import LONGEST, PLAIN, SPLIT_FROM, TRIPLETS, WHOLE, sounding
 from .instruments.record import Bank
 from .reading.ym2612 import Speakers
 from .reading.vgm import RATE, Tags
@@ -75,7 +75,6 @@ def _note(n, pitch, volume, beat, state, seam, tempos=()):
         if n.start <= pos < n.end:
             commands[pos - n.start].append(command)
     commands[0] += _settings(state, '@', f'@{FIRST + n.instrument}')
-    commands[0] += _settings(state, 'q', f'q{n.gate}f')
     vib = '$DF' if not pitch.vibrato else '$DE$%02X$%02X$%02X' % (pitch.wait, *pitch.vibrato)
     # A zero-speed vibrato keeps the driver's fractional pitch updates active on ties.
     if len(pitch.bends) > 1 and not pitch.vibrato:
@@ -100,22 +99,36 @@ def _note(n, pitch, volume, beat, state, seam, tempos=()):
     if seam is not None and 0 < seam < n.ticks:
         commands[seam].insert(0, '/')
     words = []
-    bends = dict(_moves(moves, [*commands, n.ticks]))
-    boundaries = sorted({*commands, *bends, n.ticks})
-    # $DD is read during its preceding tie. With only one tick between
-    # commands, spell the new key in legato and turn it off inside the note.
+    # SubC_1 clears the driver's legato latch. Only the original attack may
+    # prime it; enabling legato on a tie lets the next named pitch key on.
+    last = max(commands)
+    gate = n.gate
+    release = None
+    if moves or last + sounding(n.ticks - last, gate) != n.sounds:
+        # q gates the final driver length, not the logical note. Spell its
+        # already chosen release with a final two-tick q7 tie, then a rest.
+        gate = 7
+        # An explicit q prevents AddmusicK from merging this final tie into
+        # the preceding length and moving its release one tick earlier.
+        if n.sounds > 1:
+            commands[n.sounds - 1].append('q7f')
+        release = min(n.ticks, n.sounds + 1)
+        commands[release]
+    commands[0] += _settings(state, 'q', f'q{gate}f')
+    bends = dict(_moves(moves, [*(at for at in commands if at < n.sounds), n.sounds]))
     short = {at for (at, (b, steps)), a in zip(bends.items(), pitch.bends)
              if a.key != b.key and not steps}
-    legato = False
+    if short:
+        commands[0].append('$F4$01')
+        # Close on the first tie after the last named pitch. A section jump
+        # can skip other channels' commands at its very last tick.
+        commands[max(short) + 1].append('$F4$01')
+    boundaries = sorted({*commands, *bends, n.ticks})
     for at, until in pairwise(boundaries):
         words.extend(commands[at])
-        connected = at in short or until in short
-        if connected != legato:
-            words.append('$F4$01')
-            legato = connected
         bend, steps = bends.get(at, (None, 0))
         slide = ''
-        symbol = '^'
+        symbol = 'r' if release is not None and at >= n.sounds else '^'
         duration = until - at
         if not at:
             words += _settings(state, 'fraction', f'$EE${initial.fraction:02X}')
@@ -140,6 +153,7 @@ def _note(n, pitch, volume, beat, state, seam, tempos=()):
                 words.append('^' + _length(duration - first))
         else:
             words.append(symbol + _length(duration))
+    words.extend(commands[n.ticks])
     return ' '.join(words)
 
 
@@ -172,9 +186,10 @@ def _phrases(line, beat, end, pitches, volumes, tempos):
         if words and n.start // beat.bar != bar:
             yield ' '.join(words)
             words = []
-            # Octave is compiler state. Calling a labelled bar doesn't execute
-            # its octave directives again, so the next bar needs its own.
-            state.pop('octave', None)
+            # Octave and q are compiler state. Calling a labelled bar doesn't
+            # parse its directives again, so the next bar declares both.
+            for key in ('octave', 'q'):
+                state.pop(key, None)
         bar = n.start // beat.bar
         across = seam - n.start if seam is not None else None
         words.append(_note(n, pitches[n], volumes[n], beat, state, across, tempos))

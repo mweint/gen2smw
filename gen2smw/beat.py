@@ -164,8 +164,16 @@ def place(song: Song) -> Beat:
         for part, time in zip(song.parts[first:after], starts[first:after]):
             voice = part.source.voice
             low = max(0, last.get(voice, -1) + 1 - position)
+            high = stop - position - 1
+            if song.loop:
+                # Rounding must not put a loop attack in the introduction, or
+                # an introduction attack in the repeated portion of a channel.
+                if part.start < song.loop.start:
+                    high = min(high, marker - position - 1)
+                else:
+                    low = max(low, marker - position)
             offset = time - start
-            at = _attack(offset, tick, low, stop - position - 1) if steady else max(low, round(offset / tick))
+            at = _attack(offset, tick, low, high) if steady else min(high, max(low, round(offset / tick)))
             placed[part] = last[voice] = min(position + at, stop - 1)
         position = stop
     beats = 6 if loop and len(loop) % (4 * QUARTER) and not len(loop) % (6 * QUARTER) else 4
