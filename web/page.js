@@ -1,12 +1,14 @@
-import { hidePlayer, showPlayer } from "./player.js";
+import { clock, hidePlayer, showPlayer } from "./player.js";
 
 const drop = document.getElementById("drop");
 const input = document.getElementById("file");
 const status = document.getElementById("status");
 const working = document.getElementById("working");
 const step = document.getElementById("step");
+const elapsed = document.getElementById("elapsed");
 const preview = document.createElement("span");
 const worker = new Worker("web/worker.js", { type: "module" });
+let timer; // shows how long the converter has been at it
 let name = ""; // of the song that is being converted, without its extension
 
 async function convert(file) {
@@ -16,7 +18,7 @@ async function convert(file) {
   if (previous) URL.revokeObjectURL(previous.href);
   name = file.name.replace(/\.(vgm|vgz)$/i, "");
   setBusy(true);
-  status.textContent = `Converting ${file.name}. This can take a minute or two.`;
+  status.textContent = `Converting ${file.name}. A long song can take several minutes.`;
   const data = await file.arrayBuffer();
   worker.postMessage({ data, name }, [data]);
 }
@@ -25,6 +27,12 @@ function setBusy(busy) {
   input.disabled = busy;
   drop.classList.toggle("busy", busy);
   working.hidden = !busy;
+  clearInterval(timer);
+  if (!busy) return;
+  const started = performance.now();
+  const show = () => elapsed.textContent = clock((performance.now() - started) / 1000);
+  show();
+  timer = setInterval(show, 1000);
 }
 
 function download(zip) {

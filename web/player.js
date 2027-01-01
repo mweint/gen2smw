@@ -6,7 +6,7 @@ const time = document.getElementById("time");
 let audio, buffers, source, started, frame;
 let version = 0;
 
-function clock(seconds) {
+export function clock(seconds) {
   return Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
 }
 
