@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from gen2smw.reading import fm, mending, vgm, ym2612 as ym
+from gen2smw.reading import drums, fm, mending, vgm, ym2612 as ym
 from gen2smw.reading.song import read_song
 
 
@@ -60,3 +60,12 @@ def test_second_strike_is_another_drum():
         return len(mending.mended([first, after])) == 1
     assert joined(drum[800:])  # the rest of it
     assert not joined(np.r_[drum[800:1000], drum[:800]])  # a pause and a new hit
+
+
+def test_usual_drum_stops_as_long_as_most():
+    samples = bytes((128 + 100 * np.sin(np.arange(1200) / 3)).astype(np.uint8))
+
+    def hit(stop):
+        return np.cumsum(np.where(np.arange(1200) % 150 == 149, stop, 4))
+    hits = [hit(stop) for stop in (150, 100, 102, 104, 50)]
+    assert drums._most_usual(hits, hits, samples) is hits[2]
