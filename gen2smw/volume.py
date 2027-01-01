@@ -52,8 +52,7 @@ def _tremolo(note, beat, curve):
     """Separate the audible LFO fundamental from the held level and its slow trend."""
     source = note.part.source
     patch = getattr(source, 'patch', None)
-    if not (isinstance(patch, ym.Patch) and patch.tremolo and source.lfo & ym.LFO_ON
-            and any(op and op[3] & 0x80 for op in patch.operators)):
+    if not (isinstance(patch, ym.Patch) and patch.wobbles(source.lfo)[0]):
         return None, curve
     hz = ym.LFO_SPEEDS[source.lfo & 7]
     if hz > ym.VIBRATO_SPEEDS[-1] or len(curve) * beat.at(note.start) * hz < 2:

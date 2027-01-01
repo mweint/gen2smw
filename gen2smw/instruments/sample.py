@@ -93,8 +93,10 @@ def _rate(wave, top):
     return RATE_RATIO * min(top, max(MIN_TOP, edge))
 
 
-def _period(power, hz, repeating):
-    """Two cycles include half-frequency operators. SSG-EG can repeat a longer envelope."""
+def _period(power, hz, repeating, wobble):
+    """Two cycles include half-frequency operators. SSG-EG and the chip's tremolo can repeat a longer envelope."""
+    if wobble and len(power) * STEP >= 2 * wobble:  # two turns distinguish it from a swell
+        return round(wobble * hz / 2) * 2 / hz
     if repeating:
         peaks, _ = signal.find_peaks(10 * np.log10(power), prominence=LEVEL)
         if len(peaks) >= 2:
@@ -104,7 +106,7 @@ def _period(power, hz, repeating):
     return 2 / hz
 
 
-def _loop(wave, hz, rate, seconds, repeating):
+def _loop(wave, hz, rate, seconds, repeating, wobble):
     """Earliest turn whose tone and S-DSP decay follow the audible sustain."""
     if seconds < STEP:
         return None
@@ -112,7 +114,7 @@ def _loop(wave, hz, rate, seconds, repeating):
     # decay before choosing the rate would move its end by half a window.
     power = 10 ** (levels(wave)[:round(seconds / STEP)] / 10)
     bands = band_power(wave, len(power))
-    period = _period(power, hz, repeating)
+    period = _period(power, hz, repeating, wobble)
     length = brr.BLOCK * math.ceil(period * rate / brr.BLOCK)
     rate = length / period
     width = max(1, round(period / STEP))
@@ -136,7 +138,7 @@ def _loop(wave, hz, rate, seconds, repeating):
             break
         times = np.arange(stop - i)
         target = power[i:stop]
-        phase = times * STEP % period / STEP if repeating else np.zeros_like(times)
+        phase = times * STEP % period / STEP if period > 2 / hz else np.zeros_like(times)
         reference = np.interp(phase, times, target)
         relative = 10 * np.log10(np.maximum(target, floor) / np.maximum(reference, floor))
         end = math.ceil((start + length) * SNES_RATE / rate)
@@ -166,11 +168,11 @@ def _resample(wave, count, rate):
     return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)
 
 
-def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0):
+def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None):
     """Fit the loop to the held sound. Only a one-shot must store the ring."""
     held = wave[:round(seconds * SNES_RATE)]
     rate = _rate(held, top)
-    loop = _loop(held, hz, rate, seconds, repeating) if hz else None
+    loop = _loop(held, hz, rate, seconds, repeating, wobble) if hz else None
     if loop is None:
         start, shape, sustain = None, 7, 0
         seconds = min(seconds + ring, len(wave) / SNES_RATE)

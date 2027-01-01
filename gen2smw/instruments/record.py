@@ -103,7 +103,8 @@ def _lasts(part):
 
 
 def _strike(commands, time, note, attenuation):
-    writes = [*ym.patch_writes(replace(note.patch, vibrato=0), attenuation, 0),
+    # The chip's tremolo stays on, because without it the operators that have it stay at their quietest.
+    writes = [(ym.LFO, note.lfo), *ym.patch_writes(replace(note.patch, vibrato=0), attenuation, 0),
               *ym.pitch_writes(note.octave, note.pitches[0][1], 0), (ym.KEY, note.patch.started << 4)]
     commands.extend(Command(time, 0, reg, value) for reg, value in writes)
 
@@ -135,7 +136,9 @@ def _fm(notes, hz, previous, lasts):
     repeating = any(op and op[-1] & ym.REPEATS for op in middle.source.patch.operators)
     silent = last_above(level, SILENT) + 1
     stop = silent * STEP if silent < len(level) else np.inf
-    made = sample.make(wave, min(longest, stop), min(sample.TOP, top), hz, repeating, ring if longest < stop else 0)
+    source = middle.source
+    wobble = 1 / ym.LFO_SPEEDS[source.lfo & 7] if source.patch.wobbles(source.lfo)[1] else None
+    made = sample.make(wave, min(longest, stop), min(sample.TOP, top), hz, repeating, ring if longest < stop else 0, wobble)
     return made
 
 

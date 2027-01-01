@@ -75,6 +75,14 @@ class Patch:
         """The operators that a note starts, as the bits in KEY."""
         return sum(1 << number for number, settings in enumerate(self.operators) if settings)
 
+    def wobbles(self, lfo: int) -> tuple[bool, bool]:
+        """Whether the chip's tremolo moves the sound's volume, and whether it moves its tone."""
+        moved = {number for number, settings in enumerate(self.operators) if settings and settings[3] & 0x80}
+        if not (lfo & LFO_ON and self.tremolo):
+            moved = set()
+        carriers = set(CARRIERS[self.algorithm])
+        return bool(moved & carriers), bool(moved - carriers)
+
 
 def heard_bits(register: int, value: int) -> int:
     """A value for one of an operator's registers without the bits that don't change the sound."""
