@@ -22,41 +22,43 @@ FADE = 0.005  # seconds to avoid a click at the end of a one-shot
 # S-DSP samples per exponential step. Zero holds indefinitely.
 PERIODS = np.array([np.inf, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32,
                     24, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2, 1])
-SLOPES = 20 * np.log10(1 - 1 / 256) * SNES_RATE / PERIODS  # dB/s
+SLOPES = 20 * np.log10(1 - 1 / 256) * SNES_RATE / PERIODS  # dB/s; record.py's PSG chooser still uses this
+# ADSR1 decay selects even rates 16..30; ADSR2 sustain levels are eighths of full scale.
+DECAY, LEVELS = np.indices((8, 8)).reshape(2, -1)
+# S-DSP's 11-bit decrement: https://snes.nesdev.org/wiki/DSP_envelopes
+ENVELOPE = [2047]
+while ENVELOPE[-1]:
+    ENVELOPE.append(ENVELOPE[-1] - (ENVELOPE[-1] + 255) // 256)
+ENVELOPE = np.array(ENVELOPE)
+TURNS = np.array([max(0, np.flatnonzero(ENVELOPE < (level + 1) * 256)[0] - 1) for level in LEVELS])
 
 
-# ADSR1 decay selects even rates 16..30. ADSR2 changes to sustain
-# at one of eight levels in eighths of full scale.
-DECAY = np.repeat(np.arange(8), 8)
-LEVELS = np.tile(np.arange(8), 8)
-FALL = SLOPES[16 + 2 * DECAY]
-BREAK = 20 * np.log10((LEVELS + 1) / 8) / FALL
+def _held(time, shape, sustain):
+    """Integer ADSR, with counter phase anchored at key-on."""
+    period = PERIODS[16 + 2 * DECAY[shape]]
+    # DSP tests the next level before the counter fires (SPC_DSP::run_envelope).
+    turn = TURNS[shape] * period / SNES_RATE
+    steps = (np.minimum(time, turn) * SNES_RATE / period
+             + np.maximum(time - turn, 0) * SNES_RATE / PERIODS[sustain])
+    return ENVELOPE[np.minimum(np.floor(steps).astype(int), len(ENVELOPE) - 1)] / 2047
 
 
-def _db(time, shape, sustain):
-    turn = BREAK[shape]
-    return FALL[shape] * np.minimum(time, turn) + SLOPES[sustain] * np.maximum(time - turn, 0)
-
-
+@np.errstate(divide='ignore', invalid='ignore')
 def _envelope(i, relative, floor, stored_time, stored_db):
     """Fit the held fade without sacrificing the attack to sample normalization."""
     time = (i + np.arange(len(relative))) * STEP
-    # Once decay has finished, only the sustain slope matters.
-    shapes = np.r_[7, np.flatnonzero((time[0] < BREAK) & (BREAK < time[-1]))]
-    turn = np.maximum(BREAK[shapes, None], time[0])
-    decay = FALL[shapes, None] * (np.minimum(time, turn) - time[0])
-    held = np.maximum(time - turn, 0)
-    slope = (held * (relative - decay)).sum(1) / (held ** 2).sum(1)
-    rates = abs(slope[:, None] - SLOPES).argmin(axis=1)
-    model = decay + SLOPES[rates, None] * held
-    error = np.mean((relative - np.maximum(model, floor)) ** 2, axis=1)
-    # The chip starts the envelope at key-on. Its inverse must fit through
-    # the last sample of the loop, including any decay before the loop.
-    eligible = [j for j in np.flatnonzero(error <= LEVEL ** 2)
-                if np.max(stored_db - _db(stored_time, shapes[j], rates[j])) <= LEVEL]
-    if eligible:
-        best = min(eligible, key=error.__getitem__)
-        return int(shapes[best]), int(rates[best]), 10 ** (model[best] / 10)
+    shapes, rates = np.indices((len(DECAY), len(PERIODS))).reshape(2, -1)
+    absolute = _held(time, shapes[:, None], rates[:, None])
+    model = 20 * np.log10(absolute / absolute[:, :1])
+    # Volume can write the remaining downward fade, but cannot revive silence.
+    faded = model + np.minimum.accumulate(np.minimum(relative - model, 0), axis=1)
+    for played in (model, faded):
+        error = np.mean((relative - np.maximum(played, floor)) ** 2, axis=1)
+        for best in np.argsort(error)[:np.count_nonzero(error <= LEVEL ** 2)]:
+            shape, rate = int(shapes[best]), int(rates[best])
+            inverse = stored_db - 20 * np.log10(_held(stored_time, shape, rate))
+            if np.max(inverse) <= LEVEL:
+                return shape, rate, 10 ** (played[best] / 10)
 
 
 @dataclass(frozen=True)
@@ -81,7 +83,7 @@ class Sample:
             positions = np.where(positions >= end, self.loop + (positions - end) % (end - self.loop), positions)
         padded = np.r_[0, self.wave, following]
         audio = interpolation.play(padded, np.minimum(positions, end + 1))
-        return audio * 10 ** (_db(np.arange(len(audio)) / SNES_RATE, self.shape, self.sustain) / 20)
+        return audio * _held(np.arange(len(audio)) / SNES_RATE, self.shape, self.sustain)
 
 
 def _rate(wave, top):
@@ -183,7 +185,7 @@ def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None):
         rate, start, length, shape, sustain = loop
         end = start + length
         samples = _resample(held, end + length, rate)[:end]
-        samples *= 10 ** (-_db(np.arange(len(samples)) / rate, shape, sustain) / 20)
+        samples /= _held(np.arange(len(samples)) / rate, shape, sustain)
         join = min(start, length, round(2 * rate / hz))
         mix = np.sin(np.arange(join) / join * np.pi / 2) ** 2
         samples[end-join:end] = samples[end-join:end] * (1 - mix) + samples[start-join:start] * mix
