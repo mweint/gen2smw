@@ -39,3 +39,17 @@ def test_a_new_tempo_starts_on_the_grid(song):
     assert timing.changes and all(at % beat.SIXTEENTH == 0 for at, _ in timing.changes)
     assert timing.loop.start % beat.SIXTEENTH == timing.loop.stop % beat.SIXTEENTH
     assert np.mean(_placed(timing) % beat.SIXTEENTH == 0) > .95
+
+
+def test_an_echo_stays_as_late_as_it_is(song):
+    places = np.array([0, 2, 4, 6, 7, 9, 10, 12] * 6) + np.repeat(np.arange(6) * 16, 8)
+    first = np.floor(places * SIXTEENTH + .5)
+    echo = np.floor(places * SIXTEENTH + 1.9)  # one or two frames later, because the game acts once per frame
+    band = _song(song, [*np.tile(first, 7), *echo])
+    band.parts = [replace(part, source=replace(part.source, voice=i // len(first)))
+                  for i, part in enumerate(band.parts)]
+    band.parts.sort(key=lambda part: part.start)
+    starts = beat.place(band).starts
+    melody, late = (np.array([at for part, at in starts.items() if part.source.voice == i]) for i in (0, 7))
+    np.testing.assert_array_equal(melody, places * beat.SIXTEENTH)
+    np.testing.assert_array_equal(late - melody, 2)

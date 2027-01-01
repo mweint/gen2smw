@@ -118,6 +118,19 @@ def _origin(starts, sixteenth):
     return starts[0] + (late - 1) % sixteenth + 1 - sixteenth
 
 
+def _late(offsets, tick):
+    """How many ticks a whole voice is late, like an echo of another one.
+
+    Its notes then start together by that much after the grid, and not each at the likeliest place around it.
+    Less than a frame late or early doesn't count, because the game acts once a frame.
+    """
+    likely = _likelihood_if_late(offsets, tick * SIXTEENTH)[:PARTS * SIXTEENTH // QUARTER]
+    late = likely.argmax()
+    ticks = round(late * QUARTER / PARTS)
+    apart = min(ticks, SIXTEENTH - ticks) * tick
+    return ticks if apart >= 1 and likely[late] > likely[0] + math.log(PARTS) else 0
+
+
 def _grids(starts, sections, loop):
     """Where each section's grid starts, its tick in frames, and how many ticks until the next section or the loop's end.
 
@@ -195,6 +208,9 @@ def place(song: Song) -> Beat:
         if song.loop and after == len(starts):
             stop += marker - SIXTEENTH * round(marker / SIXTEENTH)
             loop = range(marker, stop)
+        voices = np.array([part.source.voice for part in song.parts[first:after]])
+        late = {voice: _late(starts[first:after][voices == voice] - origin, tick) if steady else 0
+                for voice in set(voices.tolist())}
         for part, time in zip(song.parts[first:after], starts[first:after]):
             voice = part.source.voice
             low = max(0, last.get(voice, -1) + 1 - position)
@@ -207,7 +223,10 @@ def place(song: Song) -> Beat:
                 else:
                     low = max(low, marker - position)
             offset = time - origin
-            at = _attack(offset, tick, low, high) if steady else min(high, max(low, round(offset / tick)))
+            if steady:
+                at = _attack(offset - late[voice] * tick, tick, low - late[voice], high - late[voice]) + late[voice]
+            else:
+                at = min(high, max(low, round(offset / tick)))
             placed[part] = last[voice] = min(position + at, stop - 1)
         position = stop
     beats = 6 if loop and len(loop) % (4 * QUARTER) and not len(loop) % (6 * QUARTER) else 4
