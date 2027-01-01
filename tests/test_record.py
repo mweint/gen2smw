@@ -1,0 +1,35 @@
+"""One recording serves the notes that it can play with their own timbre."""
+from dataclasses import replace
+
+import numpy as np
+
+from gen2smw.instruments import record
+
+SECONDS = np.arange(6400) / 32000
+
+
+def _note(part, hz, partials):
+    wave = sum(level * np.sin(2 * np.pi * hz * n * SECONDS) for n, level in partials.items() if hz * n < 16000)
+    return replace(part, audio=wave.astype('f'), source=replace(part.source, pitches=((0, hz),)))
+
+
+def test_recording_holds_nothing_that_would_fold_back(song):
+    low, high = [_note(song.parts[0], hz, {1: 1}) for hz in (200, 1600)]
+    assert record._top([low, high], 200) == 2000  # the high note plays it eight times as fast
+    wave = np.sin(2 * np.pi * 1000 * SECONDS) + np.sin(2 * np.pi * 3000 * SECONDS)
+    np.testing.assert_allclose(record._limit(wave, 2000), np.sin(2 * np.pi * 1000 * SECONDS), atol=1e-9)
+
+
+def test_sound_is_divided_if_the_limit_makes_low_notes_dull(song):
+    bright = {1: .1, 24: 1}  # 4.8 kHz on the low note, more than it may keep for the high one
+    notes = [_note(song.parts[0], hz, bright) for hz in (200, 1600)]
+    assert [len(served) for served, _ in record._ranges(notes)] == [1, 1]
+    plain = [_note(song.parts[0], hz, {1: 1, 2: .5}) for hz in (200, 1600)]
+    assert [len(served) for served, _ in record._ranges(plain)] == [2]
+
+
+def test_recording_pitch_is_the_one_with_the_closest_timbre(song):
+    # Two notes alike and one between them and another: that one is closest to all, though it's not in the middle.
+    notes = [_note(song.parts[0], hz, {1: 1, 4: level}) for hz, level in ((400, .75), (500, .5), (600, 1))]
+    (served, hz), = record._ranges(notes)
+    assert len(served) == 3 and hz == 400

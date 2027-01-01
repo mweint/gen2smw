@@ -17,6 +17,7 @@ TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordin
 MIN_TOP = 3200  # Hz, retain the attack even on bass sounds
 POWER = 1 - 1e-4  # over 40 dB down, masked by the note
 RATE_RATIO = 2.5  # Nyquist plus the transition band
+KNEE = 0.47  # of the rate, just below Nyquist, where the low pass starts
 FADE = 0.005  # seconds to avoid a click at the end of a one-shot
 # S-DSP samples per exponential step. Zero holds indefinitely.
 PERIODS = np.array([np.inf, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32,
@@ -159,8 +160,7 @@ def _resample(wave, count, rate):
     fine = 8  # sub-samples for interpolation at non-integer rates
     audio = signal.resample_poly(wave[:math.ceil(count * SNES_RATE / rate) + SNES_RATE // 10], fine, 1)
     if rate < SNES_RATE:
-        # Tenth-order low pass with its knee just below Nyquist.
-        filt = signal.butter(10, 0.47 * rate, fs=fine * SNES_RATE, output='sos')
+        filt = signal.butter(10, KNEE * rate, fs=fine * SNES_RATE, output='sos')
         audio = signal.sosfiltfilt(filt, audio)
     audio = np.interp(np.arange(count, dtype=float) * fine * SNES_RATE / rate, np.arange(len(audio)), audio)
     return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)

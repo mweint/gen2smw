@@ -1,4 +1,5 @@
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -42,9 +43,10 @@ def test_natural_decay_uses_chip_envelope(song, monkeypatch):
     monkeypatch.setattr(emulator, 'render', strike)
     parts = [replace(n, audio=n.audio * np.exp(-20 * np.arange(len(n.audio)) / emulator.SNES_RATE))
              for n in song.parts]
-    instrument, = record(replace(song, parts=parts)).instruments
+    bank = record(replace(song, parts=parts))
+    instrument, = bank.instruments
     assert instrument.sample.loop is not None and instrument.sample.sustain > 0
-    assert instrument.ring == 0
+    assert all(seconds <= part.held for part, seconds in bank.lasts.items())
     assert instrument.sample.data[-brr.BLOCK_BYTES] & 3 == 3
 
 
@@ -59,7 +61,6 @@ def test_self_ending_sound_keeps_its_attack(song, monkeypatch):
 
     monkeypatch.setattr(emulator, 'render', strike)
     instrument, = record.record(song).instruments
-    assert instrument.stop < song.parts[0].held
     sound = instrument.sample
     attack = abs(sound.wave[:round(.05 * sound.rate)]).max()
     assert 20 * np.log10(abs(sound.wave).max() / attack) <= sample.LEVEL
@@ -78,14 +79,15 @@ def test_one_shot_keeps_its_ring(song, monkeypatch):
         return np.column_stack([wave, wave])
 
     monkeypatch.setattr(emulator, 'render', strike)
-    item, = record(replace(song, parts=[part])).instruments
-    sound = item.sample
-    assert sound.loop is None and item.ring > part.held
-    assert len(sound.wave) / sound.rate == pytest.approx(part.held + item.ring, abs=brr.BLOCK / sound.rate)
-    tail = sound.wave[round((part.held + item.ring / 2) * sound.rate):]
+    part = replace(part, audio=strike(SimpleNamespace(length=22050)).mean(1).astype('f'))
+    bank = record(replace(song, parts=[part]))
+    sound, ring = bank.instruments[0].sample, bank.lasts[part] - part.held
+    assert sound.loop is None and ring > part.held
+    assert len(sound.wave) / sound.rate == pytest.approx(part.held + ring, abs=brr.BLOCK / sound.rate)
+    tail = sound.wave[round((part.held + ring / 2) * sound.rate):]
     assert abs(tail).max() > brr.PEAK / 2
     cut = replace(part, audio=part.audio[:round(part.held * emulator.SNES_RATE)])  # the next attack comes at the key-off
-    assert record(replace(song, parts=[cut])).instruments[0].ring == 0
+    assert record(replace(song, parts=[cut])).lasts[cut] == part.held
 
 
 def test_simultaneous_voices(song, bank):
@@ -99,7 +101,7 @@ def test_simultaneous_voices(song, bank):
 def test_ring_over_bar_and_cut_at_attack(song, bank):
     timing = beat.Beat(0.01, {}, 192, None)
     a, b = song.parts[:2]
-    bank = replace(bank, instruments=[replace(bank.instruments[0], ring=0.1)])
+    bank = replace(bank, lasts={a: a.held + .1, b: b.held + .1})
     line = [channels.Play(a, 180, 0), channels.Play(b, 210, 0)]
     first, last = lengths.lengths([line], timing, bank)[0]
     assert first.end == 210
@@ -198,7 +200,8 @@ def test_channels_keep_loudest_and_lend_silence(song, bank):
     parts = [replace(a, source=replace(a.source, voice=i), audio=a.audio * (i + 1)) for i in range(9)]
     later = replace(parts[0], start=44100)
     starts = {**dict.fromkeys(parts, 0), later: 96}
-    lines = channels.assign(beat.Beat(.01, starts, 192, None), replace(bank, numbers=dict.fromkeys(starts, 0)))
+    bank = replace(bank, numbers=dict.fromkeys(starts, 0), lasts=dict.fromkeys(starts, .3))
+    lines = channels.assign(beat.Beat(.01, starts, 192, None), bank)
     assert len(lines) == 8
     assert {line[0].part for line in lines} == set(parts[1:])
     assert any(line[-1].part == later for line in lines)
@@ -233,7 +236,7 @@ def test_periodic_drum_repeats_one_turn(renders):
     from gen2smw.reading.drums import Drum
 
     drum = Drum(bytes([0, 255] * 80), 8000, repeats=True)
-    sample, _, _ = _drum(drum)
+    sample = _drum(drum)
     assert len(renders) == 1 and sample.loop == 0
     assert len(sample.wave) / sample.rate == pytest.approx(drum.seconds)
 
@@ -256,19 +259,19 @@ def test_software_vibrato_and_slide():
     assert first.key == 60 and move.key == 53 and move.ticks == 63
 
 
-def test_one_release_measure():
-    from gen2smw.instruments.record import _ring
-    assert _ring(np.array([0., 0., -3., -6., -9.]), .02) == pytest.approx(.03)
-    assert _ring(np.array([0., -60., -60.]), .02) == 0
+def test_each_note_lasts_as_long_as_it_sounds(song):
+    from gen2smw.instruments.record import _lasts
 
+    part = song.parts[0]
+    time = np.arange(16000) / 32000
 
-def test_release_in_isolation_and_silent_hold(bank):
-    item, = bank.instruments
-    # In the source the sound stops at its key-off, 250 ms before the next attack. The isolated take rings for 750 ms.
-    assert item.ring == pytest.approx(.25)
-    item = replace(item, stop=.5)
-    assert item.duration(.25) == .25 + item.ring
-    assert item.duration(1) == .5
+    def lasts(level):
+        return _lasts(replace(part, audio=(np.sin(2 * np.pi * 220 * time) * level).astype('f')))
+    fades = [lasts(np.exp(-fall * np.maximum(time - part.held, 0))) for fall in (10, 40)]
+    assert fades[0] - part.held == pytest.approx(.09, abs=.015)  # 8 dB at 87 dB/s
+    assert fades[1] - part.held == pytest.approx(.02, abs=.015)
+    assert lasts(time < .1) == pytest.approx(.1, abs=.015)  # ends by itself
+    assert _lasts(replace(part, audio=part.audio[:round(part.held * 32000)])) == part.held  # the next attack
 
 
 def test_adjacent_pitch_changes():
