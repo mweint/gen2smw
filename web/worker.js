@@ -4,8 +4,7 @@ import { loadGme } from "./gme/gme.js";
 
 async function loadConverter() {
   const [pyodide, gme, modules] = await Promise.all([loadPyodide(), loadGme(), loadModuleList()]);
-  await pyodide.loadPackage(["numpy", "scipy", "micropip"]);
-  await pyodide.pyimport("micropip").install("pyloudnorm==0.2.0");
+  await pyodide.loadPackage(["numpy", "scipy"]);
   pyodide.registerJsModule("gme", gme);
   await Promise.all(Object.entries(modules).map(([folder, names]) => copyFolder(pyodide, folder, names)));
   return { pyodide, gme, convert: pyodide.pyimport("gen2smw.convert").convert };

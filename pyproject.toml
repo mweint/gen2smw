@@ -3,7 +3,10 @@ name = "gen2smw"
 version = "1.0"
 description = "Turn a Genesis song into an AddmusicK song for Super Mario World"
 requires-python = ">=3.11"
-dependencies = ["numpy", "pyloudnorm", "scipy"]
+dependencies = [
+    "numpy",
+    "scipy",
+]
 
 [dependency-groups]
 dev = ["pytest"]
