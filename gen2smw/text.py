@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from itertools import pairwise, groupby
 
 from .beat import Beat, DRIVER_TICK
-from .lengths import LONGEST, PLAIN, TRIPLETS, WHOLE
+from .lengths import LONGEST, PLAIN, SPLIT_FROM, TRIPLETS, WHOLE
 from .instruments.record import Bank
 from .reading.ym2612 import Speakers
 from .reading.vgm import RATE, Tags
@@ -44,18 +44,28 @@ def _settings(state, key, value):
 
 
 def _moves(moves, boundaries):
-    """A slide must reach its target on time. $DD needs two ticks to be read.
-
-    If another command takes the second tick, the first complete tie in the
-    slide carries the command. A one-tick key change uses legato instead.
-    """
-    edges = {*boundaries, *(b.at for b in moves)}
-    for bend in moves:
-        at = bend.at
-        end = at + bend.ticks
-        while at + 1 in edges and at + 1 < end:
-            at += 1
-        yield at, (bend, end - at)
+    """The driver reads and advances $DD only after the first tick of each tie."""
+    edges = sorted({*boundaries, *(b.at for b in moves)})
+    for bend, limit in zip(moves, [*(b.at for b in moves[1:]), edges[-1]]):
+        # A single register change takes one step on the first available tick.
+        end = min(limit, bend.at + max(2, bend.ticks))
+        start, steps = None, 0
+        for at, until in pairwise(edges):
+            if not bend.at <= at < end:
+                continue
+            span = min(until, end) - at
+            if span > 1 and start is None:
+                start = at
+            # Music.cpp splits lengths >=128 every 96 ticks. The tie with
+            # $DD is written separately so the command follows its first length.
+            if start == at and until - at > LONGEST:
+                steps += min(span, LONGEST) - 1
+                at += LONGEST
+                span = max(0, span - LONGEST)
+            if span:
+                ties = (span - 1) // LONGEST if until - at >= SPLIT_FROM else 0
+                steps += span - 1 - ties
+        yield (bend.at if start is None else start), (bend, steps)
 
 
 def _note(n, pitch, volume, beat, state, seam, tempos=()):
@@ -94,8 +104,8 @@ def _note(n, pitch, volume, beat, state, seam, tempos=()):
     boundaries = sorted({*commands, *bends, n.ticks})
     # $DD is read during its preceding tie. With only one tick between
     # commands, spell the new key in legato and turn it off inside the note.
-    short = {at for (at, (b, _)), a in zip(bends.items(), pitch.bends)
-             if a.key != b.key and at + 1 in boundaries}
+    short = {at for (at, (b, steps)), a in zip(bends.items(), pitch.bends)
+             if a.key != b.key and not steps}
     legato = False
     for at, until in pairwise(boundaries):
         words.extend(commands[at])

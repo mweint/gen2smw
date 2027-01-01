@@ -25,6 +25,11 @@ class Instrument:
     sample: sample.Sample
     tuning: Tuning
     ring: float
+    stop: float = np.inf
+
+    def duration(self, held):
+        """A patch that went silent before key-off has no release."""
+        return self.stop if held >= self.stop else held + self.ring
 
 
 @dataclass(frozen=True)
@@ -111,14 +116,24 @@ def _fm(notes, previous):
     # Summed carriers can clip in the YM mixer at full level.
     attenuation = round(np.median([n.source.volumes[0][1] for n in notes]))
     wave = _take(middle, previous[middle], longest, attenuation)
-    # The source voice includes each release up to its next attack. A sustained
-    # recording alone cannot tell how an operator rings if released mid-attack.
-    ring = float(np.median([_ring(levels(n.audio[:round((n.held + RELEASE) * SNES_RATE)]), n.held)
-                            for n in notes]))
+    level = levels(wave)
+    # Only keys released while the patch is still audible can have a ring.
+    # Let the usual one go in isolation, with no next attack to cut it off.
+    last = last_above(level, GONE)
+    held = [n.held for n in notes if round(n.held / STEP) <= last]
+    ring = 0.0
+    if held:
+        release = float(np.median(held))
+        take = wave if release == longest else _take(middle, previous[middle], release, attenuation)
+        ring = _ring(levels(take), release)
     repeating = any(op and op[-1] & ym.REPEATS for op in middle.source.patch.operators)
-    seconds = min((longest + ring) * speed, (last_above(levels(wave), SILENT) + 1) * STEP)
-    made = sample.make(wave, seconds, top, hz, repeating, longest)
-    return made, hz, ring
+    silent = (last_above(level, SILENT) + 1) * STEP
+    stop = silent if silent < longest else np.inf
+    duration = max(min(longest, stop), max(held, default=0) + ring)
+    seconds = min(duration * speed, silent)
+    # A short strike can ring for many turns after the last key-off.
+    made = sample.make(wave, seconds, top, hz, repeating, max(longest, duration))
+    return made, hz, ring, stop
 
 
 def _sustain(notes, frame):
@@ -176,13 +191,14 @@ def record(song: Song) -> Bank:
     for sound, parts in sounds.items():
         for notes in _ranges(parts):
             drum = isinstance(sound, int)
+            stop = np.inf
             if drum:
                 made, hz, ring = _drum(song.drums[sound])
             elif isinstance(sound, sn.Waveform):
                 made, hz, ring = _square(notes, song.frame)
             else:
-                made, hz, ring = _fm(notes, previous)
+                made, hz, ring, stop = _fm(notes, previous)
             tuning = tune(made.rate, hz, [p for n in notes for _, p in n.pitches], drum)
             numbers.update(dict.fromkeys(notes, len(instruments)))
-            instruments.append(Instrument(made, tuning, ring))
+            instruments.append(Instrument(made, tuning, ring, stop))
     return Bank(instruments, numbers)

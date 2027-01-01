@@ -50,8 +50,8 @@ def assign(beat: Beat, bank: Bank) -> list[list[Play]]:
 
 
 def until(play, beat, bank):
-    ring = bank.instruments[play.instrument].ring
-    return play.start + beat.ticks(play.start, play.part.held + ring)
+    duration = bank.instruments[play.instrument].duration(play.part.held)
+    return play.start + beat.ticks(play.start, duration)
 
 
 def power(play, now, beat):

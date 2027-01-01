@@ -97,4 +97,11 @@ def test_slide_and_volume_command_at_second_tick(song):
     note = Written(song.parts[0], 0, 0, 24)
     pitch = Pitch((Bend(0, 60, 0), Bend(0, 65, 0, 12)), None)
     words = text._note(note, pitch, (Change(0, 0, 120), Change(1, 4, 80)), Beat(.01, {}, 192, None), {}, None)
-    assert '$DD$00$0Bf' in words and '=1 $DD' not in words
+    assert '$DD$00$0Af' in words and '=1 $DD' not in words
+
+
+def test_slides_finish_before_the_next_tie():
+    from gen2smw.pitch import Bend
+
+    moves = [Bend(0, 58, 0, 32), Bend(32, 57, 0, 5), Bend(37, 60, 0, 192)]
+    assert [steps for _, (_, steps) in text._moves(moves, [0, 12, 229])] == [30, 4, 190]

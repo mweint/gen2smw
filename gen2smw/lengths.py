@@ -40,10 +40,10 @@ class Written(Play):
         return sounding(self.ticks, self.gate)
 
 
-def _options(play, limit, beat, ring):
+def _options(play, limit, beat, duration):
     """Prefer a full space on the grid. Longer gaps contain real rests."""
     start = play.start
-    wanted = min(limit, beat.duration(start, play.part.held + ring))
+    wanted = min(limit, beat.duration(start, duration))
     frame = beat.duration(start, beat.frame)
     bar_end = beat.bar - start % beat.bar
     room = min(limit, bar_end + beat.bar * max(0, ceil((wanted - frame - bar_end) / beat.bar)))
@@ -67,8 +67,8 @@ def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Wri
     for line in channels:
         end = beat.loop.stop if beat.loop else float('inf')
         for play, after in zip(line, [*(n.start for n in line[1:]), end]):
-            ring = bank.instruments[play.instrument].ring
-            choices = _options(play, after - play.start, beat, ring)
+            duration = bank.instruments[play.instrument].duration(play.part.held)
+            choices = _options(play, after - play.start, beat, duration)
             options[play] = choices
             votes[play.instrument].update({gate for _, gate in choices})
 

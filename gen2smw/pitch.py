@@ -12,7 +12,7 @@ from .reading import ym2612 as ym
 from .reading.vgm import RATE
 
 STILL, MOVING = 0.10, 0.25  # semitones, audible errors at rest and in motion
-SETTLE = 2  # ticks required by AddmusicK to read a $DD
+HOLD = 2  # a gap longer than two ticks leaves a stationary pitch between writes
 BYTE = 255  # maximum delay and slide duration
 
 
@@ -75,7 +75,7 @@ def _slides(times, path):
         return (_key(0, path[0]),)
     # Endpoint tolerance narrows on a plateau. Include the last tick of a hold
     # so a jump isn't mistaken for a slope from the start of the note.
-    tolerance = np.where(np.r_[np.diff(times) > SETTLE, True], STILL, MOVING)
+    tolerance = np.where(np.r_[np.diff(times) > HOLD, True], STILL, MOVING)
     costs = np.full(n, np.inf)
     costs[0] = 0
     parent = np.zeros(n, int)
@@ -104,8 +104,11 @@ def _slides(times, path):
         # A single register jump is immediate. A run of writes is one slide.
         ticks = 1 if b == a + 1 else int(times[b] - times[a])
         at = int(times[b]) if ticks == 1 else int(times[a])
-        if len(bends) > 1 and at < prev.at + SETTLE:
-            continue
+        # A jump can land on the very tick where the next slope begins.
+        # Give that pitch one tick of its own before moving on.
+        if len(bends) > 1 and at == prev.at:
+            at += 1
+            ticks -= 1
         target = _key(at, path[b], ticks)
         if ticks > 1:
             # $DD moves by whole semitones with the current fine tuning.
@@ -122,7 +125,7 @@ def _pitch(note, tuning, beat):
     source = note.part.source
     points = {beat.ticks(note.start, (time - source.start) / RATE): tuning.pitch(hz)
               for time, hz in note.part.pitches}
-    ticks, path = np.array([(t, p) for t, p in points.items() if not t or t + SETTLE <= note.ticks]).T
+    ticks, path = np.array([(t, p) for t, p in points.items() if t < note.sounds]).T
     times = beat.seconds(note.start, ticks)
     wave = _vibrato(times, path, beat.frame)
     vibrato, wait = None, 0

@@ -13,8 +13,8 @@ from gen2smw.emulator import SNES_RATE
 STEP = 0.01  # seconds between measurements
 GONE = 25  # dB below the peak: too quiet to hear under the rest of the song
 SIZE = round(STEP * SNES_RATE)  # samples in a STEP
-WINDOW = ss.windows.hann(2 * SIZE, sym=False)
-BANDS = np.geomspace(3, SIZE, 8).astype(int)  # where each one starts in a spectrum of two STEPs
+WINDOW = ss.windows.hann(SNES_RATE // 20, sym=False)  # 50 ms resolves two periods at 40 Hz
+BANDS = 40 * 2 ** np.arange(9) * len(WINDOW) // SNES_RATE  # 40 Hz to 10,240 Hz
 
 
 def levels(wave: np.ndarray) -> np.ndarray:
@@ -27,15 +27,11 @@ def levels(wave: np.ndarray) -> np.ndarray:
 
 
 def band_power(wave: np.ndarray, steps: int) -> np.ndarray:
-    """The power in eight frequency bands (rows) for the first STEPs (columns).
-
-    It's what scipy's stft gives. That one runs out of memory in a browser if a note is longer than 16 seconds.
-    """
-    steps = min(steps, math.ceil(max(len(wave) / SIZE, 2)) + 1)
-    wave = wave[:steps * SIZE]
-    halves = np.pad(wave, (SIZE, steps * SIZE - len(wave))).reshape(-1, SIZE)
-    spectrum = fft.rfft(np.hstack([halves[:-1], halves[1:]]) * (WINDOW / WINDOW.sum()).astype(wave.dtype))
-    return np.add.reduceat(abs(spectrum) ** 2, BANDS, axis=1).T + 1e-12
+    """Power per octave, measured every STEP around the proposed loop."""
+    padded = np.pad(wave[:steps * SIZE], len(WINDOW) // 2)
+    frames = np.lib.stride_tricks.sliding_window_view(padded, len(WINDOW))[::SIZE][:steps]
+    spectrum = fft.rfft(frames * (WINDOW / WINDOW.sum()).astype(wave.dtype))
+    return np.add.reduceat(abs(spectrum) ** 2, BANDS, axis=1)[:, :-1].T + 1e-12
 
 
 def last_above(level: np.ndarray, below_peak: float) -> int:

@@ -5,13 +5,13 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import signal
-from scipy.ndimage import uniform_filter1d
 
 from gen2smw.emulator import SNES_RATE
 from . import brr, interpolation
-from .power import GONE, STEP, band_power
+from .power import GONE, STEP, band_power, levels
 
 TONE, LEVEL = 5.3, 3  # dB, audible differences in colour and level
+MIX = 2.7  # dB in any audible octave, since the loop colours every note
 
 TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordings
 MIN_TOP = 3200  # Hz, retain the attack even on bass sounds
@@ -51,7 +51,7 @@ def _envelope(i, relative, floor):
     error = np.mean((relative - np.maximum(model, floor)) ** 2, axis=1)
     best = error.argmin()
     if error[best] <= LEVEL ** 2:
-        return int(shapes[best]), int(rates[best])
+        return int(shapes[best]), int(rates[best]), 10 ** (model[best] / 10)
 
 
 @dataclass(frozen=True)
@@ -103,11 +103,10 @@ def _loop(wave, hz, rate, seconds, repeating):
     """Earliest turn whose tone and S-DSP decay follow the audible sustain."""
     if seconds < STEP:
         return None
-    bands = band_power(wave, round(seconds / STEP))
     # The hardware rate acts on instantaneous amplitude. Integrating a fast
     # decay before choosing the rate would move its end by half a window.
-    power = bands.sum(axis=0)
-    bands = uniform_filter1d(bands, round(0.05 / STEP), axis=1)  # 50 ms for tone
+    power = 10 ** (levels(wave)[:round(seconds / STEP)] / 10)
+    bands = band_power(wave, len(power))
     period = _period(power, hz, repeating)
     length = brr.BLOCK * math.ceil(period * rate / brr.BLOCK)
     rate = length / period
@@ -117,25 +116,33 @@ def _loop(wave, hz, rate, seconds, repeating):
     last = np.flatnonzero(power >= floor)[-1] + 1
     # Include the first complete quiet window: a held key can already be silent.
     stop = min(len(power), last + round(0.05 / STEP))
+    # The attack is identical in the recording and the instrument. Compare
+    # both complete notes, so a quiet tail only contributes its own energy.
+    energy = np.cumsum(bands[:, :stop], axis=1)
+    share = energy[:, -1] / energy[:, -1].sum()
+    heard = share > 10 ** (-GONE / 10)
+    best, choice = np.inf, None
     for i in range(first, last - width):
         start = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK
         if (start + length) / rate >= seconds:
             break
         times = np.arange(stop - i)
-        actual = bands[:, i:stop]
         target = power[i:stop]
-        # Compare the colour across a complete turn and follow its level at each phase.
-        ref = bands[:, i:i + width].mean(axis=1)
-        colour = 10 * np.log10((actual.mean(axis=1) / actual.sum(axis=0).mean()) / (ref / ref.sum()))
-        if actual.sum(axis=1) @ colour ** 2 > TONE ** 2 * actual.sum():
-            continue
         phase = times * STEP % period / STEP if repeating else np.zeros_like(times)
         reference = np.interp(phase, times, target)
         relative = 10 * np.log10(np.maximum(target, floor) / np.maximum(reference, floor))
         envelope = _envelope(i, relative, 10 * np.log10(floor / np.maximum(reference, floor)))
-        if envelope is not None:
-            return rate, start, length, *envelope
-    return None
+        if envelope is None:
+            continue
+        shape, sustain, fade = envelope
+        turn = bands[:, i:i + width].mean(axis=1)
+        played = energy[:, i - 1] + turn * fade.sum()
+        error = max(abs(10 * np.log10(played[heard] / played.sum() / share[heard])))
+        if error <= TONE and error < best:
+            best, choice = error, (rate, start, length, shape, sustain)
+            if best <= MIX:
+                break
+    return choice
 
 
 def _resample(wave, count, rate):

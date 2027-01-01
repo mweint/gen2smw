@@ -178,3 +178,19 @@ def test_one_release_measure():
     from gen2smw.instruments.record import _ring
     assert _ring(np.array([0., 0., -3., -6., -9.]), .02) == pytest.approx(.03)
     assert _ring(np.array([0., -60., -60.]), .02) == 0
+
+
+def test_release_in_isolation_and_silent_hold(bank):
+    from gen2smw.instruments.power import STEP
+
+    item, = bank.instruments
+    # The source fixture cuts the note off at 250 ms, the isolated take at 1 s.
+    assert .75 <= item.ring <= .75 + 2 * STEP  # width of the power window
+    item = replace(item, stop=.5)
+    assert item.duration(.25) == .25 + item.ring
+    assert item.duration(1) == .5
+
+
+def test_adjacent_pitch_changes():
+    changes = pitch._slides(np.arange(3), np.array([60., 65., 62.]))
+    assert [(b.at, b.key) for b in changes] == [(0, 60), (1, 65), (2, 62)]
