@@ -1,17 +1,15 @@
 """Read the intro and one complete period, retaining the actual sound of each voice."""
 
-import logging
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from gen2smw import emulator
+from gen2smw import emulator, progress
 from . import drums, fm, square, sn76489 as sn, ym2612 as ym
 from .vgm import Command, Log, RATE, SAMPLE, SQUARE, UNHEARD
 from .ym2612 import Speakers
 
 Sound = fm.Note | drums.Hit
-progress = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -93,7 +91,7 @@ def _period(log, sounds):
 
 
 def read_song(log: Log) -> Song:
-    progress.info("Reading the notes")
+    progress.report(None, "Reading the notes")
     kit = drums.read(log)
     sounds = sorted([*fm.read(log), *square.read(log), *kit.hits], key=lambda s: (s.start, s.voice))
     if not sounds:
@@ -107,8 +105,14 @@ def read_song(log: Log) -> Song:
         sounds = [s for s in sounds if s.start < origin + loop.stop - UNHEARD]
     parts = []
     numbers = sorted({s.voice for s in sounds})
-    for count, number in enumerate(numbers, 1):
-        progress.info("Listening to channel %d of %d", count, len(numbers))
+    longest = {}
+    for s in sounds:
+        if isinstance(s, fm.Note) and isinstance(s.patch, ym.Patch):
+            longest[s.patch] = max(longest.get(s.patch, 0), (s.end - s.start) / RATE)
+    making = sum(map(progress.making, longest.values()))
+    for i, number in enumerate(numbers):
+        left = (len(numbers) - i) * progress.listening(log.length / RATE) + making
+        progress.report(left, "Listening to channel %d of %d", i + 1, len(numbers))
         voice = [s for s in sounds if s.voice == number]
         # Two starts for the same voice on one game beat are sequenced a frame apart.
         # Only the last gets past the attack.

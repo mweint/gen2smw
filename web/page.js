@@ -1,14 +1,15 @@
-import { clock, hidePlayer, showPlayer } from "./player.js";
+import { hidePlayer, showPlayer } from "./player.js";
 
 const drop = document.getElementById("drop");
 const input = document.getElementById("file");
 const status = document.getElementById("status");
 const working = document.getElementById("working");
 const step = document.getElementById("step");
-const elapsed = document.getElementById("elapsed");
+const bar = document.getElementById("bar");
+const timeLeft = document.getElementById("left");
 const preview = document.createElement("span");
 const worker = new Worker("web/worker.js", { type: "module" });
-let timer; // shows how long the converter has been at it
+let timer, began, work, ends; // of the converter's work: when it started, how much there was, and when it should be done
 let name = ""; // of the song that is being converted, without its extension
 
 async function convert(file) {
@@ -18,7 +19,7 @@ async function convert(file) {
   if (previous) URL.revokeObjectURL(previous.href);
   name = file.name.replace(/\.(vgm|vgz)$/i, "");
   setBusy(true);
-  status.textContent = `Converting ${file.name}. A long song can take several minutes.`;
+  status.textContent = `Converting ${file.name}`;
   const data = await file.arrayBuffer();
   worker.postMessage({ data, name }, [data]);
 }
@@ -29,10 +30,30 @@ function setBusy(busy) {
   working.hidden = !busy;
   clearInterval(timer);
   if (!busy) return;
-  const started = performance.now();
-  const show = () => elapsed.textContent = clock((performance.now() - started) / 1000);
-  show();
-  timer = setInterval(show, 1000);
+  work = undefined;
+  bar.removeAttribute("value"); // it moves back and forth until the amount of work is known
+  timeLeft.textContent = "";
+  timer = setInterval(showTimeLeft, 1000);
+}
+
+function showStep(doing, left) {
+  step.textContent = doing;
+  if (left === undefined) return;
+  const now = performance.now() / 1000;
+  if (work === undefined) [began, work] = [now, left];
+  // The finished part shows how fast this computer is.
+  const pace = left < work ? (now - began) / (work - left) : 1;
+  ends = now + left * pace;
+  showTimeLeft();
+}
+
+function showTimeLeft() {
+  if (work === undefined) return;
+  const now = performance.now() / 1000;
+  const seconds = Math.max(ends - now, 1);
+  bar.value = Math.max(bar.value, (now - began) / (now - began + seconds));
+  timeLeft.textContent = seconds > 90 ? `About ${Math.round(seconds / 60)} minutes left`
+    : seconds > 10 ? `About ${Math.ceil(seconds / 10) * 10} seconds left` : "A few seconds left";
 }
 
 function download(zip) {
@@ -45,9 +66,9 @@ function download(zip) {
   link.click();
 }
 
-worker.onmessage = ({ data: { doing, zip, error, previewError, tracks, rate } }) => {
+worker.onmessage = ({ data: { doing, left, zip, error, previewError, tracks, rate } }) => {
   if (doing) {
-    step.textContent = doing;
+    showStep(doing, left);
     return;
   }
   if (zip) {

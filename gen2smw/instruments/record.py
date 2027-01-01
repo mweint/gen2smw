@@ -1,11 +1,10 @@
 """Decide pitch ranges from the source before recording each sound once."""
 
-import logging
 from dataclasses import dataclass, replace
 
 import numpy as np
 
-from gen2smw import emulator
+from gen2smw import emulator, progress
 from gen2smw.emulator import SNES_RATE
 from gen2smw.reading import sn76489 as sn, ym2612 as ym
 from gen2smw.reading.drums import Hit
@@ -18,7 +17,6 @@ from .tuning import Tuning, tune
 RELEASED = 8  # dB down, where a held extension sounds as long as the release
 SILENT = 36  # dB down, no audible tail left
 ATTACK = 0.1  # seconds of the attack used to compare timbre
-progress = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -195,8 +193,10 @@ def record(song: Song) -> Bank:
         sounds.setdefault(key, []).append(part)
     lasts = {p: _lasts(p) for p in song.parts}
     numbers, instruments = {}, []
-    for count, (sound, parts) in enumerate(sounds.items(), 1):
-        progress.info("Making instrument %d of %d", count, len(sounds))
+    left = [progress.making(max(p.held for p in parts)) if isinstance(sound, ym.Patch) else 0
+            for sound, parts in sounds.items()]
+    for i, (sound, parts) in enumerate(sounds.items()):
+        progress.report(sum(left[i:]), "Making instrument %d of %d", i + 1, len(sounds))
         for notes, hz in _ranges(parts):
             drum = isinstance(sound, int)
             if drum:

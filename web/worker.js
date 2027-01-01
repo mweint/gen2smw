@@ -33,12 +33,12 @@ import logging
 
 def listen(show):
     handler = logging.Handler()
-    handler.emit = lambda record: show(record.getMessage())
-    logger = logging.getLogger("gen2smw")
+    handler.emit = lambda record: show(record.getMessage(), record.left)
+    logger = logging.getLogger("gen2smw.progress")
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
 listen`);
-  listen((doing) => postMessage({ doing }));
+  listen((doing, left) => postMessage({ doing, left }));
   listen.destroy();
 }
 

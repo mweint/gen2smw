@@ -1,17 +1,13 @@
 """Convert a Genesis log to a song, or a browser upload to a zip archive."""
 
 import io
-import logging
 import zipfile
 from typing import NamedTuple
 
-from . import beat, channels, lengths, pitch, volume, text
+from . import beat, channels, lengths, pitch, progress, volume, text
 from .instruments.record import record
 from .reading import vgm
 from .reading.song import read_song
-
-
-progress = logging.getLogger(__name__)  # each step says what it does; the page shows it
 
 
 class Port(NamedTuple):
@@ -23,7 +19,7 @@ def make_port(log: vgm.Log, name: str) -> Port:
     song = read_song(log)
     timing = beat.place(song)
     bank = record(song)
-    progress.info("Writing the song")
+    progress.report(0, "Writing the song")
     assigned = channels.assign(timing, bank)
     written = lengths.lengths(assigned, timing, bank)
     levels = volume.volumes(written, bank, timing)
