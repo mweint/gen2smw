@@ -96,7 +96,7 @@ def _rate(wave, top):
 def _period(power, hz, repeating, wobble):
     """Two cycles include half-frequency operators. SSG-EG and the chip's tremolo can repeat a longer envelope."""
     if wobble and len(power) * STEP >= 2 * wobble:  # two turns distinguish it from a swell
-        return round(wobble * hz / 2) * 2 / hz
+        return max(1, round(wobble * hz / 2)) * 2 / hz
     if repeating:
         peaks, _ = signal.find_peaks(10 * np.log10(power), prominence=LEVEL)
         if len(peaks) >= 2:

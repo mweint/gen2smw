@@ -49,3 +49,9 @@ def test_long_dac_take_keeps_write_times(monkeypatch):
     record._drum(drum)
     times = [c.time for c in logs[0].commands if c.register == ym.DAC]
     assert times == [round(i * RATE / drum.rate) for i in range(len(drum.samples))]
+
+
+def test_loop_holds_a_wobble_and_whole_cycles():
+    power = np.ones(100)
+    assert sample._period(power, 100, False, 1 / 6) == pytest.approx(0.16)
+    assert sample._period(power, 40, False, 1 / 70) == pytest.approx(2 / 40)  # faster than the note itself
