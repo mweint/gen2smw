@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .reading.song import Part, Song
-from .reading.vgm import RATE
+from .reading.vgm import FRAME, RATE
 
 DRIVER_TICK = 256 / 500  # seconds at tempo zero, from the driver's timer
 SIXTEENTH, QUARTER, THIRTY_SECOND, SIXTY_FOURTH = 12, 48, 6, 3  # AddmusicK ticks
@@ -51,13 +51,38 @@ class Beat:
     starts: dict[Part, int]
     bar: int
     loop: range | None
+    frame: float = FRAME / RATE
+    changes: tuple[tuple[int, float], ...] = ()  # tick of change and new seconds per tick
 
     @property
     def tempo(self):
         return round(DRIVER_TICK / self.tick) - 1
 
+    def at(self, start):
+        return next((unit for pos, unit in reversed(self.changes) if pos <= start), self.tick)
+
+    def seconds(self, start, ticks):
+        unit = self.at(start)
+        seconds = ticks * unit
+        for pos, after in self.changes:
+            if pos > start:
+                seconds += np.maximum(ticks - (pos - start), 0) * (after - unit)
+                unit = after
+        return seconds
+
+    def duration(self, start, seconds):
+        unit, now = self.at(start), start
+        for pos, after in self.changes:
+            if pos > now:
+                span = (pos - now) * unit
+                if seconds <= span:
+                    break
+                seconds -= span
+                now, unit = pos, after
+        return now - start + seconds / unit
+
     def ticks(self, start, seconds):
-        return round(seconds / self.tick)
+        return round(self.duration(start, seconds))
 
 
 def _unit(starts, period):
@@ -66,7 +91,8 @@ def _unit(starts, period):
     if span < FASTEST:
         return FASTEST
     counts = range(math.ceil(span * unit / SLOWEST), int(span * unit / FASTEST) + 1)
-    return max((span * unit / n for n in counts), key=lambda step: _likelihood_if_late(starts, step).max())
+    return max((span * unit / n for n in counts), default=span,
+               key=lambda step: _likelihood_if_late(starts, step).max())
 
 
 def _attack(time, tick, low, high):
@@ -78,20 +104,69 @@ def _attack(time, tick, low, high):
     return min(high, max(low, round(time / tick)))
 
 
+def _sections(starts):
+    """Choose the tempo path by likelihood. A change must pay for specifying another tempo and phase."""
+    attacks = starts[np.r_[True, np.diff(starts) > 0.5]]  # chords within half a frame count once
+    bar = 4 * QUARTER // SIXTEENTH
+    windows = np.array_split(attacks, max(1, len(attacks) // bar))
+    if len(windows) == 1:
+        return [(0, len(starts), True)]
+    # Resolution for one frame of drift over the longest window.
+    size = math.ceil(np.log(SLOWEST / FASTEST) * max(np.ptp(w) for w in windows))
+    units = np.geomspace(FASTEST, SLOWEST, max(2, size))
+    shapes = np.array([np.log(likelihoods(u / SIXTEENTH, SHARES)) for u in units])
+    cost = math.log(len(units) * PARTS)
+    scores, previous = np.zeros(len(units)), []
+    for w in windows:
+        # Fold the attacks into one quarter. Correlation scores every possible phase.
+        phase = ((w - w[0]) / (units[:, None] * 4) % 1 * PARTS).astype(int)
+        bins = np.zeros_like(shapes)
+        np.add.at(bins, (np.arange(len(units))[:, None], phase), 1)
+        likelihood = np.fft.irfft(np.fft.rfft(bins) * np.fft.rfft(shapes).conj()).max(axis=1)
+        best = scores.argmax()
+        parent = np.where(scores >= scores[best] - cost, np.arange(len(units)), best)
+        previous.append(parent)
+        scores = np.maximum(scores, scores[best] - cost) + likelihood
+    if scores.max() < len(attacks) * 0.5:  # log likelihood per attack for a discernible beat
+        return [(0, len(starts), False)]
+    choice, ends = scores.argmax(), [len(starts)]
+    for w, parent in reversed(list(zip(windows, previous))):
+        if choice != parent[choice]:
+            ends.append(int(np.searchsorted(starts, w[0])))
+        choice = parent[choice]
+    return [(a, b, True) for a, b in zip([0, *ends[:0:-1]], reversed(ends))]
+
+
 def place(song: Song) -> Beat:
     starts = np.array([p.start for p in song.parts]) / song.frame
-    unit = _unit(starts, len(song.loop) / song.frame if song.loop else None)
-    tick = unit / SIXTEENTH
-    loop = None
-    if song.loop:
-        first = round(song.loop.start / song.frame / tick)
-        loop = range(first, first + round(len(song.loop) / song.frame / tick))
-    placed, last = {}, {}
-    for part, time in zip(song.parts, starts):
-        voice = part.source.voice
-        low = last.get(voice, -1) + 1
-        high = math.inf if loop is None else loop.stop - 1
-        placed[part] = last[voice] = _attack(time, tick, low, high)
-    # Prefer common time, or six beats when it alone divides the period.
+    frame = song.frame / RATE
+    sections = _sections(starts)
+    placed, last, tempos = {}, {}, []
+    loop, position = None, 0
+    for first, after, steady in sections:
+        start = starts[first]
+        span = None
+        if after < len(starts):
+            span = starts[after] - start
+        elif song.loop:
+            span = (len(song.loop) if len(sections) == 1 else song.loop.stop) / song.frame
+            if len(sections) > 1:
+                span -= start
+        unit = _unit(starts[first:after] - start, span)
+        tick = unit / SIXTEENTH
+        tempos.append((position, tick * frame))
+        stop = position + round(span / tick) if span else math.inf
+        if song.loop and start <= song.loop.start / song.frame:
+            marker = position + round((song.loop.start / song.frame - start) / tick)
+        if song.loop and after == len(starts):
+            loop = range(marker, stop + (marker if len(sections) == 1 else 0))
+            stop = loop.stop
+        for part, time in zip(song.parts[first:after], starts[first:after]):
+            voice = part.source.voice
+            low = max(0, last.get(voice, -1) + 1 - position)
+            offset = time - start
+            at = _attack(offset, tick, low, stop - position - 1) if steady else max(low, round(offset / tick))
+            placed[part] = last[voice] = min(position + at, stop - 1)
+        position = stop
     beats = 6 if loop and len(loop) % (4 * QUARTER) and not len(loop) % (6 * QUARTER) else 4
-    return Beat(tick * song.frame / RATE, placed, beats * QUARTER, loop)
+    return Beat(tempos[0][1], placed, beats * QUARTER, loop, frame, tuple(tempos[1:]))

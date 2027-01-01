@@ -1,7 +1,7 @@
 """Match each note's power and follow audible movement with AddmusicK volume commands."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.ndimage import uniform_filter1d
@@ -11,6 +11,7 @@ from .instruments.record import Bank
 from .instruments.power import GONE
 from .emulator import SNES_RATE
 from .lengths import Written
+from .reading import ym2612 as ym
 from .reading.vgm import RATE
 from .reading.ym2612 import Speakers
 
@@ -26,6 +27,7 @@ class Change:
     at: int
     ticks: int  # zero for v, otherwise $E8
     volume: int
+    tremolo: tuple[int, int, int] | None = None
 
 
 def _registers(pan):
@@ -41,10 +43,37 @@ CENTERS = FIRST + (WIDTH - 1) // 2
 CENTERS[0] = 0
 
 
+def _tremolo(note, beat, curve):
+    """Separate the audible LFO fundamental from the held level and its slow trend."""
+    source = note.part.source
+    patch = getattr(source, 'patch', None)
+    if not (isinstance(patch, ym.Patch) and patch.tremolo and source.lfo & ym.LFO_ON
+            and any(op and op[3] & 0x80 for op in patch.operators)):
+        return None, curve
+    hz = ym.LFO_SPEEDS[source.lfo & 7]
+    if hz > ym.VIBRATO_SPEEDS[-1] or len(curve) * beat.at(note.start) * hz < 2:
+        return None, curve  # two turns distinguish modulation from a swell
+    ticks = np.arange(len(curve))
+    speed = round(256 * hz * beat.at(note.start))
+    angle = 2 * np.pi * ticks * speed / 256
+    basis = np.column_stack([np.ones_like(ticks), ticks, np.cos(angle), np.sin(angle)])
+    _, _, x, y = np.linalg.lstsq(basis, 20 * np.log10(np.maximum(curve, 1e-12)), rcond=None)[0]
+    swing = 2 * np.hypot(x, y)
+    if swing < CHANGE:
+        return None, curve
+    wait = round((np.arctan2(y, x) / (2 * np.pi) % 1) * 256 / speed)
+    depth = min(255, round(256 * (1 - 10 ** (-swing / 40))))
+    phase = np.maximum(ticks - wait, 0) * speed / 256 % 1
+    strength = (1 - (1 - abs(2 * phase - 1)) * depth / 256) ** 2
+    return (wait + 1, speed, depth), curve / strength  # driver starts one tick early
+
+
 def _measure(note, instrument, beat):
-    """Power ratio over the written duration and its moving equivalent at each tick."""
+    """Measure only the held part. A release never contributes to a fade or its starting level."""
     part = note.part
-    count = min(len(part.audio), round(note.ticks * beat.tick * SNES_RATE))
+    held = min(part.held, beat.seconds(note.start, note.sounds))
+    count = min(len(part.audio), max(1, round(held * SNES_RATE)))
+    ticks = max(1, beat.ticks(note.start, held))
     time = np.arange(count) / SNES_RATE
     def path(points):
         at, values = np.array(points).T
@@ -57,14 +86,14 @@ def _measure(note, instrument, beat):
     # The S-DSP combines the 15-bit BRR value, voice register and master register.
     scale = 2 ** 28 / 127
     base = scale * np.sqrt(source.sum() / max(played.sum(), 1e-12))
-    indices = np.minimum(np.rint((np.arange(note.ticks) + 0.5) * beat.tick * SNES_RATE).astype(int), count - 1)
+    indices = np.minimum(np.rint(beat.seconds(note.start, np.arange(ticks) + 0.5) * SNES_RATE).astype(int), count - 1)
     def envelope(power):
         average = uniform_filter1d(power, min(count, round(WINDOW * SNES_RATE)), mode='constant')[indices]
         return np.maximum(average, 1e-12)
     game, sample = envelope(source), envelope(played)
     audible = sample > sample.max() * 10 ** (-GONE / 10)
     curve = scale * np.sqrt(game / sample)
-    return base, np.interp(np.arange(note.ticks), np.flatnonzero(audible), curve[audible])
+    return base, np.interp(np.arange(ticks), np.flatnonzero(audible), curve[audible])
 
 
 def _groups(values):
@@ -109,18 +138,23 @@ def _commands(base, curve, gain):
 
 
 def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written, tuple[Change, ...]]:
-    measured, groups = {}, defaultdict(list)
+    measured, groups, tremolos = {}, defaultdict(list), {}
     for line in lines:
         for note in line:
             base, curve = _measure(note, bank.instruments[note.instrument], beat)
-            measured[note] = curve
+            tremolos[note], measured[note] = _tremolo(note, beat, curve)
+            if tremolos[note]:
+                base = np.sqrt(np.mean(measured[note] ** 2))
             groups[note.instrument].append((base, note))
-    # The loudest moment sets the common gain, preserving the balance of all voices.
-    gain = REGISTERS[-1] / max(max(c) for c in measured.values())
+    # Centre the typical held level in the driver's usable dB range. A short
+    # attack over a nearly silent sample must not set the gain of the song.
+    levels = np.concatenate(list(measured.values()))
+    gain = np.sqrt(STEPS[1] * STEPS[-1]) / np.median(levels)
     result = {}
     for values in groups.values():
         for group in _groups(values):
             level = np.mean([value for value, _ in group])
             for _, note in group:
-                result[note] = _commands(level, measured[note], gain)
+                first, *others = _commands(level, measured[note], gain)
+                result[note] = (replace(first, tremolo=tremolos[note]), *others)
     return result

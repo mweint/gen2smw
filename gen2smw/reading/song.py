@@ -5,8 +5,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from gen2smw import emulator
-from . import drums, fm, ym2612 as ym
-from .vgm import Log, RATE, SAMPLE, SQUARE, UNHEARD
+from . import drums, fm, square, sn76489 as sn, ym2612 as ym
+from .vgm import Command, Log, RATE, SAMPLE, SQUARE, UNHEARD
 from .ym2612 import Speakers
 
 Sound = fm.Note | drums.Hit
@@ -46,6 +46,11 @@ def _voice(log, number):
     """Keep the voice's envelopes and DAC timing. Measure one speaker at full strength."""
     def selected():
         for c in log.commands:
+            if number in sn.VOICES:
+                if c.port == SQUARE and (sn.voice_and_kind(c.register)[0] == number or
+                        number == sn.NOISE_VOICE and c.register == sn.register_of(sn.THIRD_SQUARE, sn.PITCH)):
+                    yield c
+                continue
             if c.port == SQUARE:
                 continue
             if c.port == SAMPLE or c.port == 0 and c.register in (ym.DAC, ym.DAC_ON):
@@ -61,6 +66,16 @@ def _voice(log, number):
     return emulator.render(Log(tuple(selected()), log.length, speed=log.speed)).mean(axis=1).astype('f')
 
 
+def _samples(samples, length):
+    """libgme silences standing waves. Play their summed levels through the DAC."""
+    writes = [Command(0, 0, ym.DAC_ON, 0x80), Command(0, 0, ym.DAC, 128)]
+    for hit in samples.hits:
+        writes.extend(Command(time, 0, ym.DAC, value) for time, value in zip(hit.times, hit.samples))
+        writes.append(Command(hit.end, 0, ym.DAC, 128))
+    relative = 0.51  # measured level of one standing wave relative to the DAC
+    return emulator.render(Log(tuple(writes), length)).mean(1) * relative * len(samples.voices)
+
+
 def _period(log, sounds):
     """Some logs repeat the opening before the loop marker. Keep a distinct intro once."""
     period = log.length - log.loop
@@ -68,7 +83,7 @@ def _period(log, sounds):
     def onsets(start):
         # A DAC hit can cover the sixth FM voice when the opening comes around again.
         return [(s.start - start, s.voice, s.patch, s.pitches[0][1], s.volumes[0][1], s.sides[0][1])
-                for s in sounds if s.voice != ym.DRUM_VOICE and start - UNHEARD <= s.start < start + log.loop - slack]
+                for s in sounds if isinstance(s, fm.Note) and s.voice != ym.DRUM_VOICE and start - UNHEARD <= s.start < start + log.loop - slack]
     a, b = onsets(0), onsets(period)
     same = (bool(a) or not log.loop) and len(a) == len(b) and all(
         abs(x[0] - y[0]) <= slack and x[1:] == y[1:] for x, y in zip(a, b))
@@ -77,9 +92,9 @@ def _period(log, sounds):
 
 def read_song(log: Log) -> Song:
     kit = drums.read(log)
-    sounds = sorted([*fm.read(log), *kit.hits], key=lambda s: (s.start, s.voice))
+    sounds = sorted([*fm.read(log), *square.read(log), *kit.hits], key=lambda s: (s.start, s.voice))
     if not sounds:
-        raise ValueError("No audible FM notes or drum hits")
+        raise ValueError("No audible notes or drum hits")
     origin = sounds[0].start
     loop = None
     if log.loop is not None:
@@ -94,8 +109,10 @@ def read_song(log: Log) -> Song:
         # Only the last gets past the attack.
         voice = [s for s, after in zip(voice, [*voice[1:], None])
                  if after is None or after.start - s.start > log.frame + UNHEARD]
-        audio = _voice(log, number)
+        audio = _voice(log, number) if any(isinstance(s, fm.Note) or number == ym.DRUM_VOICE for s in voice) else None
+        samples = _samples(kit.square, log.length) if kit.square.voices[:1] == (number,) else None
         for s, end in zip(voice, [*(n.start for n in voice[1:]), log.length]):
             first, last = (round(t * emulator.SNES_RATE / RATE) for t in (s.start, end))
-            parts.append(Part(s, s.start - origin, audio[first:last]))
+            wave = samples if isinstance(s, drums.Hit) and number in sn.VOICES else audio
+            parts.append(Part(s, s.start - origin, wave[first:last]))
     return Song(sorted(parts, key=lambda p: p.start), kit.drums, log.frame, loop)

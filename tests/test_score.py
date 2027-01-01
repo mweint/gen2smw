@@ -89,8 +89,74 @@ def test_quiet_fade_uses_both_register_levels():
 def test_bend_and_vibrato(song, bank):
     a = song.parts[0]
     source = replace(a.source, pitches=((0, 220), (4410, 440)), lfo=8, patch=replace(a.source.patch, vibrato=4))
-    note = lengths.Written(replace(a, source=source), 0, 0, 25)
+    note = lengths.Written(replace(a, source=source), 0, 0, 30)
     data = pitch.pitches([[note]], bank, beat.Beat(0.01, {}, 192, None))[note]
     first, slide = data.bends
     assert slide.at == 10 and slide.key == first.key + 12
     assert data.vibrato and all(0 < n < 256 for n in data.vibrato)
+    short = replace(note, ticks=12)
+    assert pitch.pitches([[short]], bank, beat.Beat(0.01, {}, 192, None))[short].vibrato is None
+
+
+def test_tempo_change_and_crossing_note(song):
+    points = [*range(0, 32 * 6, 6), *(32 * 6 + i * 8 for i in range(32))]
+    parts = [replace(song.parts[0], start=t * song.frame) for t in points]
+    clock = beat.place(replace(song, parts=parts))
+    (change, tick), = clock.changes
+    assert tick / clock.tick == pytest.approx(8 / 6)
+    seconds = clock.seconds(change - 12, 24)
+    assert seconds == pytest.approx(14 * clock.frame)
+    assert clock.ticks(change - 12, seconds) == 24
+
+
+def test_channels_keep_loudest_and_lend_silence(song, bank):
+    a = song.parts[0]
+    parts = [replace(a, source=replace(a.source, voice=i), audio=a.audio * (i + 1)) for i in range(9)]
+    later = replace(parts[0], start=44100)
+    starts = {**dict.fromkeys(parts, 0), later: 96}
+    lines = channels.assign(beat.Beat(.01, starts, 192, None), replace(bank, numbers=dict.fromkeys(starts, 0)))
+    assert len(lines) == 8
+    assert {line[0].part for line in lines} == set(parts[1:])
+    assert any(line[-1].part == later for line in lines)
+
+
+def test_release_cannot_move_the_volume(song, bank):
+    part = song.parts[0]
+    tail = part.audio.copy()
+    tail[len(tail) // 2:] = 1
+    note = lengths.Written(part, 0, 0, 48)
+    other = replace(note, part=replace(part, audio=tail))
+    timing = beat.Beat(.01, {}, 192, None)
+    a, b = [volume._measure(n, bank.instruments[0], timing) for n in (note, other)]
+    assert a[0] == b[0]
+    np.testing.assert_array_equal(a[1], b[1])
+
+
+def test_audible_tremolo(song):
+    a = song.parts[0]
+    ops = [list(op) for op in a.source.patch.operators]
+    ops[3][3] |= 0x80
+    patch = replace(a.source.patch, operators=tuple(map(tuple, ops)), tremolo=3)
+    note = lengths.Written(replace(a, source=replace(a.source, patch=patch, lfo=8)), 0, 0, 100)
+    timing = beat.Beat(.01, {}, 192, None)
+    assert volume._tremolo(note, timing, np.ones(100))[0] is None
+    wave = 10 ** (np.cos(2 * np.pi * np.arange(100) * 10 / 256) * 4 / 20)
+    assert volume._tremolo(note, timing, wave)[0][1] == 10
+
+
+def test_periodic_drum_repeats_one_turn(renders):
+    from gen2smw.instruments.record import _drum
+    from gen2smw.reading.drums import Drum
+
+    drum = Drum(bytes([0, 255] * 80), 8000, repeats=True)
+    sample, _, _ = _drum(drum)
+    assert len(renders) == 1 and sample.loop == 0
+    assert len(sample.wave) / sample.rate == pytest.approx(drum.seconds)
+
+
+def test_wide_range_can_use_a_transposed_root():
+    from gen2smw.instruments.tuning import tune, LOWEST, HIGHEST
+
+    bottom, top = 82.4, 82.4 * 2 ** (65 / 12)
+    tuning = tune(12000, 440, [bottom, 440, top])
+    assert LOWEST <= tuning.pitch(bottom) < tuning.pitch(top) <= HIGHEST

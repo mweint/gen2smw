@@ -29,6 +29,17 @@ def test_repeat_phrases():
     assert list(text._loops([[a, a, b, a]])) == ['\n#0', f'(1)[ {a} ]2', b, '(1)1']
 
 
+def test_credits_stay_in_quoted_fields(log, renders):
+    tags = vgm.Tags('A"\n#0 ;', 'A Game', 'An Author')
+    port = convert.make_port(replace(log, tags=tags), 'song')
+    assert '#game "A Game"' in port.text and '#author "An Author"' in port.text
+    assert port.text.count('#0') == 1
+
+
+def test_tempo_during_silence():
+    assert text._rest(12, 84, [(36, 't48')]) == 'r8 t48 r4'
+
+
 def test_fractional_bend_one_tick_before_fade(song):
     from gen2smw.beat import Beat
     from gen2smw.lengths import Written
@@ -41,3 +52,24 @@ def test_fractional_bend_one_tick_before_fade(song):
     words = text._note(note, pitch, volume, Beat(0.01, {}, 192, None), {}, None)
     assert '$EE$40 ^=1 $E8$05$50' in words
     assert '$DD' not in words
+
+
+def test_key_change_one_tick_before_fade(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    note = Written(song.parts[0], 0, 0, 12)
+    pitch = Pitch((Bend(0, 60, 0), Bend(4, 62, 0)), None)
+    volume = (Change(0, 0, 120), Change(5, 5, 80))
+    words = text._note(note, pitch, volume, Beat(0.01, {}, 192, None), {}, None)
+    assert 'd=1' in words and words.count('$F4$01') == 2 and '$DD' not in words
+
+
+def test_square_notes_share_one_sample(renders):
+    commands = [vgm.Command(0, vgm.SQUARE, 0, 508)]
+    commands += [vgm.Command(i * vgm.RATE // 4, vgm.SQUARE, 1, v) for i, v in enumerate((1, 15, 5, 15))]
+    port = convert.make_port(vgm.Log(tuple(commands), vgm.RATE), 'square')
+    assert len(port.samples) == 1 and len(renders) == 2
+    assert next(iter(port.samples.values()))[-9] & 3 == 3

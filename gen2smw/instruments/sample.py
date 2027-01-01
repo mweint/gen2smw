@@ -15,8 +15,9 @@ MIN_TOP = 3200  # Hz, retain the attack even on bass sounds
 POWER = 1 - 1e-4  # over 40 dB down, masked by the note
 RATE_RATIO = 2.5  # Nyquist plus the transition band
 FADE = 0.005  # seconds to avoid a click at the end of a one-shot
-# S-DSP samples per exponential step. Zero holds, numbers above these are for quick releases.
-PERIODS = np.array([np.inf, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32])
+# S-DSP samples per exponential step. Zero holds indefinitely.
+PERIODS = np.array([np.inf, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32,
+                    24, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2, 1])
 SLOPES = 20 * np.log10(1 - 1 / 256) * SNES_RATE / PERIODS  # dB/s
 
 
@@ -96,5 +97,17 @@ def make(wave, seconds, top=TOP, hz=None):
         mix = np.sin(np.arange(length) / length * np.pi / 2) ** 2
         samples[start:end] = samples[start:end] * (1 - mix) + samples[start-length:start] * mix
         samples = samples[:end]
+    return _encode(samples, rate, start, sustain)
+
+
+def periodic(wave, seconds, top, sustain=0):
+    """Put one entire period on a BRR block boundary, tuning for its exact duration."""
+    count = brr.BLOCK * max(1, round(seconds * top * RATE_RATIO / brr.BLOCK))
+    rate = count / seconds
+    samples = _resample(wave, count, rate)
+    return _encode(samples - samples.mean(), rate, 0, sustain)
+
+
+def _encode(samples, rate, start, sustain):
     samples *= brr.PEAK / max(abs(samples).max(), np.finfo(float).eps)
     return Sample(brr.encode(samples, start), samples, rate, start, sustain)

@@ -1,34 +1,79 @@
-"""Hold a note through its release, up to the following attack."""
+"""Choose the plain lengths and shared gates that preserve each held note and ring."""
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+from math import ceil
 
-from .beat import Beat
+from .beat import Beat, QUARTER
 from .channels import Play
 from .instruments.record import Bank
+
+# Fraction of a note sounded by AddmusicK's q0 to q7, in 256ths.
+GATES = 0x33, 0x66, 0x80, 0x99, 0xB3, 0xCC, 0xE6, 0xFF
+SPLIT_FROM, LONGEST = 128, 96  # driver splits longer notes into ties
+WHOLE = QUARTER * 4
+PLAIN = {WHOLE // n: str(n) for n in (1, 2, 4, 8, 16, 32, 64)}
+for ticks, word in list(PLAIN.items()):
+    for dots in (1, 2, 3):
+        if ticks % (1 << dots) == 0:
+            PLAIN[2 * ticks - (ticks >> dots)] = word + '.' * dots
+TRIPLETS = {WHOLE // n: str(n) for n in (3, 6, 12, 24, 48)}
+
+
+def sounding(ticks, gate):
+    """Only the last tie is gated."""
+    last = ticks if ticks < SPLIT_FROM else (ticks - 1) % LONGEST + 1
+    return ticks - last + max(last * GATES[gate] >> 8, 1)
 
 
 @dataclass(frozen=True)
 class Written(Play):
     ticks: int
+    gate: int = 7
 
     @property
     def end(self):
         return self.start + self.ticks
 
+    @property
+    def sounds(self):
+        return sounding(self.ticks, self.gate)
+
+
+def _options(play, limit, beat, ring):
+    """Prefer a full space on the grid. Longer gaps contain real rests."""
+    start = play.start
+    wanted = min(limit, beat.duration(start, play.part.held + ring))
+    frame = beat.duration(start, beat.frame)
+    bar_end = beat.bar - start % beat.bar
+    room = min(limit, bar_end + beat.bar * max(0, ceil((wanted - frame - bar_end) / beat.bar)))
+    whole = int(max(0, wanted - frame - 1) // WHOLE) * WHOLE
+    plain = {whole + length for length in (*PLAIN, *TRIPLETS) if length <= WHOLE and whole + length <= room}
+    options = [(ticks, gate) for ticks in plain for gate in range(len(GATES))
+               if abs(sounding(ticks, gate) - wanted) <= frame]
+    if not options:
+        return [(max(1, min(limit, round(wanted) + 1)), 7)]
+    def rank(ticks):
+        word = PLAIN.get(ticks - whole)
+        return (ticks == room, word is not None, -word.count('.') if word else 0,
+                room - ticks in PLAIN or (room - ticks) % QUARTER == 0)
+    best = max(rank(ticks) for ticks, _ in options)
+    return [(ticks, gate) for ticks, gate in options if rank(ticks) == best]
+
 
 def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Written]]:
-    return [_line(line, beat, bank) for line in channels]
+    votes = defaultdict(Counter)
+    options = {}
+    for line in channels:
+        end = beat.loop.stop if beat.loop else float('inf')
+        for play, after in zip(line, [*(n.start for n in line[1:]), end]):
+            ring = bank.instruments[play.instrument].ring
+            choices = _options(play, after - play.start, beat, ring)
+            options[play] = choices
+            votes[play.instrument].update({gate for _, gate in choices})
 
-
-def _line(line, beat, bank):
-    written = []
-    for i, play in enumerate(line):
-        seconds = play.part.held + bank.instruments[play.instrument].ring
-        # With $F4 $02 the driver releases a tick before the written end.
-        ticks = max(1, beat.ticks(play.start, seconds) + 1)
-        if i + 1 < len(line):
-            ticks = min(ticks, line[i + 1].start - play.start)
-        if beat.loop:
-            ticks = min(ticks, beat.loop.stop - play.start)
-        written.append(Written(play.part, play.start, play.instrument, ticks))
-    return written
+    def write(play):
+        counts = votes[play.instrument]
+        ticks, gate = max(options[play], key=lambda pair: (counts[pair[1]], pair[1], pair[0]))
+        return Written(play.part, play.start, play.instrument, ticks, gate)
+    return [[write(play) for play in line] for line in channels]

@@ -49,9 +49,10 @@ def tune(rate, hz, pitches, drum=False):
     steps = np.array(list(offsets))
     wanted = rate * RECORDED_PITCH / SNES_RATE * 2 ** (steps / 12)
     choices = []
-    for octave in range(math.ceil((LOWEST - root - min(steps)) / 12),
-                        math.floor((HIGHEST - root - max(steps)) / 12) + 1):
-        written = round(root) + 12 * octave
+    # A nearly keyboard-wide part may have no octave transposition that fits.
+    # A different root key still uses the same recording and the same intervals.
+    roots = range(math.ceil(LOWEST - min(steps)), math.floor(HIGHEST - max(steps)) + 1)
+    for written in roots:
         keys = np.rint(written + steps).astype(int)
         fraction = np.rint((written + steps - keys) * 256).astype(int)
         ideal = wanted * 256 / dsp_pitch(keys, 256, fraction)
@@ -61,8 +62,9 @@ def tune(rate, hz, pitches, drum=False):
         heard = dsp_pitch(keys[:, None], multipliers, fraction[:, None])
         error = np.average((1200 * np.log2(heard / wanted[:, None])) ** 2, weights=list(offsets.values()), axis=0)
         best = error.argmin()
-        choices.append((error[best], abs(octave), written, int(multipliers[best])))
+        choices.append(((written - round(root)) % 12 != 0, error[best], abs(written - root),
+                        written, int(multipliers[best])))
     if not choices:
         raise ValueError("Pitch range outside AddmusicK's keyboard")
-    _, _, key, multiplier = min(choices)
+    _, _, _, key, multiplier = min(choices)
     return Tuning(multiplier, key, hz)

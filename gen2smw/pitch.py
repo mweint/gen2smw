@@ -44,9 +44,10 @@ def _pitch(note, tuning, beat):
         bends.append(Bend(at, key, fraction))
         last = pitch
     vibrato = None
-    if (isinstance(source, Note) and source.lfo & ym.LFO_ON and source.patch.vibrato
+    if (isinstance(source, Note) and isinstance(source.patch, ym.Patch) and source.lfo & ym.LFO_ON and source.patch.vibrato
             and source.lfo & 7 < len(ym.VIBRATO_SPEEDS)):
         hz = ym.VIBRATO_SPEEDS[source.lfo & 7]
         cents = ym.VIBRATO_DEPTHS[source.patch.vibrato]
-        vibrato = round(256 * hz * beat.tick), round(256 * cents / 100)
+        if beat.seconds(note.start, note.sounds) >= 1 / hz:  # less than a turn is not heard as vibrato
+            vibrato = round(256 * hz * beat.at(note.start)), round(256 * cents / 100)
     return Pitch(tuple(bends), vibrato)

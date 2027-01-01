@@ -13,7 +13,7 @@ import numpy as np
 from gen2smw.reading import ym2612
 from gen2smw.reading.mending import HEAD, SILENT_HEAD, UNHEARD_SAMPLES, is_heard, mended
 from gen2smw.reading.speeds import Speeds, read_speeds
-from gen2smw.reading.square_samples import read_samples
+from gen2smw.reading.square_samples import SquareSamples, read_samples
 from gen2smw.reading.vgm import RATE, SAMPLE, UNHEARD, Log, Run
 from gen2smw.reading.written import find_hits, leaves_out_repeats
 from gen2smw.reading.ym2612 import DRUM_VOICE, Speakers
@@ -66,6 +66,7 @@ class Drum:
 class Drums:
     hits: tuple[Hit, ...]
     drums: tuple[Drum, ...]
+    square: SquareSamples
 
 
 class _Sound(NamedTuple):
@@ -86,7 +87,7 @@ def read(log: Log) -> Drums:
     square_hits, square_drums = _recognized(square.hits, square.hits)
     return Drums((*(_in_speakers(hit, panning) for hit in fm_hits),
                   *(replace(hit, drum=hit.drum + len(fm_drums), voice=square.voices[0]) for hit in square_hits)),
-                 (*fm_drums, *(replace(drum, square_voices=len(square.voices)) for drum in square_drums)))
+                 (*fm_drums, *(replace(drum, square_voices=len(square.voices)) for drum in square_drums)), square)
 
 
 def _stored(runs: Iterable[Run]) -> list[Run]:

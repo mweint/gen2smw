@@ -35,3 +35,14 @@ def test_a_hit_superseded_next_frame(log, renders):
     runs = tuple(vgm.Run(0, list(range(t, t + 500, 5)), bytearray([0, 255] * 50)) for t in (0, start))
     song = read_song(vgm.Log(commands, vgm.RATE, runs=runs))
     assert [p.start for p in song.parts] == [start]
+
+def test_square_and_noise_follow_the_same_clock():
+    from gen2smw.reading import square, sn76489 as sn
+    from gen2smw.reading.vgm import Command, Log, SQUARE, RATE
+
+    commands = [Command(0, SQUARE, r, v) for r, v in ((4, 200), (5, 2), (6, 7), (7, 0))]
+    commands.append(Command(RATE // 4, SQUARE, 4, 198))
+    tone, noise = square.read(Log(tuple(commands), RATE))
+    assert (tone.patch, noise.patch) == (sn.Waveform.SQUARE, sn.Waveform.NOISE)
+    assert len(tone.pitches) == len(noise.pitches) == 2
+    assert tone.pitches[-1][1] == sn.NOISE_BITS * noise.pitches[-1][1]

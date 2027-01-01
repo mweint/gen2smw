@@ -23,7 +23,7 @@ def make_port(log: vgm.Log, name: str) -> Port:
     written = lengths.lengths(assigned, timing, bank)
     levels = volume.volumes(written, bank, timing)
     notes = pitch.pitches(written, bank, timing)
-    return Port(*text.write(name, timing, bank, written, levels, notes))
+    return Port(*text.write(name, timing, bank, written, levels, notes, log.tags))
 
 
 def convert(file, name: str) -> bytes:

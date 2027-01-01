@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 
 from . import ym2612 as ym
+from .sn76489 import Waveform
 from .vgm import Log, UNHEARD
 from .ym2612 import Patch, Speakers
 
@@ -12,7 +13,7 @@ class Note:
     voice: int
     start: int
     end: int
-    patch: Patch
+    patch: Patch | Waveform
     octave: int
     pitches: tuple[tuple[int, float], ...]  # log time and Hz
     volumes: tuple[tuple[int, int], ...]  # log time and carrier attenuation
