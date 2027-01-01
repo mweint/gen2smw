@@ -11,7 +11,7 @@ from . import brr, interpolation
 from .power import GONE, STEP, band_power, levels
 
 TONE, LEVEL = 5.3, 3  # dB, audible differences in colour and level
-MIX = 2.7  # dB in any audible octave, since the loop colours every note
+MIX = 2.7  # dB in any audible band, since the loop colours every note
 
 TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordings
 MIN_TOP = 3200  # Hz, retain the attack even on bass sounds
