@@ -1,11 +1,17 @@
+import { hidePlayer, showPlayer } from "./player.js";
+
 const drop = document.getElementById("drop");
 const input = document.getElementById("file");
 const status = document.getElementById("status");
+const preview = document.createElement("span");
 const worker = new Worker("web/worker.js", { type: "module" });
 let name = ""; // of the song that is being converted, without its extension
 
 async function convert(file) {
   if (!file || input.disabled) return;
+  hidePlayer();
+  const previous = status.querySelector("a");
+  if (previous) URL.revokeObjectURL(previous.href);
   name = file.name.replace(/\.(vgm|vgz)$/i, "");
   setBusy(true);
   status.textContent = `Converting ${file.name}. This can take a minute or two.`;
@@ -22,20 +28,34 @@ function download(zip) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
   link.download = link.textContent = `${name}.zip`;
-  status.replaceChildren("Done: ", link);
+  preview.textContent = " Preparing audio…";
+  status.replaceChildren("Done: ", link, preview);
   link.click();
 }
 
-worker.onmessage = ({ data: { zip, error } }) => {
+worker.onmessage = ({ data: { zip, error, previewError, tracks, rate } }) => {
+  if (zip) {
+    download(zip);
+    return;
+  }
   setBusy(false);
   input.value = ""; // so that the same file can be picked again
   if (error) {
     status.textContent = `That didn't work: ${error}`;
   } else {
-    download(zip);
+    preview.textContent = previewError ? ` Can't play the SNES port: ${previewError}` : "";
+    try {
+      if (tracks) showPlayer(tracks, rate);
+    } catch {
+      preview.textContent = " This browser couldn't load the audio for playback.";
+    }
   }
 };
 worker.onerror = () => {
+  if (preview.isConnected) {
+    preview.textContent = " Can't play the SNES port because the audio worker stopped.";
+    return;
+  }
   status.textContent = "The converter didn't load. Check your connection and reload the page.";
 };
 

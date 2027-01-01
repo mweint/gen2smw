@@ -11,5 +11,16 @@
   <span>Drop a .vgm or .vgz file here, or click to pick one</span>
 </label>
 <p id="status" role="status"></p>
+<div id="player" hidden>
+  <div>
+    <button id="play">Play</button>
+    <button aria-pressed="true">Genesis original</button>
+    <button aria-pressed="false">SNES port</button>
+  </div>
+  <div>
+    <input id="position" type="range" aria-label="Song position" min="0" step="any" value="0">
+    <span id="time"></span>
+  </div>
+</div>
 <script type="module" src="web/page.js"></script>
 </html>

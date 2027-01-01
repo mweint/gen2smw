@@ -6,6 +6,14 @@ label { display: grid; place-items: center; min-height: 13rem; padding: 1rem; bo
         border-radius: .75rem; text-align: center; cursor: pointer; }
 label:hover, label.over, label:focus-within { border-color: var(--accent); color: var(--accent); }
 label.busy { opacity: .5; cursor: default; }
-input { position: absolute; opacity: 0; pointer-events: none; }
+#file { position: absolute; opacity: 0; pointer-events: none; }
 #status { min-height: 3rem; margin-top: 1rem; overflow-wrap: anywhere; }
 a { color: var(--accent); }
+#player div { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-bottom: .75rem; }
+button { font: inherit; font-size: .95rem; border: 1px solid var(--line); border-radius: .4rem;
+         background: transparent; color: inherit; padding: .3rem .6rem; cursor: pointer; }
+button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas; }
+button:disabled { opacity: .5; cursor: default; }
+#play { min-width: 4.5rem; }
+#position { flex: 1; min-width: 5rem; accent-color: var(--accent); }
+#time { font-size: .95rem; font-variant-numeric: tabular-nums; }
