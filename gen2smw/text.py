@@ -1,0 +1,155 @@
+"""Spell complete notes, then label recurring phrases without moving their commands."""
+
+from collections import Counter, defaultdict
+from itertools import pairwise, groupby
+
+from .beat import Beat, QUARTER
+from .instruments.record import Bank
+from .reading.ym2612 import Speakers
+from .reading.vgm import RATE
+from .volume import MASTER
+
+LETTERS = 'c c+ d d+ e f f+ g g+ a a+ b'.split()
+PAN = {Speakers.RIGHT: 0, Speakers.BOTH: 10, Speakers.LEFT: 20}
+FIRST = 30  # first custom instrument
+WHOLE = QUARTER * 4
+LONGEST = 96  # largest single AddmusicK note before splitting
+LENGTHS = {WHOLE // n: str(n) for n in (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)}
+LENGTHS.update({WHOLE * 3 // (2 * n): f'{n}.' for n in (2, 4, 8, 16, 32)})
+
+
+def _length(ticks):
+    whole, rest = divmod(ticks, WHOLE)
+    return '^'.join(['1'] * whole + ([LENGTHS.get(rest, f'={rest}')] if rest else []))
+
+
+def _name(number, item):
+    kind = 'drum' if item.tuning.hz == 1 else 'bass' if item.tuning.hz < 131 else 'tone'  # C below middle C
+    return f'{kind}{number + 1}'
+
+
+def _settings(state, key, value):
+    if state.get(key) != value:
+        state[key] = value
+        return [value]
+    return []
+
+
+def _note(n, pitch, volume, beat, state, seam):
+    """Commands at the same tick share a tie. Presets only occur on attacks."""
+    commands = defaultdict(list)
+    commands[0] += _settings(state, '@', f'@{FIRST + n.instrument}')
+    vib = '$DF' if not pitch.vibrato else '$DE$00$%02X$%02X' % pitch.vibrato
+    # A zero-speed vibrato keeps the driver's fractional pitch updates active on ties.
+    if len(pitch.bends) > 1 and not pitch.vibrato:
+        vib = '$DE$00$00$01'
+    commands[0] += _settings(state, 'vibrato', vib)
+    for t, side in n.part.sides:
+        at = beat.ticks(n.start, (t - n.part.source.start) / RATE)
+        if at < n.ticks:
+            commands[at] += _settings(state, 'y', f'y{PAN[side]}')
+    for change in volume:
+        value = f'v{change.volume}'
+        if change.ticks:
+            commands[change.at].append(f'$E8${change.ticks:02X}${change.volume:02X}')
+            state['v'] = value
+        else:
+            commands[change.at] += _settings(state, 'v', value)
+    bends = {bend.at: bend for bend in pitch.bends}
+    if seam is not None and 0 < seam < n.ticks:
+        commands[seam].insert(0, '/')
+    words = []
+    for at, until in pairwise(sorted({*commands, *bends, n.ticks})):
+        words.extend(commands[at])
+        bend = bends.get(at)
+        slide = ''
+        symbol = '^'
+        duration = until - at
+        if bend:
+            words += _settings(state, 'fraction', f'$EE${bend.fraction:02X}')
+            octave, letter = bend.key // 12 - 1, LETTERS[bend.key % 12]
+            if not at:
+                words += _settings(state, 'octave', f'o{octave}')
+                symbol = letter
+            elif bend.key != previous:
+                up = octave - int(state['octave'][1:])
+                slide = '$DD$00$01' + '>' * up + '<' * -up + letter
+                state['octave'] = f'o{octave}'
+            previous = bend.key
+        if slide:
+            first = min(duration, LONGEST)
+            words.append(symbol + _length(first) + ' ' + slide)
+            if duration > first:
+                words.append('^' + _length(duration - first))
+        else:
+            words.append(symbol + _length(duration))
+    return ' '.join(words)
+
+
+def _phrases(line, beat, end, pitches, volumes):
+    """A phrase starts at the first attack of its bar, even when the preceding note rings across it."""
+    seam = beat.loop.start if beat.loop else None
+    position, bar, words, state = 0, None, [], {}
+    for n in line:
+        if seam is not None and position <= seam <= n.start:
+            if position < seam:
+                words.append('r' + _length(seam - position))
+            if words:
+                yield ' '.join(words)
+            yield '/'
+            position, words, state = seam, [], {}
+        if position < n.start:
+            words.append('r' + _length(n.start - position))
+        if words and n.start // beat.bar != bar:
+            yield ' '.join(words)
+            words = []
+        bar = n.start // beat.bar
+        across = seam - n.start if seam is not None else None
+        words.append(_note(n, pitches[n], volumes[n], beat, state, across))
+        position = n.end
+        if n.start == seam or seam is not None and n.start < seam < position:
+            seam = None
+    if seam is not None and position <= seam:
+        if position < seam:
+            words.append('r' + _length(seam - position))
+        words.append('/')
+        position = seam
+    if position < end:
+        words.append('r' + _length(end - position))
+    yield ' '.join(words)
+
+
+def _loops(channels):
+    counts = Counter(p for line in channels for p in line if '/' not in p)
+    labels = {}
+    for i, line in enumerate(channels):
+        yield f'\n#{i}'
+        for phrase, copies in groupby(line):
+            times = len(list(copies))
+            if counts[phrase] == 1 or '/' in phrase:
+                yield phrase
+            elif phrase in labels:
+                yield f'({labels[phrase]}){times}'
+            else:
+                labels[phrase] = len(labels) + 1
+                yield f'({labels[phrase]})[ {phrase} ]{times}'
+
+
+def _block(title, lines):
+    return [title, '{', *('    ' + line for line in lines), '}', '']
+
+
+def write(name, beat: Beat, bank: Bank, lines, volumes, pitches):
+    names = [_name(i, item) for i, item in enumerate(bank.instruments)]
+    samples = {word: item.sample.data for word, item in zip(names, bank.instruments)}
+    instruments = []
+    for number, (word, item) in enumerate(zip(names, bank.instruments), FIRST):
+        high, low = divmod(item.tuning.multiplier, 256)
+        instruments.append(f'"{word}.brr" $FF ${0xe0 | item.sample.sustain:02X} $B8 ${high:02X} ${low:02X} ; @{number}')
+    end = beat.loop.stop if beat.loop else max(line[-1].end for line in lines)
+    channels = [list(_phrases(line, beat, end, pitches, volumes)) for line in lines]
+    text = ['#amk 2', '', f'#path "{name}"', '', *([] if beat.loop else ['?', '']),
+            *_block('#samples', ['#optimized', *(f'"{word}.brr"' for word in names)]),
+            *_block('#instruments', instruments),
+            f'w{MASTER} t{beat.tempo}', '$F4$02', *_loops(channels)]
+    return '\n'.join(text) + '\n', samples

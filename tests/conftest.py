@@ -1,48 +1,50 @@
-"""Stand-ins for the emulator and Pyodide, which only exist in the browser."""
-
-import sys
-from types import ModuleType
+"""Small register logs and a deterministic tone stand in for the browser's libgme."""
 
 import numpy as np
+import pytest
+
+from gen2smw import emulator
+from gen2smw.reading import ym2612 as ym
+from gen2smw.reading.vgm import RATE, Command, Log
 
 
-class JsBuffer:
-    """What Pyodide passes between Python and JavaScript."""
-
-    def __init__(self, data: bytes | np.ndarray) -> None:
-        self.data = data
-
-    def to_bytes(self) -> bytes:
-        return self.data
-
-    def to_py(self) -> np.ndarray:
-        return self.data
-
-
-def render(file: bytes, rate: int, length: int) -> JsBuffer:
-    """Every sound is a sine wave, except for samples. An FM note's has the first voice's first pitch, and is over when
-    the key is let go."""
-    from gen2smw.reading import vgm, ym2612  # these need the stand-ins
-
-    commands = [command for command in vgm.read(file).commands if command.port != vgm.SQUARE]
-    keys_off = [command.time for command in commands if command.register == ym2612.KEY and command.value < 0x10]
-    is_on = np.arange(length) < (keys_off[-1] if keys_off else length)
-    pitch = {command.register: command.value for command in reversed(commands)
-             if command.port == 0 and command.register in (ym2612.PITCH_LOW, ym2612.PITCH_HIGH)}
-    hz = ym2612.read_pitch(pitch, 0)[1] if len(pitch) == 2 else 440
-    wave = 8000 * np.sin(2 * np.pi * hz * np.arange(length) / rate) * is_on
-    samples = [(command.time, command.value) for command in commands
-               if command.port == vgm.SAMPLE or (command.port, command.register) == (0, ym2612.DAC)]
-    if samples:
-        times, values = np.array(samples).T
-        heard = 80 * (np.append(128, values)[np.searchsorted(times, np.arange(length), "right")] - 128.0)
-        wave = heard + wave if keys_off else heard
-    return JsBuffer(np.repeat(wave, 2))  # left and right
+@pytest.fixture
+def log():
+    commands = []
+    for i, level in enumerate((0, 8, 0, 8)):
+        start = i * RATE // 2
+        writes = [(ym.ALGORITHM, 0), (ym.ATTENUATION + 12, level), (ym.PANNING, ym.Speakers.LEFT),
+                  *ym.pitch_writes(4, 220, 0), (ym.KEY, 0xf0)]
+        commands.extend(Command(start, 0, register, value) for register, value in writes)
+        commands.append(Command(start + RATE // 4, 0, ym.KEY, 0))
+    return Log(tuple(commands), RATE * 2)
 
 
-gme = ModuleType("gme")
-gme.render = render
-ffi = ModuleType("pyodide.ffi")
-ffi.JsBuffer = JsBuffer
-ffi.to_js = lambda data: data
-sys.modules |= {"gme": gme, "pyodide": ModuleType("pyodide"), "pyodide.ffi": ffi}
+@pytest.fixture
+def renders(monkeypatch):
+    calls = []
+
+    def render(log):
+        calls.append(log)
+        t = np.arange(round(log.length / RATE * emulator.SNES_RATE)) / emulator.SNES_RATE
+        wave = np.sin(2 * np.pi * 220 * t)
+        if log.length == 2 * RATE:
+            wave *= np.where(t % 1 < 0.5, 1, 0.5) * (t % 0.5 < 0.25)
+        else:
+            wave[t >= 1] = 0
+        return np.column_stack([wave, wave])
+
+    monkeypatch.setattr(emulator, 'render', render)
+    return calls
+
+
+@pytest.fixture
+def song(log, renders):
+    from gen2smw.reading.song import read_song
+    return read_song(log)
+
+
+@pytest.fixture
+def bank(song):
+    from gen2smw.instruments.record import record
+    return record(song)
