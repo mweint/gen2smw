@@ -64,8 +64,18 @@ export function hidePlayer() {
   player.hidden = true;
 }
 
+function loudness(track) {
+  let power = 0;
+  for (const channel of track) for (const sample of channel) power += sample * sample;
+  return Math.sqrt(power / track[0].length);
+}
+
+// Play both as loud as the quieter one. Otherwise the louder one seems to sound better.
 export function showPlayer(tracks, sampleRate) {
-  buffers = tracks.map(([left, right]) => {
+  const levels = tracks.map(loudness);
+  const quietest = Math.min(...levels);
+  buffers = tracks.map((track, version) => {
+    const [left, right] = track.map(channel => channel.map(sample => sample * quietest / levels[version]));
     const buffer = new AudioBuffer({ numberOfChannels: 2, length: left.length, sampleRate });
     buffer.copyToChannel(left, 0);
     buffer.copyToChannel(right, 1);
