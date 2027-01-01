@@ -144,8 +144,8 @@ def _pitch(note, tuning, beat):
         onset, centre, delay, hz, depth = wave
         ticks, path = ticks[:onset + 1], np.r_[path[:onset], centre]
         wait = min(BYTE, beat.ticks(note.start, delay))
-        if depth > STILL:
-            vibrato = round(256 * hz * beat.at(note.start)), min(0xF1, round(256 * depth))
+        # A small one counts too: two voices that have it at different times sound like a chorus.
+        vibrato = round(256 * hz * beat.at(note.start)), min(0xF1, round(256 * depth))
     elif (getattr(source, 'lfo', 0) & ym.LFO_ON and source.patch.vibrato
           and source.lfo & 7 < len(ym.VIBRATO_SPEEDS)):
         hz = ym.VIBRATO_SPEEDS[source.lfo & 7]
