@@ -84,6 +84,8 @@ def test_one_shot_keeps_its_ring(song, monkeypatch):
     assert len(sound.wave) / sound.rate == pytest.approx(part.held + item.ring, abs=brr.BLOCK / sound.rate)
     tail = sound.wave[round((part.held + item.ring / 2) * sound.rate):]
     assert abs(tail).max() > brr.PEAK / 2
+    cut = replace(part, audio=part.audio[:round(part.held * emulator.SNES_RATE)])  # the next attack comes at the key-off
+    assert record(replace(song, parts=[cut])).instruments[0].ring == 0
 
 
 def test_simultaneous_voices(song, bank):
@@ -259,11 +261,9 @@ def test_one_release_measure():
 
 
 def test_release_in_isolation_and_silent_hold(bank):
-    from gen2smw.instruments.power import STEP
-
     item, = bank.instruments
-    # The source fixture cuts the note off at 250 ms, the isolated take at 1 s.
-    assert .75 <= item.ring <= .75 + 2 * STEP  # width of the power window
+    # In the source the sound stops at its key-off, 250 ms before the next attack. The isolated take rings for 750 ms.
+    assert item.ring == pytest.approx(.25)
     item = replace(item, stop=.5)
     assert item.duration(.25) == .25 + item.ring
     assert item.duration(1) == .5

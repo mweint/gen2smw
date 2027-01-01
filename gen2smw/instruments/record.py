@@ -125,7 +125,9 @@ def _fm(notes, previous):
     if held:
         release = float(np.median(held))
         take = wave if release == longest else _take(middle, previous[middle], release, attenuation)
-        ring = _ring(levels(take), release)
+        # Some patches never fade. Nobody hears more than the longest gap before a next attack.
+        gap = max(len(n.audio) / SNES_RATE - n.held for n in notes)
+        ring = min(_ring(levels(take), release), max(0.0, gap))
     repeating = any(op and op[-1] & ym.REPEATS for op in middle.source.patch.operators)
     silent = last_above(level, SILENT) + 1
     stop = silent * STEP if silent < len(level) else np.inf
