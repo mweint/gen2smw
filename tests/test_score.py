@@ -30,7 +30,7 @@ def test_record_once_despite_volume(song, bank, renders):
     assert item.sample.data[-brr.BLOCK_BYTES] & 3 == 3
 
 
-def test_natural_decay_has_no_loop_or_silent_release(song, monkeypatch):
+def test_natural_decay_uses_chip_envelope(song, monkeypatch):
     from gen2smw import emulator
     from gen2smw.instruments.record import record
 
@@ -40,10 +40,12 @@ def test_natural_decay_has_no_loop_or_silent_release(song, monkeypatch):
         return np.column_stack([tone, tone])
 
     monkeypatch.setattr(emulator, 'render', strike)
-    instrument, = record(song).instruments
-    assert instrument.sample.loop is None
+    parts = [replace(n, audio=n.audio * np.exp(-20 * np.arange(len(n.audio)) / emulator.SNES_RATE))
+             for n in song.parts]
+    instrument, = record(replace(song, parts=parts)).instruments
+    assert instrument.sample.loop is not None and instrument.sample.sustain > 0
     assert instrument.ring == 0
-    assert instrument.sample.data[-brr.BLOCK_BYTES] & 3 == 1
+    assert instrument.sample.data[-brr.BLOCK_BYTES] & 3 == 3
 
 
 def test_simultaneous_voices(song, bank):
@@ -160,3 +162,19 @@ def test_wide_range_can_use_a_transposed_root():
     bottom, top = 82.4, 82.4 * 2 ** (65 / 12)
     tuning = tune(12000, 440, [bottom, 440, top])
     assert LOWEST <= tuning.pitch(bottom) < tuning.pitch(top) <= HIGHEST
+
+
+def test_software_vibrato_and_slide():
+    frames = np.arange(64)
+    swing = 60 + .4 * (1 - abs(frames % 12 - 6) / 3)
+    onset, centre, wait, hz, depth = pitch._vibrato(frames / 60, swing, 1 / 60)
+    assert onset == 0 and centre == pytest.approx(60)
+    assert hz == pytest.approx(5) and depth == pytest.approx(.4)
+    first, move = pitch._slides(frames, 60 - 7 * frames / 63)
+    assert first.key == 60 and move.key == 53 and move.ticks == 63
+
+
+def test_one_release_measure():
+    from gen2smw.instruments.record import _ring
+    assert _ring(np.array([0., 0., -3., -6., -9.]), .02) == pytest.approx(.03)
+    assert _ring(np.array([0., -60., -60.]), .02) == 0

@@ -5,10 +5,13 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import signal
+from scipy.ndimage import uniform_filter1d
 
 from gen2smw.emulator import SNES_RATE
 from . import brr, interpolation
-from .power import STEP, band_power
+from .power import GONE, STEP, band_power
+
+TONE, LEVEL = 5.3, 3  # dB, audible differences in colour and level
 
 TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordings
 MIN_TOP = 3200  # Hz, retain the attack even on bass sounds
@@ -21,6 +24,36 @@ PERIODS = np.array([np.inf, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256
 SLOPES = 20 * np.log10(1 - 1 / 256) * SNES_RATE / PERIODS  # dB/s
 
 
+# ADSR1 decay selects even rates 16..30. ADSR2 changes to sustain
+# at one of eight levels in eighths of full scale.
+DECAY = np.repeat(np.arange(8), 8)
+LEVELS = np.tile(np.arange(8), 8)
+FALL = SLOPES[16 + 2 * DECAY]
+BREAK = 20 * np.log10((LEVELS + 1) / 8) / FALL
+
+
+def _db(time, shape, sustain):
+    turn = BREAK[shape]
+    return FALL[shape] * np.minimum(time, turn) + SLOPES[sustain] * np.maximum(time - turn, 0)
+
+
+def _envelope(i, relative, floor):
+    """One slope for the decay and one for the sustain, including the fall into silence."""
+    time = (i + np.arange(len(relative))) * STEP
+    # Once decay has finished, only the sustain slope matters.
+    shapes = np.r_[7, np.flatnonzero((time[0] < BREAK) & (BREAK < time[-1]))]
+    turn = np.maximum(BREAK[shapes, None], time[0])
+    decay = FALL[shapes, None] * (np.minimum(time, turn) - time[0])
+    held = np.maximum(time - turn, 0)
+    slope = (held * (relative - decay)).sum(1) / (held ** 2).sum(1)
+    rates = abs(slope[:, None] - SLOPES).argmin(axis=1)
+    model = decay + SLOPES[rates, None] * held
+    error = np.mean((relative - np.maximum(model, floor)) ** 2, axis=1)
+    best = error.argmin()
+    if error[best] <= LEVEL ** 2:
+        return int(shapes[best]), int(rates[best])
+
+
 @dataclass(frozen=True)
 class Sample:
     data: bytes
@@ -28,6 +61,11 @@ class Sample:
     rate: float
     loop: int | None
     sustain: int
+    shape: int = 7  # instant attack and full sustain level
+
+    @property
+    def adsr(self):
+        return 0x8F | DECAY[self.shape] << 4, LEVELS[self.shape] << 5 | self.sustain
 
     def play(self, positions):
         """The S-DSP's interpolation and envelope before the volume registers."""
@@ -38,7 +76,7 @@ class Sample:
             positions = np.where(positions >= end, self.loop + (positions - end) % (end - self.loop), positions)
         padded = np.r_[0, self.wave, following]
         audio = interpolation.play(padded, np.minimum(positions, end + 1))
-        return audio * 10 ** (SLOPES[self.sustain] * np.arange(len(audio)) / SNES_RATE / 20)
+        return audio * 10 ** (_db(np.arange(len(audio)) / SNES_RATE, self.shape, self.sustain) / 20)
 
 
 def _rate(wave, top):
@@ -50,25 +88,54 @@ def _rate(wave, top):
     return RATE_RATIO * min(top, max(MIN_TOP, edge))
 
 
-def _loop(wave, hz, rate, seconds):
-    """Minimize power-weighted spectral error over the sustain, in dB."""
-    # Two cycles also preserve operators at half the fundamental.
-    length = brr.BLOCK * math.ceil(2 * rate / hz / brr.BLOCK)
-    rate = length * hz / 2
-    power = band_power(wave, round(seconds / STEP))
-    options = []
-    # After the first 50 ms attack, at one hearing window intervals through the first quarter second.
-    for time in np.arange(0.05, min(0.26, seconds - STEP), 2 * STEP):
-        start = max(length, round(time * rate / brr.BLOCK) * brr.BLOCK)
-        bands = power[:, round(start / rate / STEP):]
-        if not bands.size:
+def _period(power, hz, repeating):
+    """Two cycles include half-frequency operators. SSG-EG can repeat a longer envelope."""
+    if repeating:
+        peaks, _ = signal.find_peaks(10 * np.log10(power), prominence=LEVEL)
+        if len(peaks) >= 2:
+            # Estimate the turn across all cycles, retaining sub-frame timing.
+            turn = np.polyfit(np.arange(len(peaks)), peaks, 1)[0] * STEP
+            return max(2 / hz, turn)
+    return 2 / hz
+
+
+def _loop(wave, hz, rate, seconds, repeating):
+    """Earliest turn whose tone and S-DSP decay follow the audible sustain."""
+    if seconds < STEP:
+        return None
+    bands = band_power(wave, round(seconds / STEP))
+    # The hardware rate acts on instantaneous amplitude. Integrating a fast
+    # decay before choosing the rate would move its end by half a window.
+    power = bands.sum(axis=0)
+    bands = uniform_filter1d(bands, round(0.05 / STEP), axis=1)  # 50 ms for tone
+    period = _period(power, hz, repeating)
+    length = brr.BLOCK * math.ceil(period * rate / brr.BLOCK)
+    rate = length / period
+    width = max(1, round(period / STEP))
+    first = max(round(0.05 / STEP), math.ceil(2 / hz / STEP))
+    floor = power.max() * 10 ** (-GONE / 10)
+    last = np.flatnonzero(power >= floor)[-1] + 1
+    # Include the first complete quiet window: a held key can already be silent.
+    stop = min(len(power), last + round(0.05 / STEP))
+    for i in range(first, last - width):
+        start = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK
+        if (start + length) / rate >= seconds:
+            break
+        times = np.arange(stop - i)
+        actual = bands[:, i:stop]
+        target = power[i:stop]
+        # Compare the colour across a complete turn and follow its level at each phase.
+        ref = bands[:, i:i + width].mean(axis=1)
+        colour = 10 * np.log10((actual.mean(axis=1) / actual.sum(axis=0).mean()) / (ref / ref.sum()))
+        if actual.sum(axis=1) @ colour ** 2 > TONE ** 2 * actual.sum():
             continue
-        fades = np.outer(SLOPES, np.arange(bands.shape[1]) * STEP)
-        off = 10 * np.log10(bands / bands[:, :1]) - fades[:, None]
-        errors = (bands * off ** 2).sum(axis=(1, 2)) / bands.sum()
-        options.append((errors.min(), start, int(errors.argmin())))
-    _, start, sustain = min(options)
-    return rate, start, length, sustain
+        phase = times * STEP % period / STEP if repeating else np.zeros_like(times)
+        reference = np.interp(phase, times, target)
+        relative = 10 * np.log10(np.maximum(target, floor) / np.maximum(reference, floor))
+        envelope = _envelope(i, relative, 10 * np.log10(floor / np.maximum(reference, floor)))
+        if envelope is not None:
+            return rate, start, length, *envelope
+    return None
 
 
 def _resample(wave, count, rate):
@@ -83,21 +150,23 @@ def _resample(wave, count, rate):
     return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)
 
 
-def make(wave, seconds, top=TOP, hz=None):
+def make(wave, seconds, top=TOP, hz=None, repeating=False, held=None):
     rate = _rate(wave, top)
-    if hz is None:
-        start, sustain = None, 0
+    loop = _loop(wave, hz, rate, held or seconds, repeating) if hz else None
+    if loop is None:
+        start, shape, sustain = None, 7, 0
         count = brr.BLOCK * max(1, math.ceil(seconds * rate / brr.BLOCK))
         samples = _resample(wave, count, rate) * np.minimum(1, (count - np.arange(count)) / (FADE * rate))
     else:
-        rate, start, length, sustain = _loop(wave, hz, rate, seconds)
+        rate, start, length, shape, sustain = loop
         end = start + length
         samples = _resample(wave, end + length, rate)
-        samples *= 10 ** (-SLOPES[sustain] * np.arange(len(samples)) / rate / 20)
-        mix = np.sin(np.arange(length) / length * np.pi / 2) ** 2
-        samples[start:end] = samples[start:end] * (1 - mix) + samples[start-length:start] * mix
+        samples *= 10 ** (-_db(np.arange(len(samples)) / rate, shape, sustain) / 20)
+        join = min(start, length, round(2 * rate / hz))
+        mix = np.sin(np.arange(join) / join * np.pi / 2) ** 2
+        samples[end-join:end] = samples[end-join:end] * (1 - mix) + samples[start-join:start] * mix
         samples = samples[:end]
-    return _encode(samples, rate, start, sustain)
+    return _encode(samples, rate, start, sustain, shape)
 
 
 def periodic(wave, seconds, top, sustain=0):
@@ -105,9 +174,9 @@ def periodic(wave, seconds, top, sustain=0):
     count = brr.BLOCK * max(1, round(seconds * top * RATE_RATIO / brr.BLOCK))
     rate = count / seconds
     samples = _resample(wave, count, rate)
-    return _encode(samples - samples.mean(), rate, 0, sustain)
+    return _encode(samples - samples.mean(), rate, 0, sustain, 7)
 
 
-def _encode(samples, rate, start, sustain):
+def _encode(samples, rate, start, sustain, shape):
     samples *= brr.PEAK / max(abs(samples).max(), np.finfo(float).eps)
-    return Sample(brr.encode(samples, start), samples, rate, start, sustain)
+    return Sample(brr.encode(samples, start), samples, rate, start, sustain, shape)

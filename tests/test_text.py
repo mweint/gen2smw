@@ -40,6 +40,19 @@ def test_tempo_during_silence():
     assert text._rest(12, 84, [(36, 't48')]) == 'r8 t48 r4'
 
 
+def test_each_bar_declares_its_octave(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    notes = [Written(part, i * 192, 0, 192) for i, part in enumerate(song.parts)]
+    pitches = dict.fromkeys(notes, Pitch((Bend(0, 72, 0),), None))
+    volumes = dict.fromkeys(notes, (Change(0, 0, 100),))
+    bars = list(text._phrases(notes, Beat(.01, {}, 192, None), 768, pitches, volumes, ()))
+    assert all('o5 c1' in bar for bar in bars)
+
+
 def test_fractional_bend_one_tick_before_fade(song):
     from gen2smw.beat import Beat
     from gen2smw.lengths import Written
@@ -73,3 +86,15 @@ def test_square_notes_share_one_sample(renders):
     port = convert.make_port(vgm.Log(tuple(commands), vgm.RATE), 'square')
     assert len(port.samples) == 1 and len(renders) == 2
     assert next(iter(port.samples.values()))[-9] & 3 == 3
+
+
+def test_slide_and_volume_command_at_second_tick(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    note = Written(song.parts[0], 0, 0, 24)
+    pitch = Pitch((Bend(0, 60, 0), Bend(0, 65, 0, 12)), None)
+    words = text._note(note, pitch, (Change(0, 0, 120), Change(1, 4, 80)), Beat(.01, {}, 192, None), {}, None)
+    assert '$DD$00$0Bf' in words and '=1 $DD' not in words

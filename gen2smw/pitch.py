@@ -1,16 +1,19 @@
-"""Trace the chip's pitch in AddmusicK semitones, slides and vibrato."""
+"""Write a pitch path as a note, straight slides and a periodic vibrato."""
 
 from dataclasses import dataclass
+from itertools import pairwise
+
+import numpy as np
 
 from .beat import Beat
 from .instruments.record import Bank
 from .lengths import Written
 from .reading import ym2612 as ym
-from .reading.fm import Note
 from .reading.vgm import RATE
 
-STILL = 0.05  # semitones, below the threshold of a pitch step
+STILL, MOVING = 0.10, 0.25  # semitones, audible errors at rest and in motion
 SETTLE = 2  # ticks required by AddmusicK to read a $DD
+BYTE = 255  # maximum delay and slide duration
 
 
 @dataclass(frozen=True)
@@ -18,36 +21,120 @@ class Bend:
     at: int
     key: int
     fraction: int
+    ticks: int = 1
 
 
 @dataclass(frozen=True)
 class Pitch:
-    bends: tuple[Bend, ...]
-    vibrato: tuple[int, int] | None  # speed and depth in the driver's units
+    bends: tuple[Bend, ...]  # first key, then slide targets
+    vibrato: tuple[int, int] | None
+    wait: int = 0
 
 
 def pitches(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written, Pitch]:
     return {n: _pitch(n, bank.instruments[n.instrument].tuning, beat) for line in lines for n in line}
 
 
+def _vibrato(times, path, frame):
+    """Alternating extrema a half-turn apart reveal the centre, depth and phase."""
+    steps = np.diff(path)
+    turns = np.flatnonzero(steps[:-1] * steps[1:] < 0) + 1
+    if len(turns) < 3:
+        return None
+    gaps = np.diff(times[turns])
+    half = np.median(gaps)
+    uneven = np.flatnonzero(abs(gaps - half) > 1.5 * frame)  # one rounded frame at either end
+    if len(uneven):
+        turns = turns[uneven[-1] + 1:]
+    if len(turns) < 3:
+        return None
+    half, first = np.polyfit(np.arange(len(turns)), times[turns], 1)
+    if half < frame or times[-1] - times[turns[-1]] > 2 * half:
+        return None
+    peaks = path[turns]
+    high, low = sorted((np.median(peaks[::2]), np.median(peaks[1::2])), reverse=True)
+    centre, depth = (high + low) / 2, (high - low) / 2
+    if depth > 1 + STILL or np.max(abs(abs(peaks - centre) - depth)) > MOVING:
+        return None
+    rise = first + (-half / 2 if peaks[0] > centre else half / 2)
+    onset = 0 if first <= half + frame else np.searchsorted(times, first - half / 2)
+    return onset, centre, max(0, rise), 1 / (2 * half), depth
+
+
+def _key(at, value, ticks=1):
+    if abs(value - round(value)) <= STILL:
+        value = round(value)
+    key, fraction = divmod(round(value * 256), 256)
+    return Bend(int(at), key, fraction, int(ticks))
+
+
+def _slides(times, path):
+    """Shortest path through the logged pitches, using straight lines inside the audible bounds."""
+    n = len(path)
+    if n == 1 or np.ptp(path) <= STILL:
+        return (_key(0, path[0]),)
+    # Endpoint tolerance narrows on a plateau. Include the last tick of a hold
+    # so a jump isn't mistaken for a slope from the start of the note.
+    tolerance = np.where(np.r_[np.diff(times) > SETTLE, True], STILL, MOVING)
+    costs = np.full(n, np.inf)
+    costs[0] = 0
+    parent = np.zeros(n, int)
+    for i in range(n - 1):
+        dt = times[i + 1:] - times[i]
+        delta = path[i + 1:] - path[i]
+        margin = tolerance[i + 1:]
+        low = np.maximum.accumulate((delta - margin) / dt)
+        high = np.minimum.accumulate((delta + margin) / dt)
+        slope = delta / dt
+        ok = (low <= slope) & (slope <= high) & (dt <= BYTE)
+        ok[0] = True  # consecutive writes can always be a single change
+        cost = costs[i] + 1
+        better = np.flatnonzero(ok & (cost < costs[i + 1:]))
+        parent[i + 1 + better] = i
+        costs[i + 1 + better] = cost
+    points = [n - 1]
+    while points[-1]:
+        points.append(parent[points[-1]])
+    bends = [_key(0, path[0])]
+    for a, b in pairwise(reversed(points)):
+        prev = bends[-1]
+        current = prev.key + prev.fraction / 256
+        if abs(path[b] - current) <= tolerance[b]:
+            continue
+        # A single register jump is immediate. A run of writes is one slide.
+        ticks = 1 if b == a + 1 else int(times[b] - times[a])
+        at = int(times[b]) if ticks == 1 else int(times[a])
+        if len(bends) > 1 and at < prev.at + SETTLE:
+            continue
+        target = _key(at, path[b], ticks)
+        if ticks > 1:
+            # $DD moves by whole semitones with the current fine tuning.
+            step = round(path[b] - current)
+            if step:
+                target = Bend(at, prev.key + step, prev.fraction, ticks)
+            else:
+                target = _key(round((times[a] + times[b]) / 2), path[b])
+        bends.append(target)
+    return tuple(bends)
+
+
 def _pitch(note, tuning, beat):
     source = note.part.source
-    bends, last = [], None
-    for time, hz in note.part.pitches:
-        at = beat.ticks(note.start, (time - source.start) / RATE)
-        pitch = tuning.pitch(hz)
-        if bends and (abs(pitch - last) < STILL or at < bends[-1].at + SETTLE or at + SETTLE > note.ticks):
-            continue
-        if abs(pitch - round(pitch)) < STILL:
-            pitch = round(pitch)
-        key, fraction = divmod(round(pitch * 256), 256)
-        bends.append(Bend(at, key, fraction))
-        last = pitch
-    vibrato = None
-    if (isinstance(source, Note) and isinstance(source.patch, ym.Patch) and source.lfo & ym.LFO_ON and source.patch.vibrato
-            and source.lfo & 7 < len(ym.VIBRATO_SPEEDS)):
+    points = {beat.ticks(note.start, (time - source.start) / RATE): tuning.pitch(hz)
+              for time, hz in note.part.pitches}
+    ticks, path = np.array([(t, p) for t, p in points.items() if not t or t + SETTLE <= note.ticks]).T
+    times = beat.seconds(note.start, ticks)
+    wave = _vibrato(times, path, beat.frame)
+    vibrato, wait = None, 0
+    if wave:
+        onset, centre, delay, hz, depth = wave
+        ticks, path = ticks[:onset + 1], np.r_[path[:onset], centre]
+        wait = min(BYTE, beat.ticks(note.start, delay))
+        if depth > STILL:
+            vibrato = round(256 * hz * beat.at(note.start)), min(0xF1, round(256 * depth))
+    elif (getattr(source, 'lfo', 0) & ym.LFO_ON and source.patch.vibrato
+          and source.lfo & 7 < len(ym.VIBRATO_SPEEDS)):
         hz = ym.VIBRATO_SPEEDS[source.lfo & 7]
-        cents = ym.VIBRATO_DEPTHS[source.patch.vibrato]
-        if beat.seconds(note.start, note.sounds) >= 1 / hz:  # less than a turn is not heard as vibrato
-            vibrato = round(256 * hz * beat.at(note.start)), round(256 * cents / 100)
-    return Pitch(tuple(bends), vibrato)
+        if beat.seconds(note.start, note.sounds) >= 1 / hz:
+            vibrato = round(256 * hz * beat.at(note.start)), round(256 * ym.VIBRATO_DEPTHS[source.patch.vibrato] / 100)
+    return Pitch(_slides(ticks, path), vibrato, wait)

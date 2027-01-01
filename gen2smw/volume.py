@@ -9,13 +9,14 @@ from scipy.ndimage import uniform_filter1d
 from .beat import Beat
 from .instruments.record import Bank
 from .instruments.power import GONE
+from .instruments.sample import LEVEL as CHANGE
 from .emulator import SNES_RATE
 from .lengths import Written
 from .reading import ym2612 as ym
 from .reading.vgm import RATE
 from .reading.ym2612 import Speakers
 
-SAME, CHANGE = 1.5, 3  # dB, indistinguishable note levels and audible movement
+SAME = 1.5  # dB, indistinguishable note levels
 WINDOW = 0.05  # seconds, integrate several periods even at bass pitches
 MASTER, VELOCITY = 255, 0xFC  # w and the driver's q7f table entry
 CENTER, SIDE = 0x51, 0x7F  # driver's pan table
@@ -91,8 +92,10 @@ def _measure(note, instrument, beat):
         average = uniform_filter1d(power, min(count, round(WINDOW * SNES_RATE)), mode='constant')[indices]
         return np.maximum(average, 1e-12)
     game, sample = envelope(source), envelope(played)
-    audible = sample > sample.max() * 10 ** (-GONE / 10)
+    audible = (sample > sample.max() * 10 ** (-GONE / 10)) & (game > game.max() * 10 ** (-GONE / 10))
     curve = scale * np.sqrt(game / sample)
+    if not audible.any():
+        return base, np.full(ticks, base)
     return base, np.interp(np.arange(ticks), np.flatnonzero(audible), curve[audible])
 
 
@@ -111,11 +114,11 @@ def _commands(base, curve, gain):
     """Extend a straight fade in v until no slope stays in the audible corridor."""
     def v(value):
         return int(CENTERS[abs(STEPS - gain * value).argmin()])
-    if np.all(abs(20 * np.log10(np.maximum(curve, 1e-12) / max(base, 1e-12))) < CHANGE):
+    if np.all(abs(20 * np.log10(np.maximum(curve, 1e-12) / max(base, 1e-12))) <= CHANGE):
         return (Change(0, 0, v(base)),)
-    # v is proportional to the square root of amplitude. Allow half the audible change each way.
+    # v is proportional to the square root of amplitude. Keep each line within 3 dB.
     target = np.sqrt(curve)
-    margin = 10 ** (SAME / 40)
+    margin = 10 ** (CHANGE / 40)
     start = 0
     commands = [Change(0, 0, v(curve[0]))]
     while start < len(target) - 1:
@@ -153,8 +156,13 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
     result = {}
     for values in groups.values():
         for group in _groups(values):
-            level = np.mean([value for value, _ in group])
-            for _, note in group:
+            # A single level can serve a whole group when it is within
+            # 1.5 dB of each note and 3 dB of every audible moment.
+            same, motion = 10 ** (SAME / 20), 10 ** (CHANGE / 20)
+            low = max(max(base / same, measured[n].max() / motion) for base, n in group)
+            high = min(min(base * same, measured[n].min() * motion) for base, n in group)
+            level = np.sqrt(low * high) if low <= high else np.mean([base for base, _ in group])
+            for base, note in group:
                 first, *others = _commands(level, measured[note], gain)
                 result[note] = (replace(first, tremolo=tremolos[note]), *others)
     return result

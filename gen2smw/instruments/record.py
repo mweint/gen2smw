@@ -14,12 +14,10 @@ from . import sample
 from .power import GONE, STEP, levels, last_above
 from .tuning import Tuning, tune
 
-TONE = 5.3  # dB, audible change across a range
 RELEASE = 2  # seconds to hear even a slow FM release
-RING_DROP = 8  # dB down from key-off, where a held extension sounds as long as the release
-RELEASED = 12  # dB down, a recorded release is still audible to a quarter amplitude
+RELEASED = 8  # dB down, where a held extension sounds as long as the release
 SILENT = 36  # dB down, no audible tail left
-ATTACK = 0.1  # seconds, a strike shorter than this has no steady sustain
+ATTACK = 0.1  # seconds of the attack used to compare timbre
 
 
 @dataclass(frozen=True)
@@ -66,7 +64,7 @@ def _ranges(notes):
             if not heard.any():
                 continue
             delta = 10 * np.log10((usual[heard] + 1e-12) / (there[heard] + 1e-12))
-            if np.sqrt(np.average(delta ** 2, weights=there[heard])) > TONE:
+            if np.sqrt(np.average(delta ** 2, weights=there[heard])) > sample.TONE:
                 split = np.sqrt(_hz(edges[0]) * _hz(edges[1]))
                 yield from _ranges([n for n in notes if _hz(n) <= split])
                 yield from _ranges([n for n in notes if _hz(n) > split])
@@ -74,44 +72,52 @@ def _ranges(notes):
     yield notes
 
 
-def _fm(notes):
-    """A sustained take with a key-off captures both the sample and its ring."""
-    middle = notes[len(notes) // 2]
-    hz, note = _hz(middle), middle.source
+def _ring(level, held):
+    """Duration of the audible extension, measured from the actual key-off."""
+    tail = level[max(0, round(held / STEP) - 1):]
+    if not len(tail) or tail[0] < level.max() - SILENT:
+        return 0.0
+    return np.argmax(np.r_[tail < tail[0] - RELEASED, True]) * STEP
+
+
+def _strike(commands, time, note, attenuation):
+    writes = [*ym.patch_writes(replace(note.patch, vibrato=0), attenuation, 0),
+              *ym.pitch_writes(note.octave, note.pitches[0][1], 0), (ym.KEY, note.patch.started << 4)]
+    commands.extend(Command(time, 0, reg, value) for reg, value in writes)
+
+
+def _take(part, before, held, attenuation):
+    """Key-on resumes from the level the preceding key left in the operators."""
+    commands, start = [], 0
+    if before is not None and not isinstance(before, Hit):
+        start = part.source.start - before.start
+        _strike(commands, 0, before, before.volumes[0][1])
+        commands.append(Command(min(start, before.end - before.start), 0, ym.KEY, 0))
+    _strike(commands, start, part.source, attenuation)
+    commands.append(Command(start + round(held * RATE), 0, ym.KEY, 0))
+    log = Log(tuple(commands), start + round((held + RELEASE) * RATE))
+    return emulator.render(log).mean(1)[round(start * SNES_RATE / RATE):]
+
+
+def _fm(notes, previous):
+    """A typical attack and key-off describe the patch even when one note is very long."""
+    hz = _hz(notes[len(notes) // 2])
     longest = max(n.held for n in notes)
+    usual = np.median([n.held for n in notes])
+    middle = min((n for n in notes if _hz(n) == hz), key=lambda n: abs(n.held - usual))
     speed = max(p for n in notes for _, p in n.pitches) / hz
     # The S-DSP can advance by just under four samples at each output sample.
     top = min(sample.TOP, (4 * SNES_RATE / speed - 8 * hz) / sample.RATE_RATIO)
-    if longest <= ATTACK:
-        # A short strike includes the chip's state at the attack and its actual
-        # release. Take one steady-pitch occurrence with room for that release.
-        strikes = [n for n in notes if _hz(n) == hz and len(n.pitches) == len(n.source.volumes) == 1
-                   and not n.source.patch.tremolo and len(n.audio) >= round(n.held * SNES_RATE)]
-        if strikes:
-            usual = np.median([n.held for n in strikes])
-            take = min(strikes, key=lambda n: (abs(n.held - usual), -len(n.audio)))
-            wave = take.audio[:round((take.held + RELEASE) * SNES_RATE)].astype(float)
-            level = levels(wave)
-            tail = level[max(0, round(take.held / STEP) - 1):]
-            ring = np.argmax(np.r_[tail < tail[0] - RELEASED, True]) * STEP
-            return sample.make(wave, (last_above(level, SILENT) + 1) * STEP, top), hz, ring
-    held = max(1.0, longest)  # one second distinguishes a decay from a sustained tone
-    writes = [*ym.patch_writes(replace(note.patch, vibrato=0), 0, 0),
-              *ym.pitch_writes(note.octave, hz, 0), (ym.KEY, note.patch.started << 4)]
-    commands = [Command(0, 0, reg, value) for reg, value in writes]
-    commands.append(Command(round(held * RATE), 0, ym.KEY, 0))
-    wave = emulator.render(Log(tuple(commands), round((held + RELEASE) * RATE))).mean(1)
-    level = levels(wave)
-    off = round(held / STEP) - 1
-    tail = level[off:]
-    # There is no release to time if the envelope has already reached silence.
-    ring = 0.0 if tail[0] < level.max() - SILENT else np.argmax(np.r_[tail < tail[0] - RING_DROP, True]) * STEP
-    fades = level[off] < level.max() - GONE
-    if longest > max(ATTACK, 2 / hz + STEP) and not fades:
-        made = sample.make(wave, longest, top, hz)
-    else:
-        seconds = (last_above(level, SILENT) + 1) * STEP if fades else (longest + ring) * speed
-        made = sample.make(wave, seconds, top)
+    # Summed carriers can clip in the YM mixer at full level.
+    attenuation = round(np.median([n.source.volumes[0][1] for n in notes]))
+    wave = _take(middle, previous[middle], longest, attenuation)
+    # The source voice includes each release up to its next attack. A sustained
+    # recording alone cannot tell how an operator rings if released mid-attack.
+    ring = float(np.median([_ring(levels(n.audio[:round((n.held + RELEASE) * SNES_RATE)]), n.held)
+                            for n in notes]))
+    repeating = any(op and op[-1] & ym.REPEATS for op in middle.source.patch.operators)
+    seconds = min((longest + ring) * speed, (last_above(levels(wave), SILENT) + 1) * STEP)
+    made = sample.make(wave, seconds, top, hz, repeating, longest)
     return made, hz, ring
 
 
@@ -157,9 +163,11 @@ def _drum(drum):
 
 
 def record(song: Song) -> Bank:
-    sounds = {}
+    sounds, previous, last = {}, {}, {}
     for part in song.parts:
         s = part.source
+        previous[part] = last.get(s.voice)
+        last[s.voice] = s
         key = s.drum if isinstance(s, Hit) else s.patch
         if isinstance(key, ym.Patch):
             key = replace(key, vibrato=0, tremolo=0)
@@ -173,7 +181,7 @@ def record(song: Song) -> Bank:
             elif isinstance(sound, sn.Waveform):
                 made, hz, ring = _square(notes, song.frame)
             else:
-                made, hz, ring = _fm(notes)
+                made, hz, ring = _fm(notes, previous)
             tuning = tune(made.rate, hz, [p for n in notes for _, p in n.pitches], drum)
             numbers.update(dict.fromkeys(notes, len(instruments)))
             instruments.append(Instrument(made, tuning, ring))

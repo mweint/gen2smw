@@ -43,6 +43,21 @@ def _settings(state, key, value):
     return []
 
 
+def _moves(moves, boundaries):
+    """A slide must reach its target on time. $DD needs two ticks to be read.
+
+    If another command takes the second tick, the first complete tie in the
+    slide carries the command. A one-tick key change uses legato instead.
+    """
+    edges = {*boundaries, *(b.at for b in moves)}
+    for bend in moves:
+        at = bend.at
+        end = at + bend.ticks
+        while at + 1 in edges and at + 1 < end:
+            at += 1
+        yield at, (bend, end - at)
+
+
 def _note(n, pitch, volume, beat, state, seam, tempos=()):
     """Commands at the same tick share a tie. Presets only occur on attacks."""
     commands = defaultdict(list)
@@ -51,7 +66,7 @@ def _note(n, pitch, volume, beat, state, seam, tempos=()):
             commands[pos - n.start].append(command)
     commands[0] += _settings(state, '@', f'@{FIRST + n.instrument}')
     commands[0] += _settings(state, 'q', f'q{n.gate}f')
-    vib = '$DF' if not pitch.vibrato else '$DE$00$%02X$%02X' % pitch.vibrato
+    vib = '$DF' if not pitch.vibrato else '$DE$%02X$%02X$%02X' % (pitch.wait, *pitch.vibrato)
     # A zero-speed vibrato keeps the driver's fractional pitch updates active on ties.
     if len(pitch.bends) > 1 and not pitch.vibrato:
         vib = '$DE$00$00$01'
@@ -70,14 +85,17 @@ def _note(n, pitch, volume, beat, state, seam, tempos=()):
             state['v'] = value
         else:
             commands[change.at] += _settings(state, 'v', value)
-    bends = {bend.at: bend for bend in pitch.bends}
+    initial, *moves = pitch.bends
+    previous = initial.key
     if seam is not None and 0 < seam < n.ticks:
         commands[seam].insert(0, '/')
     words = []
+    bends = dict(_moves(moves, [*commands, n.ticks]))
     boundaries = sorted({*commands, *bends, n.ticks})
     # $DD is read during its preceding tie. With only one tick between
     # commands, spell the new key in legato and turn it off inside the note.
-    short = {b.at for a, b in pairwise(pitch.bends) if a.key != b.key and b.at + 1 in boundaries}
+    short = {at for (at, (b, _)), a in zip(bends.items(), pitch.bends)
+             if a.key != b.key and at + 1 in boundaries}
     legato = False
     for at, until in pairwise(boundaries):
         words.extend(commands[at])
@@ -85,24 +103,29 @@ def _note(n, pitch, volume, beat, state, seam, tempos=()):
         if connected != legato:
             words.append('$F4$01')
             legato = connected
-        bend = bends.get(at)
+        bend, steps = bends.get(at, (None, 0))
         slide = ''
         symbol = '^'
         duration = until - at
+        if not at:
+            words += _settings(state, 'fraction', f'$EE${initial.fraction:02X}')
+            words += _settings(state, 'octave', f'o{initial.key // 12 - 1}')
+            symbol = LETTERS[initial.key % 12]
         if bend:
             words += _settings(state, 'fraction', f'$EE${bend.fraction:02X}')
             octave, letter = bend.key // 12 - 1, LETTERS[bend.key % 12]
-            if not at or at in short:
+            if at in short:
                 words += _settings(state, 'octave', f'o{octave}')
                 symbol = letter
             elif bend.key != previous:
                 up = octave - int(state['octave'][1:])
-                slide = '$DD$00$01' + '>' * up + '<' * -up + letter
+                slide = f'$DD$00${steps:02X}' + '>' * up + '<' * -up + letter
                 state['octave'] = f'o{octave}'
             previous = bend.key
         if slide:
             first = min(duration, LONGEST)
-            words.append(symbol + _length(first) + ' ' + slide)
+            length = LENGTHS.get(first, f'={first}')  # $DD attaches to a single driver length
+            words.append(symbol + length + ' ' + slide)
             if duration > first:
                 words.append('^' + _length(duration - first))
         else:
@@ -139,6 +162,9 @@ def _phrases(line, beat, end, pitches, volumes, tempos):
         if words and n.start // beat.bar != bar:
             yield ' '.join(words)
             words = []
+            # Octave is compiler state. Calling a labelled bar doesn't execute
+            # its octave directives again, so the next bar needs its own.
+            state.pop('octave', None)
         bar = n.start // beat.bar
         across = seam - n.start if seam is not None else None
         words.append(_note(n, pitches[n], volumes[n], beat, state, across, tempos))
@@ -221,7 +247,8 @@ def write(name, beat: Beat, bank: Bank, lines, volumes, pitches, tags=Tags()):
     instruments = []
     for number, (word, item) in enumerate(zip(names, bank.instruments), FIRST):
         high, low = divmod(item.tuning.multiplier, 256)
-        instruments.append(f'"{word}.brr" $FF ${0xe0 | item.sample.sustain:02X} $B8 ${high:02X} ${low:02X} ; @{number}')
+        attack, sustain = item.sample.adsr
+        instruments.append(f'"{word}.brr" ${attack:02X} ${sustain:02X} $B8 ${high:02X} ${low:02X} ; @{number}')
     end = beat.loop.stop if beat.loop else max(line[-1].end for line in lines)
     changes = dict(beat.changes)
     if beat.loop and changes and beat.at(beat.loop.start) != beat.at(end):
