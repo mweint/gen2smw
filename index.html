@@ -11,7 +11,10 @@
   <span>Drop a .vgm or .vgz file here, or click to pick one</span>
 </label>
 <p id="status" role="status"></p>
-<progress id="working" aria-label="Converting" hidden></progress>
+<div id="working" hidden>
+  <progress aria-label="Converting"></progress>
+  <p id="step"></p>
+</div>
 <div id="player" hidden>
   <div>
     <button id="play">Play</button>

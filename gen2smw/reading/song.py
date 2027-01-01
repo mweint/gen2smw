@@ -1,5 +1,6 @@
 """Read the intro and one complete period, retaining the actual sound of each voice."""
 
+import logging
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -10,6 +11,7 @@ from .vgm import Command, Log, RATE, SAMPLE, SQUARE, UNHEARD
 from .ym2612 import Speakers
 
 Sound = fm.Note | drums.Hit
+progress = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,7 @@ def _period(log, sounds):
 
 
 def read_song(log: Log) -> Song:
+    progress.info("Reading the notes")
     kit = drums.read(log)
     sounds = sorted([*fm.read(log), *square.read(log), *kit.hits], key=lambda s: (s.start, s.voice))
     if not sounds:
@@ -103,7 +106,9 @@ def read_song(log: Log) -> Song:
         loop = range(intro, intro + len(region))
         sounds = [s for s in sounds if s.start < origin + loop.stop - UNHEARD]
     parts = []
-    for number in sorted({s.voice for s in sounds}):
+    numbers = sorted({s.voice for s in sounds})
+    for count, number in enumerate(numbers, 1):
+        progress.info("Listening to channel %d of %d", count, len(numbers))
         voice = [s for s in sounds if s.voice == number]
         # Two starts for the same voice on one game beat are sequenced a frame apart.
         # Only the last gets past the attack.

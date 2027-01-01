@@ -4,6 +4,7 @@ const drop = document.getElementById("drop");
 const input = document.getElementById("file");
 const status = document.getElementById("status");
 const working = document.getElementById("working");
+const step = document.getElementById("step");
 const preview = document.createElement("span");
 const worker = new Worker("web/worker.js", { type: "module" });
 let name = ""; // of the song that is being converted, without its extension
@@ -30,12 +31,17 @@ function download(zip) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
   link.download = link.textContent = `${name}.zip`;
-  preview.textContent = " Preparing audio…";
+  preview.textContent = "";
+  step.textContent = "Preparing the audio";
   status.replaceChildren("Done: ", link, preview);
   link.click();
 }
 
-worker.onmessage = ({ data: { zip, error, previewError, tracks, rate } }) => {
+worker.onmessage = ({ data: { doing, zip, error, previewError, tracks, rate } }) => {
+  if (doing) {
+    step.textContent = doing;
+    return;
+  }
   if (zip) {
     download(zip);
     return;

@@ -7,6 +7,7 @@ async function loadConverter() {
   await pyodide.loadPackage(["numpy", "scipy"]);
   pyodide.registerJsModule("gme", gme);
   await Promise.all(Object.entries(modules).map(([folder, names]) => copyFolder(pyodide, folder, names)));
+  showProgress(pyodide);
   return { pyodide, gme, convert: pyodide.pyimport("gen2smw.convert").convert };
 }
 
@@ -23,6 +24,22 @@ async function copyFolder(pyodide, folder, names) {
     const file = await fetch(new URL(`../${path}`, import.meta.url));
     pyodide.FS.writeFile(path, await file.text());
   }));
+}
+
+// The converter logs what it's doing. Pass that on to the page.
+function showProgress(pyodide) {
+  const listen = pyodide.runPython(`
+import logging
+
+def listen(show):
+    handler = logging.Handler()
+    handler.emit = lambda record: show(record.getMessage())
+    logger = logging.getLogger("gen2smw")
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+listen`);
+  listen((doing) => postMessage({ doing }));
+  listen.destroy();
 }
 
 // A Python error ends with the line that says what's wrong
@@ -81,6 +98,7 @@ onmessage = async ({ data: { data, name } }) => {
   const original = new Uint8Array(data);
   let zip;
   try {
+    postMessage({ doing: "Loading the converter" });
     const { convert } = await converter;
     zip = takeResult(convert(original, name));
     postMessage({ zip });

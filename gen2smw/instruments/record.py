@@ -1,5 +1,6 @@
 """Decide pitch ranges from the source before recording each sound once."""
 
+import logging
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -17,6 +18,7 @@ from .tuning import Tuning, tune
 RELEASED = 8  # dB down, where a held extension sounds as long as the release
 SILENT = 36  # dB down, no audible tail left
 ATTACK = 0.1  # seconds of the attack used to compare timbre
+progress = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -193,7 +195,8 @@ def record(song: Song) -> Bank:
         sounds.setdefault(key, []).append(part)
     lasts = {p: _lasts(p) for p in song.parts}
     numbers, instruments = {}, []
-    for sound, parts in sounds.items():
+    for count, (sound, parts) in enumerate(sounds.items(), 1):
+        progress.info("Making instrument %d of %d", count, len(sounds))
         for notes, hz in _ranges(parts):
             drum = isinstance(sound, int)
             if drum:
