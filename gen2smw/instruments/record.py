@@ -59,6 +59,19 @@ def _tone(part, seconds, notes):
     return bands / max(bands.sum(), np.finfo(float).eps)
 
 
+def _difference(note, other, notes):
+    """How far a recording of one note for these notes is from the other's own in tone, in dB."""
+    seconds = min(ATTACK, *(min(n.held, len(n.audio) / SNES_RATE) for n in (note, other)))
+    if seconds < STEP:
+        return 0
+    there = _tone(other, seconds, [other])
+    heard = there > there.max() * 10 ** (-GONE / 10)
+    if not heard.any():
+        return 0
+    delta = 10 * np.log10((_tone(note, seconds, notes)[heard] + 1e-12) / there[heard])
+    return np.sqrt(np.average(delta ** 2, weights=there[heard]))
+
+
 def _ranges(notes):
     """The notes that one recording serves, and the pitch whose recording plays all of them with the closest timbre.
 
@@ -66,15 +79,8 @@ def _ranges(notes):
     """
     pitches = {_hz(n): n for n in sorted(notes, key=lambda n: (_hz(n), n.held))}  # the longest note of each
     hz = min(pitches)
-    seconds = min(ATTACK, *(min(n.held, len(n.audio) / SNES_RATE) for n in pitches.values()))
-    if not isinstance(notes[0].source, Hit) and len(pitches) > 1 and seconds >= STEP:
-        there = np.array([_tone(n, seconds, [n]) for n in pitches.values()])  # with a recording of its own
-        heard = there > there.max(axis=1, keepdims=True) * 10 ** (-GONE / 10)
-
-        def error(hz):
-            delta = 10 * np.log10((_tone(pitches[hz], seconds, notes) + 1e-12) / (there + 1e-12))
-            return np.sqrt((delta ** 2 * there * heard).sum(1) / (there * heard).sum(1)).max()
-        errors = {hz: error(hz) for hz in pitches}
+    if not isinstance(notes[0].source, Hit) and len(pitches) > 1:
+        errors = {hz: max(_difference(note, other, notes) for other in pitches.values()) for hz, note in pitches.items()}
         hz = min(errors, key=errors.get)
         if errors[hz] > sample.TONE:
             split = np.sqrt(min(pitches) * max(pitches))

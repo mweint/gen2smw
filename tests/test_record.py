@@ -33,3 +33,9 @@ def test_recording_pitch_is_the_one_with_the_closest_timbre(song):
     notes = [_note(song.parts[0], hz, {1: 1, 4: level}) for hz, level in ((400, .75), (500, .5), (600, 1))]
     (served, hz), = record._ranges(notes)
     assert len(served) == 3 and hz == 400
+
+
+def test_note_that_starts_silent_has_no_say(song):
+    notes = [_note(song.parts[0], hz, {1: 1, 4: level}) for hz, level in ((300, 0), (400, .75), (500, .5), (600, 1))]
+    silent = replace(notes[0], audio=np.zeros_like(notes[0].audio))
+    assert [hz for _, hz in record._ranges([silent, *notes[1:]])] == [400]
