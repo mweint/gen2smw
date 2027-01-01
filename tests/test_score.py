@@ -48,6 +48,23 @@ def test_natural_decay_uses_chip_envelope(song, monkeypatch):
     assert instrument.sample.data[-brr.BLOCK_BYTES] & 3 == 3
 
 
+def test_self_ending_sound_keeps_its_attack(song, monkeypatch):
+    from gen2smw import emulator
+    from gen2smw.instruments import record, sample
+
+    def strike(log):
+        time = np.arange(round(log.length * emulator.SNES_RATE / 44100)) / emulator.SNES_RATE
+        wave = np.sin(2 * np.pi * 220 * time) * (time < .18)
+        return np.column_stack([wave, wave])
+
+    monkeypatch.setattr(emulator, 'render', strike)
+    instrument, = record.record(song).instruments
+    assert instrument.stop < song.parts[0].held
+    sound = instrument.sample
+    attack = abs(sound.wave[:round(.05 * sound.rate)]).max()
+    assert 20 * np.log10(abs(sound.wave).max() / attack) <= sample.LEVEL
+
+
 def test_simultaneous_voices(song, bank):
     a = song.parts[0]
     b = replace(a, source=replace(a.source, voice=1))
@@ -75,17 +92,27 @@ def test_same_level_and_quiet_notes(song, bank):
 
 
 def test_swell_and_step():
-    rise = volume._commands(25, np.linspace(2, 7, 40) ** 2, 1)
+    rise = volume._commands(volume._levels(25, np.linspace(2, 7, 40) ** 2), 1)
     assert len(rise) == 2 and rise[1].ticks == 39
-    drop = volume._commands(20, np.repeat([40, 10], 10), 1)
+    drop = volume._commands(volume._levels(20, np.repeat([40, 10], 10)), 1)
     assert drop[-1].volume < drop[0].volume
     assert drop[-1].at == 10
 
 
 def test_quiet_fade_uses_both_register_levels():
-    loud, soft = [volume._commands(level, np.array([level]), 1)[0].volume for level in (3, 2)]
+    loud, soft = [volume._commands([(0, 0, level)], 1)[0].volume for level in (3, 2)]
     assert list(volume.REGISTERS[soft:loud + 1]).count(3) > 1
     assert list(volume.REGISTERS[soft:loud + 1]).count(2) > 1
+
+
+def test_song_gain_targets_active_blocks_and_respects_both_peaks():
+    mix = np.repeat([.02, .02, .0001, .02], volume.BLOCK * 2).reshape(-1, 2)
+    gain = volume._gain(mix, 10)
+    assert 20 * np.log10(.02 * gain) == pytest.approx(-22.7)
+    loud = volume.STEPS[-1] * 2
+    assert volume._gain(mix, loud) * loud == pytest.approx(volume.STEPS[-1])
+    mix[-1, 0] = .8
+    assert volume._gain(mix, 10) * .8 == pytest.approx(1)
 
 
 def test_bend_and_vibrato(song, bank):

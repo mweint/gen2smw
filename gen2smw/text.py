@@ -242,12 +242,22 @@ def _block(title, lines):
 
 
 def _credits(tags):
-    """Keep metadata inside quoted SPC fields, including logs with embedded line breaks."""
+    """AddmusicK counts 32 bytes per SPC field. Keep whole names or words."""
     fields = []
     for key in ('title', 'game', 'author'):
-        value = ''.join(c if c.isalnum() or c in " .,!?&()+-_/':" else ' ' for c in getattr(tags, key))
-        if value.strip():
-            fields.append(f'#{key} "{" ".join(value.split())}"')
+        raw = getattr(tags, key)
+        if key == 'author':
+            raw = raw.replace(';', ',')
+        value = ''.join(c if c.isalnum() or c in " .,!?&()+-_/':" else ' ' for c in raw)
+        value = ' '.join(value.split())
+        while len(value.encode()) > 32:
+            if key == 'author':
+                cut = max(value.rfind(mark) for mark in (',', '&', '/', ' and '))
+                value = value[:cut].rstrip() if cut >= 0 else ''
+            else:
+                value = value.rpartition(' ')[0]
+        if value:
+            fields.append(f'#{key} "{value}"')
     return _block('#spc', fields) if fields else []
 
 

@@ -36,6 +36,15 @@ def test_credits_stay_in_quoted_fields(log, renders):
     assert port.text.count('#0') == 1
 
 
+def test_credits_fit_whole_names_in_spc_fields():
+    tags = vgm.Tags('A title of exactly thirty-two xx followed by more', 'é' * 16 + ' Game',
+                    'First Composer, Second Composer, Third Composer')
+    fields = text._credits(tags)
+    assert '    #title "A title of exactly thirty-two xx"' in fields
+    assert '    #game "' + 'é' * 16 + '"' in fields
+    assert '    #author "First Composer, Second Composer"' in fields
+
+
 def test_tempo_during_silence():
     assert text._rest(12, 84, [(36, 't48')]) == 'r8 t48 r4'
 

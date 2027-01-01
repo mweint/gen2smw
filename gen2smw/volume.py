@@ -1,7 +1,7 @@
 """Match each note's power and follow audible movement with AddmusicK volume commands."""
 
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.ndimage import uniform_filter1d
@@ -21,6 +21,10 @@ WINDOW = 0.05  # seconds, integrate several periods even at bass pitches
 MASTER, VELOCITY = 255, 0xFC  # w and the driver's q7f table entry
 CENTER, SIDE = 0x51, 0x7F  # driver's pan table
 MAX_FADE = 255  # one byte of $E8
+# Median of the handmade ports, measured on the first 40 seconds in
+# 400 ms blocks within 30 dB of the loudest.
+TARGET = 10 ** (-22.7 / 20)
+BLOCK, FIRST_SECONDS, QUIET = round(.4 * SNES_RATE), 40, 10 ** (-30 / 10)
 
 
 @dataclass(frozen=True)
@@ -110,17 +114,16 @@ def _groups(values):
     yield group
 
 
-def _commands(base, curve, gain):
+def _levels(base, curve):
     """Extend a straight fade in v until no slope stays in the audible corridor."""
-    def v(value):
-        return int(CENTERS[abs(STEPS - gain * value).argmin()])
     if np.all(abs(20 * np.log10(np.maximum(curve, 1e-12) / max(base, 1e-12))) <= CHANGE):
-        return (Change(0, 0, v(base)),)
+        yield 0, 0, base
+        return
     # v is proportional to the square root of amplitude. Keep each line within 3 dB.
     target = np.sqrt(curve)
     margin = 10 ** (CHANGE / 40)
     start = 0
-    commands = [Change(0, 0, v(curve[0]))]
+    yield 0, 0, curve[0]
     while start < len(target) - 1:
         low, high = -np.inf, np.inf
         for end in range(start + 1, min(len(target), start + MAX_FADE + 1)):
@@ -133,10 +136,49 @@ def _commands(base, curve, gain):
         if not low <= 0 <= high:
             duration = end - start
             slope = np.clip((target[end] - target[start]) / duration, low, high)
-            volume = v((target[start] + duration * slope) ** 2)
-            if volume != commands[-1].volume:
-                commands.append(Change(end, 0, volume) if duration == 1 else Change(start, duration, volume))
+            level = (target[start] + duration * slope) ** 2
+            yield (end, 0, level) if duration == 1 else (start, duration, level)
         start = end
+
+
+def _mix(parts):
+    """Put the source recordings back on their original timeline and speakers."""
+    def frame(time):
+        return round(time * SNES_RATE / RATE)
+    origin = min(frame(p.source.start) for p in parts)
+    end = max(frame(p.source.start) + len(p.audio) for p in parts)
+    mix = np.zeros((end - origin, 2), dtype='f')
+    for p in parts:
+        start = frame(p.source.start) - origin
+        out = mix[start:start + len(p.audio)]
+        sides = p.sides
+        for i, (time, side) in enumerate(sides):
+            a = frame(time) - origin - start
+            b = frame(sides[i + 1][0]) - origin - start if i + 1 < len(sides) else len(out)
+            if side & Speakers.LEFT:
+                out[a:b, 0] += p.audio[a:b]
+            if side & Speakers.RIGHT:
+                out[a:b, 1] += p.audio[a:b]
+    return mix
+
+
+def _gain(mix, loudest):
+    """One gain bounded by full scale and the loudest requested register."""
+    window = mix[:FIRST_SECONDS * SNES_RATE]
+    size = min(BLOCK, len(window))
+    power = (window[:len(window) // size * size].reshape(-1, size, 2) ** 2).mean(axis=(1, 2))
+    rms = np.sqrt(power[power >= power.max() * QUIET].mean())
+    limit = max(rms / TARGET, abs(mix).max(), loudest / STEPS[-1])
+    return 1 / limit if limit else 1
+
+
+def _commands(levels, gain, tremolo=None):
+    """Round the chosen endpoints to the driver's available volume steps."""
+    commands = []
+    for at, ticks, level in levels:
+        v = int(CENTERS[abs(STEPS - gain * level).argmin()])
+        if not commands or v != commands[-1].volume:
+            commands.append(Change(at, ticks, v, None if commands else tremolo))
     return tuple(commands)
 
 
@@ -149,11 +191,7 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
             if tremolos[note]:
                 base = np.sqrt(np.mean(measured[note] ** 2))
             groups[note.instrument].append((base, note))
-    # Centre the typical held level in the driver's usable dB range. A short
-    # attack over a nearly silent sample must not set the gain of the song.
-    levels = np.concatenate(list(measured.values()))
-    gain = np.sqrt(STEPS[1] * STEPS[-1]) / np.median(levels)
-    result = {}
+    levels = {}
     for values in groups.values():
         for group in _groups(values):
             # A single level can serve a whole group when it is within
@@ -162,7 +200,8 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
             low = max(max(base / same, measured[n].max() / motion) for base, n in group)
             high = min(min(base * same, measured[n].min() * motion) for base, n in group)
             level = np.sqrt(low * high) if low <= high else np.mean([base for base, _ in group])
-            for base, note in group:
-                first, *others = _commands(level, measured[note], gain)
-                result[note] = (replace(first, tremolo=tremolos[note]), *others)
-    return result
+            for _, note in group:
+                levels[note] = tuple(_levels(level, measured[note]))
+    loudest = max(value for path in levels.values() for _, _, value in path)
+    gain = _gain(_mix([n.part for n in levels]), loudest)
+    return {n: _commands(path, gain, tremolos[n]) for n, path in levels.items()}

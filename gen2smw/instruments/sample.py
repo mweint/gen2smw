@@ -37,8 +37,8 @@ def _db(time, shape, sustain):
     return FALL[shape] * np.minimum(time, turn) + SLOPES[sustain] * np.maximum(time - turn, 0)
 
 
-def _envelope(i, relative, floor):
-    """One slope for the decay and one for the sustain, including the fall into silence."""
+def _envelope(i, relative, floor, stored_time, stored_db):
+    """Fit the held fade without sacrificing the attack to sample normalization."""
     time = (i + np.arange(len(relative))) * STEP
     # Once decay has finished, only the sustain slope matters.
     shapes = np.r_[7, np.flatnonzero((time[0] < BREAK) & (BREAK < time[-1]))]
@@ -49,8 +49,12 @@ def _envelope(i, relative, floor):
     rates = abs(slope[:, None] - SLOPES).argmin(axis=1)
     model = decay + SLOPES[rates, None] * held
     error = np.mean((relative - np.maximum(model, floor)) ** 2, axis=1)
-    best = error.argmin()
-    if error[best] <= LEVEL ** 2:
+    # The chip starts the envelope at key-on. Its inverse must fit through
+    # the last sample of the loop, including any decay before the loop.
+    eligible = [j for j in np.flatnonzero(error <= LEVEL ** 2)
+                if np.max(stored_db - _db(stored_time, shapes[j], rates[j])) <= LEVEL]
+    if eligible:
+        best = min(eligible, key=error.__getitem__)
         return int(shapes[best]), int(rates[best]), 10 ** (model[best] / 10)
 
 
@@ -121,6 +125,9 @@ def _loop(wave, hz, rate, seconds, repeating):
     energy = np.cumsum(bands[:, :stop], axis=1)
     share = energy[:, -1] / energy[:, -1].sum()
     heard = share > 10 ** (-GONE / 10)
+    time = np.arange(len(wave)) / SNES_RATE
+    with np.errstate(divide='ignore'):
+        db = 20 * np.log10(abs(wave) / max(abs(wave).max(), np.finfo(float).tiny))
     best, choice = np.inf, None
     for i in range(first, last - width):
         start = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK
@@ -131,7 +138,9 @@ def _loop(wave, hz, rate, seconds, repeating):
         phase = times * STEP % period / STEP if repeating else np.zeros_like(times)
         reference = np.interp(phase, times, target)
         relative = 10 * np.log10(np.maximum(target, floor) / np.maximum(reference, floor))
-        envelope = _envelope(i, relative, 10 * np.log10(floor / np.maximum(reference, floor)))
+        end = math.ceil((start + length) * SNES_RATE / rate)
+        envelope = _envelope(i, relative, 10 * np.log10(floor / np.maximum(reference, floor)),
+                             time[:end], db[:end])
         if envelope is None:
             continue
         shape, sustain, fade = envelope
@@ -157,9 +166,10 @@ def _resample(wave, count, rate):
     return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)
 
 
-def make(wave, seconds, top=TOP, hz=None, repeating=False, held=None):
+def make(wave, seconds, top=TOP, hz=None, repeating=False):
+    wave = wave[:round(seconds * SNES_RATE)]
     rate = _rate(wave, top)
-    loop = _loop(wave, hz, rate, held or seconds, repeating) if hz else None
+    loop = _loop(wave, hz, rate, seconds, repeating) if hz else None
     if loop is None:
         start, shape, sustain = None, 7, 0
         count = brr.BLOCK * max(1, math.ceil(seconds * rate / brr.BLOCK))
@@ -167,12 +177,11 @@ def make(wave, seconds, top=TOP, hz=None, repeating=False, held=None):
     else:
         rate, start, length, shape, sustain = loop
         end = start + length
-        samples = _resample(wave, end + length, rate)
+        samples = _resample(wave, end + length, rate)[:end]
         samples *= 10 ** (-_db(np.arange(len(samples)) / rate, shape, sustain) / 20)
         join = min(start, length, round(2 * rate / hz))
         mix = np.sin(np.arange(join) / join * np.pi / 2) ** 2
         samples[end-join:end] = samples[end-join:end] * (1 - mix) + samples[start-join:start] * mix
-        samples = samples[:end]
     return _encode(samples, rate, start, sustain, shape)
 
 
