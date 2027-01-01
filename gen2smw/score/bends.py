@@ -52,9 +52,22 @@ def pitch_and_bend(sound: Sound, instrument: Instrument, tuning: float, clock: C
         # AddmusicK plays a change a tick late. You hear that if a drum goes far at once, so it can't be later.
         offsets = offsets[offsets >= 0]
     seconds = clock.seconds(start, length) + offsets[:, None]
-    paths = np.array(pitches)[np.searchsorted(times, seconds, "right").clip(1) - 1]
-    on_time = paths[np.flatnonzero(offsets == 0)[0]]
-    return pitches[0], Bend(on_time, paths.min(axis=0) - PITCH_TOLERANCE, paths.max(axis=0) + PITCH_TOLERANCE)
+    steps = np.searchsorted(times, seconds, "right").clip(1) - 1
+    now = steps[np.flatnonzero(offsets == 0)[0]]
+    path, paths = np.array(pitches)[now], np.array(pitches)[steps]
+    lowest, highest = (limit[now] for limit in _turns(np.array(pitches)))
+    low = np.maximum(paths.min(axis=0), lowest) - PITCH_TOLERANCE
+    return pitches[0], Bend(path, low, np.minimum(paths.max(axis=0), highest) + PITCH_TOLERANCE)
+
+
+def _turns(pitches: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """How low and how high each pitch of a bend may be. If it turns there, that's as far as the pitch before or after.
+
+    You would miss a short turn without that, because each pitch may be a bit early or late.
+    """
+    before, after = np.append(pitches[0], pitches[:-1]), np.append(pitches[1:], pitches[-1])
+    above, below = np.maximum(before, after), np.minimum(before, after)
+    return np.where(pitches > above, above, -math.inf), np.where(pitches < below, below, math.inf)
 
 
 def vibratos(sound: Sound, instrument: Instrument, tuning: float, clock: Clock,

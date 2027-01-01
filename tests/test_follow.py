@@ -1,9 +1,16 @@
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from gen2smw.instruments.instrument import Instrument
+from gen2smw.instruments.sample import Sample
 from gen2smw.instruments.tuning import PITCH_TOLERANCE
+from gen2smw.reading.fm_notes import Note, frequency
+from gen2smw.reading.vgm import FRAME, RATE
+from gen2smw.reading.ym2612 import Patch
+from gen2smw.score.bends import pitch_and_bend
 from gen2smw.score.follow import Written, follow
 from gen2smw.score.notation import Slide, ticks_late
 from gen2smw.score.placed_note import Bend
@@ -26,6 +33,26 @@ def played(written: Written, length: int) -> np.ndarray:
         now = np.where(ticks >= begin, line, now)
         pitch, before = slide.pitch, slide
     return now
+
+
+def read(pitches: list[float], instrument: Instrument, end: int) -> Bend | None:
+    """The bend of a note that goes to the next pitch on every frame, if a tick is half as long."""
+    tick = FRAME / RATE / 2
+    clock = SimpleNamespace(frame=2 * tick, ticks=lambda start, seconds: seconds / tick,
+                            seconds=lambda start, count: np.arange(count) * tick)
+    path = tuple((frame * FRAME, frequency(pitch)) for frame, pitch in enumerate(pitches))
+    note = Note(0, 0, end, path, 4, Patch(0, 0, 0, 0, ()), 0, 0, cut=len(pitches) * FRAME)
+    return pitch_and_bend(note, instrument, 0.0, clock, 0, 2 * len(pitches))[1]
+
+
+INSTRUMENT = Instrument(Sample(b"", 32000, 255, 0), 0x0400, 0)
+
+
+def test_a_short_turn_of_a_bend_is_not_left_out() -> None:
+    """It may only go to the last pitch before it, not to the one after, which is much lower."""
+    read_bend = read([*[70.0] * 9, 70.5, 71, 69, *[69.0] * 9], INSTRUMENT, end=20 * FRAME)
+    assert read_bend.path[20] == 71
+    assert read_bend.low[20] == pytest.approx(70.5 - PITCH_TOLERANCE)
 
 
 @pytest.mark.parametrize("path", [
