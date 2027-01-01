@@ -31,11 +31,11 @@ class _Block(NamedTuple):
 
 def encode(wave: np.ndarray, loop: int | None) -> bytes:
     loop_bytes = (loop or 0) // BLOCK * BLOCK_BYTES
-    # Start the loop with filter zero so its decoding never depends on the preceding turn.
     samples = np.rint(wave).astype(int).tolist()
     blocks = _best_blocks(samples[:loop])
     if loop is not None:
-        blocks.extend(_best_blocks(samples[loop:]))
+        # A loop at key-on still needs filter 0 to discard the voice's old decoder history.
+        blocks.extend(_best_loop(samples[loop:], blocks[-1]) if blocks else _best_blocks(samples[loop:]))
     encoded = bytearray(loop_bytes.to_bytes(HEADER, "little"))
     for block in blocks:
         encoded.append(block.shift << 4 | block.filter << 2 | (loop is not None) << 1 | (block is blocks[-1]))
@@ -44,15 +44,59 @@ def encode(wave: np.ndarray, loop: int | None) -> bytes:
     return bytes(encoded)
 
 
-def _best_blocks(wave: list[int]) -> list[_Block]:
+def _best_loop(wave: list[int], before: _Block) -> list[_Block]:
+    """Search from actual loop-end states; keep the least worst error over all turns."""
+    best = _best_blocks(wave)  # Filter 0 remains a stable fallback.
+    least = sum(block.error for block in best)
+    state = best[-1].last, best[-1].before_last
+    seen = set()
+    while state not in seen:
+        seen.add(state)
+        blocks = _best_blocks(wave, state)
+        error, state = _repeated(blocks, wave, (before.last, before.before_last))
+        if error < least:
+            best, least = blocks, error
+    return best
+
+
+def _repeated(blocks: list[_Block], wave: list[int], state: tuple[int, int]) -> tuple[float, tuple[int, int]]:
+    """Decode until the finite hardware state repeats. Reject cycles longer than one turn."""
+    seen, worst = set(), 0
+    while state not in seen:
+        seen.add(state)
+        last, before_last = state
+        wanted, error = iter(wave), 0
+        for block in blocks:
+            times, less, down, times_before, more = FILTERS[block.filter]
+            size = 1 << block.shift >> 1
+            for step in block.steps:
+                guess = times * last + (-less * last >> down) - times_before * before_last + (more * before_last >> 4)
+                before_last, last = last, _clamp(guess + step * size)
+                error += (last - next(wanted)) ** 2
+        worst = max(worst, error)
+        following = last, before_last
+        if following == state:
+            return worst, following
+        state = following
+    return math.inf, state
+
+
+def _clamp(sample: int) -> int:
+    # S-DSP: clamp to signed 16 bits, then wrap to signed 15 bits (before output doubling).
+    # Hardware implementation: https://github.com/snes9xgit/snes9x/blob/master/apu/bapu/dsp/SPC_DSP.cpp (decode_brr).
+    return (max(-32768, min(32767, sample)) + 16384) % 32768 - 16384
+
+
+def _best_blocks(wave: list[int], state: tuple[int, int] | None = None) -> list[_Block]:
     """Choose each BRR block by its squared decoding error."""
     blocks = []
     options = [*product(range(len(FILTERS)), SHIFTS)]
-    last, before_last = 0, 0
+    last, before_last = state or (0, 0)
     for start in range(0, len(wave), BLOCK):
         samples, best = wave[start:start + BLOCK], None
         # The first block has nothing before it, which only filter 0 doesn't need
-        for number, shift in [blocks[-1][1:3], *options] if blocks else options[:len(SHIFTS)]:
+        choices = [blocks[-1][1:3], *options] if blocks else options if state is not None else options[:len(SHIFTS)]
+        for number, shift in choices:
             block = _encoded_block(samples, number, shift, last, before_last, best.error if best else math.inf)
             if block and (best is None or block < best):
                 best = block
@@ -74,11 +118,7 @@ def _encoded_block(samples: list[int], number: int, shift: int, last: int, befor
             step = 7
         elif step < -8:
             step = -8
-        before_last, last = last, guess + step * size
-        if last > 16383:
-            last = 16383
-        elif last < -16384:
-            last = -16384
+        before_last, last = last, _clamp(guess + step * size)
         error += (last - wanted) ** 2
         if error > most:
             return None
