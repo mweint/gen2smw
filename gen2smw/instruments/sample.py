@@ -166,18 +166,21 @@ def _resample(wave, count, rate):
     return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)
 
 
-def make(wave, seconds, top=TOP, hz=None, repeating=False):
-    wave = wave[:round(seconds * SNES_RATE)]
-    rate = _rate(wave, top)
-    loop = _loop(wave, hz, rate, seconds, repeating) if hz else None
+def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0):
+    """Fit the loop to the held sound. Only a one-shot must store the ring."""
+    held = wave[:round(seconds * SNES_RATE)]
+    rate = _rate(held, top)
+    loop = _loop(held, hz, rate, seconds, repeating) if hz else None
     if loop is None:
         start, shape, sustain = None, 7, 0
+        seconds = min(seconds + ring, len(wave) / SNES_RATE)
+        wave = wave[:round(seconds * SNES_RATE)]
         count = brr.BLOCK * max(1, math.ceil(seconds * rate / brr.BLOCK))
         samples = _resample(wave, count, rate) * np.minimum(1, (count - np.arange(count)) / (FADE * rate))
     else:
         rate, start, length, shape, sustain = loop
         end = start + length
-        samples = _resample(wave, end + length, rate)[:end]
+        samples = _resample(held, end + length, rate)[:end]
         samples *= 10 ** (-_db(np.arange(len(samples)) / rate, shape, sustain) / 20)
         join = min(start, length, round(2 * rate / hz))
         mix = np.sin(np.arange(join) / join * np.pi / 2) ** 2

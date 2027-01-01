@@ -116,10 +116,7 @@ def _fm(notes, previous):
     # Summed carriers can clip in the YM mixer at full level.
     attenuation = round(np.median([n.source.volumes[0][1] for n in notes]))
     wave = _take(middle, previous[middle], longest, attenuation)
-    # Only the held sound belongs in the sample. The rest of the take
-    # measures how long the key should stay down in the score.
-    sound = wave[:round(longest * SNES_RATE)]
-    level = levels(sound)
+    level = levels(wave[:round(longest * SNES_RATE)])
     # Only keys released while the patch is still audible can have a ring.
     # Let the usual one go in isolation, with no next attack to cut it off.
     last = last_above(level, GONE)
@@ -132,7 +129,7 @@ def _fm(notes, previous):
     repeating = any(op and op[-1] & ym.REPEATS for op in middle.source.patch.operators)
     silent = last_above(level, SILENT) + 1
     stop = silent * STEP if silent < len(level) else np.inf
-    made = sample.make(sound, min(longest, stop), top, hz, repeating)
+    made = sample.make(wave, min(longest, stop), top, hz, repeating, ring if longest < stop else 0)
     return made, hz, ring, stop
 
 

@@ -65,6 +65,27 @@ def test_self_ending_sound_keeps_its_attack(song, monkeypatch):
     assert 20 * np.log10(abs(sound.wave).max() / attack) <= sample.LEVEL
 
 
+def test_one_shot_keeps_its_ring(song, monkeypatch):
+    from gen2smw import emulator
+    from gen2smw.instruments.record import record
+
+    part = song.parts[0]
+    part = replace(part, source=replace(part.source, end=441))  # 10 ms, shorter than a loop
+
+    def strike(log):
+        time = np.arange(round(log.length * emulator.SNES_RATE / 44100)) / emulator.SNES_RATE
+        wave = np.sin(2 * np.pi * 220 * time) * np.exp(-12 * np.maximum(time - part.held, 0))
+        return np.column_stack([wave, wave])
+
+    monkeypatch.setattr(emulator, 'render', strike)
+    item, = record(replace(song, parts=[part])).instruments
+    sound = item.sample
+    assert sound.loop is None and item.ring > part.held
+    assert len(sound.wave) / sound.rate == pytest.approx(part.held + item.ring, abs=brr.BLOCK / sound.rate)
+    tail = sound.wave[round((part.held + item.ring / 2) * sound.rate):]
+    assert abs(tail).max() > brr.PEAK / 2
+
+
 def test_simultaneous_voices(song, bank):
     a = song.parts[0]
     b = replace(a, source=replace(a.source, voice=1))
@@ -109,10 +130,40 @@ def test_song_gain_targets_active_blocks_and_respects_both_peaks():
     mix = np.repeat([.02, .02, .0001, .02], volume.BLOCK * 2).reshape(-1, 2)
     gain = volume._gain(mix, 10)
     assert 20 * np.log10(.02 * gain) == pytest.approx(-22.7)
-    loud = volume.STEPS[-1] * 2
+    loud = volume.STEPS[-1] / 3
     assert volume._gain(mix, loud) * loud == pytest.approx(volume.STEPS[-1])
+    assert 20 * np.log10(.02 * volume._gain(mix, 1000)) == pytest.approx(-25.8)
     mix[-1, 0] = .8
-    assert volume._gain(mix, 10) * .8 == pytest.approx(1)
+    assert volume._gain(mix, 1000) * .8 == pytest.approx(1)
+
+
+def test_brief_strike_hears_the_slow_attack(song, bank):
+    timing = beat.Beat(.01, {}, 192, None)
+    item = bank.instruments[0]
+    part = song.parts[0]
+    time = np.arange(len(part.audio)) / volume.SNES_RATE
+    tone = np.sin(2 * np.pi * item.tuning.hz * time)
+    wave = tone * np.minimum(1, time / volume.WINDOW) * brr.PEAK
+    item = replace(item, sample=replace(item.sample, wave=wave, rate=volume.SNES_RATE, loop=None))
+    # A slightly earlier onset in the game makes the first 10 ms unrepresentative.
+    part = replace(part, audio=tone * np.minimum(1, (time + .005) / volume.WINDOW))
+    brief = replace(part, source=replace(part.source, end=441))
+    short, long = [volume._measure(lengths.Written(p, 0, 0, 26), item, timing) for p in (brief, part)]
+    assert abs(20 * np.log10(short[0] / long[0])) <= volume.SAME
+    assert short[1].tolist() == [short[0]]
+
+
+def test_one_extreme_moment_only_saturates_its_own_register(song, bank, monkeypatch):
+    part = song.parts[0]
+    part = replace(part, audio=np.full(volume.BLOCK, .02),
+                   source=replace(part.source, sides=((0, volume.Speakers.BOTH),)))
+    note = lengths.Written(part, 0, 0, 40)
+    curve = np.full(40, 10.)
+    curve[20] = 1000
+    monkeypatch.setattr(volume, '_measure', lambda *args: (10., curve))
+    changes = volume.volumes([[note]], bank, beat.Beat(.01, {}, 192, None))[note]
+    registers = [volume.REGISTERS[c.volume] for c in changes]
+    assert registers == [round(10 * volume.TARGET / .02), volume.STEPS[-1], registers[0]]
 
 
 def test_bend_and_vibrato(song, bank):

@@ -21,9 +21,9 @@ WINDOW = 0.05  # seconds, integrate several periods even at bass pitches
 MASTER, VELOCITY = 255, 0xFC  # w and the driver's q7f table entry
 CENTER, SIDE = 0x51, 0x7F  # driver's pan table
 MAX_FADE = 255  # one byte of $E8
-# Median of the handmade ports, measured on the first 40 seconds in
+# Median and quietest handmade ports, measured on the first 40 seconds in
 # 400 ms blocks within 30 dB of the loudest.
-TARGET = 10 ** (-22.7 / 20)
+TARGET, QUIETEST = 10 ** (-22.7 / 20), 10 ** (-25.8 / 20)
 BLOCK, FIRST_SECONDS, QUIET = round(.4 * SNES_RATE), 40, 10 ** (-30 / 10)
 
 
@@ -74,26 +74,31 @@ def _tremolo(note, beat, curve):
 
 
 def _measure(note, instrument, beat):
-    """Measure only the held part. A release never contributes to a fade or its starting level."""
+    """Hear at least one window of a short strike, but follow movement only while held."""
     part = note.part
-    held = min(part.held, beat.seconds(note.start, note.sounds))
-    count = min(len(part.audio), max(1, round(held * SNES_RATE)))
-    ticks = max(1, beat.ticks(note.start, held))
+    sounding = beat.seconds(note.start, note.sounds)
+    duration = min(sounding, max(WINDOW, part.held))
+    count = min(len(part.audio), max(1, round(duration * SNES_RATE)))
     time = np.arange(count) / SNES_RATE
     def path(points):
         at, values = np.array(points).T
         return values[np.searchsorted(at - part.source.start, time * RATE, 'right') - 1]
     speed = path(part.pitches) / instrument.tuning.hz
     positions = (np.cumsum(speed) - speed) * instrument.sample.rate / SNES_RATE
-    pan = np.where(path(part.sides) == Speakers.BOTH, CENTER, SIDE)
+    if instrument.sample.loop is None:
+        count = np.searchsorted(positions, len(instrument.sample.wave))
+    pan = np.where(path(part.sides)[:count] == Speakers.BOTH, CENTER, SIDE)
     source = part.audio[:count].astype(float) ** 2
-    played = (instrument.sample.play(positions) * pan / CENTER) ** 2
+    played = (instrument.sample.play(positions[:count]) * pan / CENTER) ** 2
     # The S-DSP combines the 15-bit BRR value, voice register and master register.
     scale = 2 ** 28 / 127
     base = scale * np.sqrt(source.sum() / max(played.sum(), 1e-12))
+    ticks = max(1, beat.ticks(note.start, min(part.held, count / SNES_RATE)))
+    if count <= round(WINDOW * SNES_RATE):
+        return base, np.full(ticks, base)
     indices = np.minimum(np.rint(beat.seconds(note.start, np.arange(ticks) + 0.5) * SNES_RATE).astype(int), count - 1)
     def envelope(power):
-        average = uniform_filter1d(power, min(count, round(WINDOW * SNES_RATE)), mode='constant')[indices]
+        average = uniform_filter1d(power, round(WINDOW * SNES_RATE), mode='constant')[indices]
         return np.maximum(average, 1e-12)
     game, sample = envelope(source), envelope(played)
     audible = (sample > sample.max() * 10 ** (-GONE / 10)) & (game > game.max() * 10 ** (-GONE / 10))
@@ -163,12 +168,12 @@ def _mix(parts):
 
 
 def _gain(mix, loudest):
-    """One gain bounded by full scale and the loudest requested register."""
+    """Reserve room for whole notes down to the quietest port. Full scale is absolute."""
     window = mix[:FIRST_SECONDS * SNES_RATE]
     size = min(BLOCK, len(window))
     power = (window[:len(window) // size * size].reshape(-1, size, 2) ** 2).mean(axis=(1, 2))
     rms = np.sqrt(power[power >= power.max() * QUIET].mean())
-    limit = max(rms / TARGET, abs(mix).max(), loudest / STEPS[-1])
+    limit = max(rms / TARGET, min(loudest / STEPS[-1], rms / QUIETEST), abs(mix).max())
     return 1 / limit if limit else 1
 
 
@@ -184,14 +189,17 @@ def _commands(levels, gain, tremolo=None):
 
 def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written, tuple[Change, ...]]:
     measured, groups, tremolos = {}, defaultdict(list), {}
+    loudest = 0
     for line in lines:
         for note in line:
             base, curve = _measure(note, bank.instruments[note.instrument], beat)
+            loudest = max(loudest, base)
             tremolos[note], measured[note] = _tremolo(note, beat, curve)
             if tremolos[note]:
                 base = np.sqrt(np.mean(measured[note] ** 2))
             groups[note.instrument].append((base, note))
-    levels = {}
+    gain = _gain(_mix([n.part for n in measured]), loudest)
+    result = {}
     for values in groups.values():
         for group in _groups(values):
             # A single level can serve a whole group when it is within
@@ -201,7 +209,5 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
             high = min(min(base * same, measured[n].min() * motion) for base, n in group)
             level = np.sqrt(low * high) if low <= high else np.mean([base for base, _ in group])
             for _, note in group:
-                levels[note] = tuple(_levels(level, measured[note]))
-    loudest = max(value for path in levels.values() for _, _, value in path)
-    gain = _gain(_mix([n.part for n in levels]), loudest)
-    return {n: _commands(path, gain, tremolos[n]) for n, path in levels.items()}
+                result[note] = _commands(_levels(level, measured[note]), gain, tremolos[note])
+    return result
