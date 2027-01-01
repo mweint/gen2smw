@@ -8,7 +8,6 @@ third square wave.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 from enum import Enum
 
 CLOCK = 3579545  # Hz, NTSC consoles
@@ -30,7 +29,6 @@ FOLLOW = 3  # the speed for the pitch of the third square wave
 PERIODS = 16, 32, 64  # of the square waves that are as fast as the other speeds
 NOISE_BITS = 16  # how many bits it takes for a buzz to come back
 
-NEAR = 0.01  # share; a PAL console's chip is this much slower
 HIGHEST = 13000  # Hz; games go above this to silence a square wave
 
 
@@ -38,17 +36,6 @@ class Waveform(Enum):
     SQUARE = "square"
     BUZZ = "buzz"
     NOISE = "noise"
-
-
-Shape = tuple[tuple[int, int], ...]  # (time after the start, steps below the loudest) for each change of volume
-
-
-@dataclass(frozen=True)
-class SquarePatch:
-    """A square-wave instrument: what it plays, and how the game changes the volume while it does."""
-
-    waveform: Waveform
-    shape: Shape
 
 
 def register_of(voice: int, kind: int) -> int:
@@ -97,12 +84,6 @@ def standing_level(registers: Sequence[int], voice: int) -> float | None:
     if _frequency(Waveform.SQUARE, period) <= HIGHEST:
         return None
     return 1.0 if period <= 1 else 0.5
-
-
-def is_melodic(waveform: Waveform, hz: float) -> bool:
-    """Whether a sound has a pitch that the composer chose. A buzz at one of the chip's own speeds is more of a drum."""
-    is_own_speed = any(abs(hz / _frequency(waveform, period) - 1) < NEAR for period in PERIODS)
-    return waveform == Waveform.SQUARE or waveform == Waveform.BUZZ and not is_own_speed
 
 
 def sound_writes(waveform: Waveform, hz: float) -> list[tuple[int, int]]:

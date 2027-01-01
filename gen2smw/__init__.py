@@ -1,1 +1,1 @@
-"""Turn a Genesis song into an AddmusicK song. convert.py runs the steps."""
+"""Turn a Genesis log into an AddmusicK song."""

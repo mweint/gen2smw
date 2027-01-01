@@ -1,0 +1,116 @@
+import io
+import zipfile
+from dataclasses import replace
+from types import SimpleNamespace
+
+from gen2smw import convert, text
+from gen2smw.reading import vgm
+
+
+def test_browser_zip_and_repeated_use(log, renders):
+    upload = SimpleNamespace(to_bytes=lambda: vgm.write(log))
+    for _ in range(2):
+        with zipfile.ZipFile(io.BytesIO(convert.convert(upload, "test"))) as archive:
+            assert len(archive.namelist()) == 2
+            words = archive.read("test.txt").decode()
+            assert '#path "test"' in words and '?' in words and 'y20' in words
+            assert '/' not in words
+            assert archive.read('test/tone1.brr')
+
+
+def test_song_loop(log, renders):
+    port = convert.make_port(replace(log, loop=0), 'repeat')
+    assert port.text.count('/') == 1 and '?' not in port.text
+    assert port.text.index('$F4$02') < port.text.index('/')
+
+
+def test_repeat_phrases():
+    a, b = "c8 d8 e8 f8", "r2"
+    assert list(text._loops([[a, a, b, a]])) == ['\n#0', f'(1)[ {a} ]2', b, '(1)1']
+
+
+def test_credits_stay_in_quoted_fields(log, renders):
+    tags = vgm.Tags('A"\n#0 ;', 'A Game', 'An Author')
+    port = convert.make_port(replace(log, tags=tags), 'song')
+    assert '#game "A Game"' in port.text and '#author "An Author"' in port.text
+    assert port.text.count('#0') == 1
+
+
+def test_credits_fit_whole_names_in_spc_fields():
+    tags = vgm.Tags('A title of exactly thirty-two xx followed by more', 'é' * 16 + ' Game',
+                    'First Composer, Second Composer, Third Composer')
+    fields = text._credits(tags)
+    assert '    #title "A title of exactly thirty-two xx"' in fields
+    assert '    #game "' + 'é' * 16 + '"' in fields
+    assert '    #author "First Composer, Second Composer"' in fields
+
+
+def test_tempo_during_silence():
+    assert text._rest(12, 84, [(36, 't48')]) == 'r8 t48 r4'
+
+
+def test_each_bar_declares_its_octave(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    notes = [Written(part, i * 192, 0, 192) for i, part in enumerate(song.parts)]
+    pitches = dict.fromkeys(notes, Pitch((Bend(0, 72, 0),), None))
+    volumes = dict.fromkeys(notes, (Change(0, 0, 100),))
+    bars = list(text._phrases(notes, Beat(.01, {}, 192, None), 768, pitches, volumes, ()))
+    assert all('o5 c1' in bar for bar in bars)
+
+
+def test_fractional_bend_one_tick_before_fade(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    note = Written(song.parts[0], 0, 0, 12)
+    pitch = Pitch((Bend(0, 60, 0), Bend(4, 60, 64)), None)
+    volume = (Change(0, 0, 120), Change(5, 5, 80))
+    words = text._note(note, pitch, volume, Beat(0.01, {}, 192, None), {}, None)
+    assert '$EE$40 ^=1 $E8$05$50' in words
+    assert '$DD' not in words
+
+
+def test_key_change_one_tick_before_fade(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    note = Written(song.parts[0], 0, 0, 12)
+    pitch = Pitch((Bend(0, 60, 0), Bend(4, 62, 0)), None)
+    volume = (Change(0, 0, 120), Change(5, 5, 80))
+    words = text._note(note, pitch, volume, Beat(0.01, {}, 192, None), {}, None)
+    assert 'd=1' in words and words.count('$F4$01') == 2 and '$DD' not in words
+
+
+def test_square_notes_share_one_sample(renders):
+    commands = [vgm.Command(0, vgm.SQUARE, 0, 508)]
+    commands += [vgm.Command(i * vgm.RATE // 4, vgm.SQUARE, 1, v) for i, v in enumerate((1, 15, 5, 15))]
+    port = convert.make_port(vgm.Log(tuple(commands), vgm.RATE), 'square')
+    assert len(port.samples) == 1 and len(renders) == 2
+    assert next(iter(port.samples.values()))[-9] & 3 == 3
+
+
+def test_slide_and_volume_command_at_second_tick(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    note = Written(song.parts[0], 0, 0, 24)
+    pitch = Pitch((Bend(0, 60, 0), Bend(0, 65, 0, 12)), None)
+    words = text._note(note, pitch, (Change(0, 0, 120), Change(1, 4, 80)), Beat(.01, {}, 192, None), {}, None)
+    assert '$DD$00$0Af' in words and '=1 $DD' not in words
+
+
+def test_slides_finish_before_the_next_tie():
+    from gen2smw.pitch import Bend
+
+    moves = [Bend(0, 58, 0, 32), Bend(32, 57, 0, 5), Bend(37, 60, 0, 192)]
+    assert [steps for _, (_, steps) in text._moves(moves, [0, 12, 229])] == [30, 4, 190]
