@@ -109,15 +109,20 @@ def _slides(times, path):
         if len(bends) > 1 and at == prev.at:
             at += 1
             ticks -= 1
-        target = _key(at, path[b], ticks)
-        if ticks > 1:
-            # $DD moves by whole semitones with the current fine tuning.
-            step = round(path[b] - current)
-            if step:
-                target = Bend(at, prev.key + step, prev.fraction, ticks)
-            else:
-                target = _key(round((times[a] + times[b]) / 2), path[b])
-        bends.append(target)
+        if ticks == 1:
+            bends.append(_key(at, path[b]))
+            continue
+        # $DD moves by whole semitones with the current fine tuning. What's left is tuned after it. A move of less than
+        # a semitone that it can't make is a change of tuning halfway.
+        move = path[b] - current
+        step = round(move)
+        in_tune = abs(move - step) <= tolerance[b]
+        if step and (in_tune or abs(move) >= 1):
+            bends.append(Bend(at, prev.key + step, prev.fraction, ticks))
+            if not in_tune and at + ticks <= times[-1]:
+                bends.append(_key(at + ticks, path[b]))
+        else:
+            bends.append(_key(round((times[a] + times[b]) / 2), path[b]))
     return tuple(bends)
 
 
