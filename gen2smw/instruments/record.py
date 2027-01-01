@@ -163,7 +163,7 @@ def _square(notes, frame):
 
 def _drum(drum):
     """Replay the DAC writes at their logged intervals, including pauses."""
-    times = drum.times or np.rint(np.arange(len(drum.samples)) * RATE / drum.rate).astype(int)
+    times = drum.times or np.rint(np.arange(len(drum.samples), dtype=float) * RATE / drum.rate).astype(np.int64)
     commands = [Command(0, 0, ym.DAC_ON, 0x80)]
     turns = 3 if drum.repeats else 1  # the middle turn has a neighbour on both sides
     for turn in range(turns):

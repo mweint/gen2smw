@@ -162,7 +162,7 @@ def _resample(wave, count, rate):
         # Tenth-order low pass with its knee just below Nyquist.
         filt = signal.butter(10, 0.47 * rate, fs=fine * SNES_RATE, output='sos')
         audio = signal.sosfiltfilt(filt, audio)
-    audio = np.interp(np.arange(count) * fine * SNES_RATE / rate, np.arange(len(audio)), audio)
+    audio = np.interp(np.arange(count, dtype=float) * fine * SNES_RATE / rate, np.arange(len(audio)), audio)
     return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)
 
 
