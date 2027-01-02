@@ -176,12 +176,15 @@ def test_bend_and_vibrato(song, bank):
     a = song.parts[0]
     source = replace(a.source, pitches=((0, 220), (4410, 440)), lfo=8, patch=replace(a.source.patch, vibrato=4))
     note = lengths.Written(replace(a, source=source), 0, 0, 30)
+    bank = replace(bank, lasts={note.part: .3})
     data = pitch.pitches([[note]], bank, beat.Beat(0.01, {}, 192, None))[note]
     first, slide = data.bends
     assert slide.at == 10 and slide.key == first.key + 12
     assert data.vibrato and all(0 < n < 256 for n in data.vibrato)
     short = replace(note, ticks=12)
     assert pitch.pitches([[short]], bank, beat.Beat(0.01, {}, 192, None))[short].vibrato is None
+    bank = replace(bank, lasts={note.part: .1})  # written longer than it is heard
+    assert pitch.pitches([[note]], bank, beat.Beat(0.01, {}, 192, None))[note].vibrato is None
 
 
 def test_tempo_change_and_crossing_note(song):
@@ -300,7 +303,7 @@ def test_pitch_leaves_a_tick_to_close_before_a_section_jump(song, bank):
     part = song.parts[0]
     source = replace(part.source, pitches=((0, 220), (192 * 441, 440), (200 * 441, 880)))
     note = lengths.Written(replace(part, source=source), 0, 0, 193)
-    path = pitch.pitches([[note]], bank, beat.Beat(.01, {}, 192, None))[note]
+    path = pitch.pitches([[note]], replace(bank, lasts={note.part: 2}), beat.Beat(.01, {}, 192, None))[note]
     first, last = path.bends
     assert last.at == 191 and last.key == first.key + 12
 

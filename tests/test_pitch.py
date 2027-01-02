@@ -29,6 +29,6 @@ def test_a_small_vibrato_is_kept():
     part = SimpleNamespace(source=SimpleNamespace(start=0), pitches=list(zip(times, hz)))
     note = SimpleNamespace(part=part, start=0, sounds=144, ticks=144)
     tuning = SimpleNamespace(pitch=lambda hz: 69 + 12 * np.log2(hz / 440))
-    written = pitch._pitch(note, tuning, Beat(0.0104, {}, 192, None))
+    written = pitch._pitch(note, tuning, Beat(0.0104, {}, 192, None), 1)
     assert written.vibrato == pytest.approx((256 * 5 * 0.0104, 256 * 0.06), abs=1.5)
     assert len(written.bends) == 1

@@ -35,7 +35,7 @@ class Pitch:
 
 def pitches(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written, Pitch]:
     """The chip's own vibrato is there in a short note too, so one may have it where the same bar needs it in another."""
-    own = {n: _pitch(n, bank.instruments[n.instrument].tuning, beat) for line in lines for n in line}
+    own = {n: _pitch(n, bank.instruments[n.instrument].tuning, beat, bank.lasts[n.part]) for line in lines for n in line}
     usual = Counter((n.instrument, pitch.vibrato) for n, pitch in own.items())
 
     def fits(note, pitch):
@@ -153,7 +153,7 @@ def _slides(times, path):
     return tuple(bends)
 
 
-def _pitch(note, tuning, beat):
+def _pitch(note, tuning, beat, lasts):
     source = note.part.source
     # A discrete pitch needs one following tick to close its legato region
     # before a section jump. This only moves a write on a note's final tick.
@@ -174,6 +174,7 @@ def _pitch(note, tuning, beat):
         # A small one counts too: two voices that have it at different times sound like a chorus.
         vibrato = round(256 * hz * beat.at(note.start)), min(0xF1, round(256 * depth))
     elif chip := _chip_vibrato(note, beat):
-        if note.sounds * chip[0] >= 256:  # a whole turn
+        # A whole turn is heard. A sample that has run out may be written longer.
+        if min(note.sounds, beat.duration(note.start, lasts)) * chip[0] >= 256:
             vibrato = chip
     return Pitch(_slides(ticks, path), vibrato, wait)
