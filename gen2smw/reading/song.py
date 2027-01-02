@@ -18,6 +18,9 @@ class Part:
     audio: np.ndarray = field(compare=False, repr=False)  # mono, up to the next attack
     since: int = 0  # log time since the key-on, for a sound that the chip strikes again by itself
 
+    def __hash__(self):  # notes are looked up millions of times, and a voice starts one at a time
+        return hash((self.source.voice, self.start))
+
     @property
     def held(self) -> float:
         return (self.source.end - self.source.start) / RATE
