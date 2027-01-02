@@ -29,6 +29,24 @@ def test_repeat_phrases():
     assert list(text._loops([[a, a, b, a]])) == ['\n#0', f'(1)[ {a} ]2', b, '(1)1']
 
 
+def test_bars_that_only_come_together_are_one_phrase():
+    assert list(text._loops([['a', 'b', 'c', 'a', 'b']])) == ['\n#0', '(1)[ a\nb ]1', 'c', '(1)1']
+
+
+def test_a_bar_sets_what_another_bar_before_it_left_different(song):
+    from gen2smw.beat import Beat
+    from gen2smw.lengths import Written
+    from gen2smw.pitch import Bend, Pitch
+    from gen2smw.volume import Change
+
+    notes = [Written(song.parts[0], i * 192, instrument, 192) for i, instrument in enumerate((0, 1, 1, 0, 1))]
+    pitches = dict.fromkeys(notes, Pitch((Bend(0, 72, 0),), None))
+    volumes = {n: (Change(0, 0, 100 + n.instrument),) for n in notes}
+    a, b, c, d, e = text._phrases([notes], Beat(.01, {}, 192, None), 960, pitches, volumes, ())[0]
+    assert a == d and b == c == e
+    assert '@31' in b and 'v101' in b and '$DF' not in b
+
+
 def test_credits_stay_in_quoted_fields(log, renders):
     tags = vgm.Tags('A"\n#0 ;', 'A Game', 'An Author')
     port = convert.make_port(replace(log, tags=tags), 'song')
@@ -58,7 +76,7 @@ def test_each_bar_declares_its_compiler_state(song):
     notes = [Written(part, i * 192, 0, 192) for i, part in enumerate(song.parts)]
     pitches = dict.fromkeys(notes, Pitch((Bend(0, 72, 0),), None))
     volumes = dict.fromkeys(notes, (Change(0, 0, 100),))
-    bars = list(text._phrases(notes, Beat(.01, {}, 192, None), 768, pitches, volumes, ()))
+    bars, = text._phrases([notes], Beat(.01, {}, 192, None), 768, pitches, volumes, ())
     assert all('o5 c1' in bar for bar in bars)
     assert all('q7f' in bar for bar in bars)
 
@@ -165,6 +183,7 @@ def test_notes_after_the_loop_start_declare_all_settings(song):
         notes = [Written(song.parts[0], start, instrument, 48) for start, instrument in ((0, 0), (48, 0), (96, 1))]
         pitches = dict(zip(notes, (plain, plain, moving)))
         volumes = dict(zip(notes, ((Change(0, 0, 90),), (Change(0, 0, 90),), (Change(0, 0, 50, (0, 8, 32)),))))
-        words = ' '.join(text._phrases(notes, Beat(.01, {}, 192, slice(seam, 144)), 144, pitches, volumes, ()))
+        line, = text._phrases([notes], Beat(.01, {}, 192, slice(seam, 144)), 144, pitches, volumes, ())
+        words = ' '.join(line)
         repeated = words.partition('/')[2].partition('@31')[0].split()
         assert {'@30', 'v90', 'y20', '$DF', '$FD', 'q7f', 'o4'} <= set(repeated)
