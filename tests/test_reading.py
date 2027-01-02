@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from gen2smw.reading import drums, fm, mending, vgm, ym2612 as ym
+from gen2smw.reading import drums, fm, mending, song as reading, vgm, ym2612 as ym
 from gen2smw.reading.song import read_song
 
 
@@ -69,3 +69,13 @@ def test_usual_drum_stops_as_long_as_most():
     hits = [np.cumsum(np.where(np.arange(1200) % 150 == place, stop, 4))
             for place, stop in zip(places, (60, 90, 100, 110, 140))]
     assert drums._most_usual(hits, hits, samples) is hits[2]
+
+
+def test_a_chord_held_into_the_repeat_keeps_the_opening_apart():
+    def note(voice, start, end):
+        return fm.Note(voice, start, end, None, 4, ((start, 440.0),), ((start, 0),), ((start, 3),), 0)
+    log = vgm.Log((), 10 * vgm.RATE, 2 * vgm.RATE)  # its first two seconds come again at 8 s
+    opening = [note(0, 0, vgm.RATE), note(0, 8 * vgm.RATE, 9 * vgm.RATE)]
+    assert reading._period(log, opening) == range(0, 8 * vgm.RATE)
+    chord = note(1, 7 * vgm.RATE, 9 * vgm.RATE)
+    assert reading._period(log, sorted([*opening, chord], key=lambda n: n.start)) == range(2 * vgm.RATE, 10 * vgm.RATE)

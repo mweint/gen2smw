@@ -62,6 +62,8 @@ def _period(log, sounds):
     a, b = onsets(0), onsets(period)
     same = (bool(a) or not log.loop) and len(a) == len(b) and all(
         abs(x[0] - y[0]) <= slack and x[1:] == y[1:] for x, y in zip(a, b))
+    # A chord that is held into the repeat isn't there the first time.
+    same = same and not any(isinstance(s, fm.Note) and s.start < period - slack and s.end > period + slack for s in sounds)
     return range(0 if same else log.loop, period if same else log.length)
 
 
