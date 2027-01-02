@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from itertools import pairwise, groupby
 
 from .beat import Beat, DRIVER_TICK
-from .lengths import LONGEST, PLAIN, SPLIT_FROM, TRIPLETS, WHOLE, sounding
+from .lengths import LENGTHS, LONGEST, PLAIN, SPLIT_FROM, WHOLE, sounding
 from .instruments.record import Bank
 from .reading.ym2612 import Speakers
 from .reading.vgm import RATE, Tags
@@ -14,7 +14,6 @@ LETTERS = 'c c+ d d+ e f f+ g g+ a a+ b'.split()
 PAN = {Speakers.RIGHT: 0, Speakers.BOTH: 10, Speakers.LEFT: 20}
 FIRST = 30  # first custom instrument
 NO_RELEASE = '(!1,0)'
-LENGTHS = PLAIN | TRIPLETS
 
 
 def _length(ticks):

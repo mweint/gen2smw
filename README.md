@@ -31,6 +31,7 @@ I've only tried it on ToeJam & Earl so far, so expect some surprises with other 
 | 2 | `beat.py` | Finds the tempo and puts the notes on the beat |
 | 3 | `instruments/` | Records each Genesis instrument and makes a SNES sample of it |
 | 4 | `channels.py` | Gives every note a SNES channel |
+| | `bars.py` | Finds the bars that are the same music, so that steps 5 to 7 play each of their notes one way |
 | 5 | `lengths.py` | Chooses how long each note is written |
 | 6 | `volume.py` | Sets each note's volume, fades and tremolo |
 | 7 | `pitch.py` | Sets each note's slides and vibrato |
