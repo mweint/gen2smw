@@ -153,12 +153,17 @@ def _lasts(part):
     return max(part.held, min(end * STEP, len(part.audio) / SNES_RATE))
 
 
-def _release(notes, lasts):
+def _release(notes, lasts, made):
     """An FM operator's release falls by as many dB each second, as the chip's exponential decrease does.
 
     A ring that is held on instead stays at one level until it should be RELEASED dB down. That isn't heard while it's more
     than LEVEL off for no longer than the WINDOW in which changes of volume are followed.
     """
+    again = [n for n in notes if n.since]
+    if again:  # the sound goes on quietly until the chip strikes it again, so fade until then from where the envelope is
+        gap = np.median([len(n.audio) / SNES_RATE - n.held for n in again])
+        level = 2047 * made.envelope(np.median([n.held for n in again]))
+        return int(np.flatnonzero(sample.PERIODS >= gap * SNES_RATE / np.sum(sample.ENVELOPE < level))[-1])
     rings = [lasts[n] - n.held for n in notes]
     whole = [ring for n, ring in zip(notes, rings) if ring > 0 and n.held + ring < len(n.audio) / SNES_RATE - STEP]
     if not whole or np.median(whole) * (1 - sample.LEVEL / RELEASED) <= WINDOW:
@@ -275,6 +280,6 @@ def record(song: Song) -> Bank:
                         made = _fm(notes, hz, previous, lasts)
             tuning = tune(made.rate, hz, [p for n in notes for _, p in n.pitches], drum)
             numbers.update(dict.fromkeys(notes, len(instruments)))
-            release = 0 if drum or made.loop is None else _release(notes, lasts)
+            release = 0 if drum or made.loop is None else _release(notes, lasts, made)
             instruments.append(Instrument(made, tuning, release))
     return Bank(instruments, numbers, lasts)

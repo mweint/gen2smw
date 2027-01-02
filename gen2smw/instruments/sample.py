@@ -96,6 +96,9 @@ class Sample:
     def adsr(self):
         return 0x8F | DECAY[self.shape] << 4, LEVELS[self.shape] << 5 | self.sustain
 
+    def envelope(self, time):
+        return _held(time, self.shape, self.sustain)
+
     def play(self, positions):
         """The S-DSP's interpolation and envelope before the volume registers."""
         end = len(self.wave)
@@ -105,7 +108,7 @@ class Sample:
             positions = np.where(positions >= end, self.loop + (positions - end) % (end - self.loop), positions)
         padded = np.r_[0, self.wave, following]
         audio = interpolation.play(padded, np.minimum(positions, end + 1))
-        return audio * _held(np.arange(len(audio)) / SNES_RATE, self.shape, self.sustain)
+        return audio * self.envelope(np.arange(len(audio)) / SNES_RATE)
 
 
 def _rate(wave, top):
