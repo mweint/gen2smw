@@ -23,7 +23,10 @@ LENGTHS = PLAIN | TRIPLETS
 # Seconds: the shortest length that was tested, by how much it has to differ for a listener to notice, and how that grows
 # with the length (Bergeson, Schneider & Hamstra 2001, Canadian Acoustics).
 SHORTEST, NOTICED, GROWTH = .020, .012, .74
-OFF = .031  # seconds, the most that the sound check lets a length be off
+# Seconds: the driver lets go of a note at the start of a tick, but starts one only after it has read the next commands. That's the
+# median of 2,150 notes in 4 songs, measured at the chip on 2027-01-02, and nine tenths of them are within VARIES of it.
+LATE, VARIES = .005, .003
+OFF = .031 - VARIES  # seconds, the most that the sound check lets a length be off
 
 
 def sounding(ticks, gate):
@@ -65,7 +68,7 @@ def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Wri
             if item.release:
                 sounds = min(sounds, play.part.held)
             limit = after - play.start
-            wanted = min(limit, beat.duration(play.start, sounds))
+            wanted = min(limit, beat.duration(play.start, sounds + LATE))
             off = min(OFF, NOTICED * (max(sounds, SHORTEST) / SHORTEST) ** GROWTH)
             close = beat.duration(play.start, off)
             # Once a sample without a loop has run out, it doesn't matter when it's let go of.

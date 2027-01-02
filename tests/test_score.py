@@ -291,7 +291,7 @@ def test_a_brief_note_stays_brief(song, bank):
     timing = beat.Beat(.0088, {}, 192, None, frame)
     line = [channels.Play(part, 0, 0), channels.Play(song.parts[1], 24, 0)]
     first, _ = lengths.lengths([line], timing, replace(bank, lasts=dict.fromkeys(song.parts, .02)))[0]
-    assert abs(first.sounds * timing.tick - .02) <= lengths.NOTICED  # an eighth can't be let go of as soon as that
+    assert abs(first.sounds * timing.tick - lengths.LATE - .02) <= lengths.NOTICED  # an eighth can't be let go of as soon as that
 
 
 def test_adjacent_pitch_changes():
