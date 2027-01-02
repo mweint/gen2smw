@@ -9,7 +9,7 @@ progress = logging.getLogger(__name__)
 
 
 def listening(seconds):
-    """The emulator plays one voice from start to end."""
+    """The emulator plays the song from start to end."""
     return 0.06 * seconds
 
 

@@ -35,6 +35,7 @@ def renders(monkeypatch):
         return np.column_stack([wave, wave])
 
     monkeypatch.setattr(emulator, 'render', render)
+    monkeypatch.setattr(emulator, 'voices', lambda log, numbers: dict.fromkeys(numbers, render(log)[:, 0]))
     return calls
 
 

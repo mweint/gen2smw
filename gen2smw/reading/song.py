@@ -6,8 +6,7 @@ import numpy as np
 
 from gen2smw import emulator, progress
 from . import drums, fm, square, sn76489 as sn, ym2612 as ym
-from .vgm import Command, Log, RATE, SAMPLE, SQUARE, UNHEARD
-from .ym2612 import Speakers
+from .vgm import Command, Log, RATE, UNHEARD
 
 Sound = fm.Note | drums.Hit
 
@@ -40,30 +39,6 @@ class Song:
     drums: tuple[drums.Drum, ...]
     frame: int
     loop: range | None  # log steps from the first sound
-
-
-def _voice(log, number):
-    """Keep the voice's envelopes and DAC timing. Measure one speaker at full strength."""
-    def selected():
-        for c in log.commands:
-            if number in sn.VOICES:
-                if c.port == SQUARE and (sn.voice_and_kind(c.register)[0] == number or
-                        number == sn.NOISE_VOICE and c.register == sn.register_of(sn.THIRD_SQUARE, sn.PITCH)):
-                    yield c
-                continue
-            if c.port == SQUARE:
-                continue
-            if c.port == SAMPLE or c.port == 0 and c.register in (ym.DAC, ym.DAC_ON):
-                if number == ym.DRUM_VOICE:
-                    yield c
-            elif c.port == 0 and c.register == ym.KEY:
-                if fm.key_voice(c.value) == number:
-                    yield c
-            elif ym.PANNING <= c.register < ym.PANNING + 3:
-                yield c._replace(value=c.value | Speakers.BOTH)
-            else:
-                yield c
-    return emulator.render(Log(tuple(selected()), log.length, speed=log.speed)).mean(axis=1).astype('f')
 
 
 def _samples(samples, length):
@@ -110,18 +85,17 @@ def read_song(log: Log) -> Song:
         if isinstance(s, fm.Note) and isinstance(s.patch, ym.Patch):
             longest[s.patch] = max(longest.get(s.patch, 0), (s.end - s.start) / RATE)
     making = sum(map(progress.making, longest.values()))
-    for i, number in enumerate(numbers):
-        left = (len(numbers) - i) * progress.listening(log.length / RATE) + making
-        progress.report(left, "Listening to channel %d of %d", i + 1, len(numbers))
+    progress.report(progress.listening(log.length / RATE) + making, "Listening to the channels")
+    waves = emulator.voices(log, numbers)
+    for number in numbers:
         voice = [s for s in sounds if s.voice == number]
         # Two starts for the same voice on one game beat are sequenced a frame apart.
         # Only the last gets past the attack.
         voice = [s for s, after in zip(voice, [*voice[1:], None])
                  if after is None or after.start - s.start > log.frame + UNHEARD]
-        audio = _voice(log, number) if any(isinstance(s, fm.Note) or number == ym.DRUM_VOICE for s in voice) else None
         samples = _samples(kit.square, log.length) if kit.square.voices[:1] == (number,) else None
         for s, end in zip(voice, [*(n.start for n in voice[1:]), log.length]):
             first, last = (round(t * emulator.SNES_RATE / RATE) for t in (s.start, end))
-            wave = samples if isinstance(s, drums.Hit) and number in sn.VOICES else audio
+            wave = samples if isinstance(s, drums.Hit) and number in sn.VOICES else waves[number]
             parts.append(Part(s, s.start - origin, wave[first:last]))
     return Song(sorted(parts, key=lambda p: p.start), kit.drums, log.frame, loop)

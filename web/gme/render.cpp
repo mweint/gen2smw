@@ -1,5 +1,5 @@
-// The one function the page needs from libgme: play a VGM file to stereo 16-bit samples.
-// build.sh turns this and libgme into gme.wasm.
+// Plays a VGM file to stereo 16-bit samples.
+// build.sh turns this, voices.cpp and libgme into gme.wasm.
 #include "gme.h"
 
 extern "C" int render(const void* file, long size, int rate, int count, short* out) {

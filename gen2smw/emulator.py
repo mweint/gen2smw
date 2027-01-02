@@ -19,9 +19,21 @@ def render(log: Log) -> np.ndarray:
     import gme
     from pyodide.ffi import to_js
 
-    stereo = np.asarray(gme.render(to_js(vgm_file(log)), vgm.RATE, log.length).to_py(), float).reshape(-1, 2)
+    return _resampled(gme.render(to_js(vgm_file(log)), vgm.RATE, log.length), 2)
+
+
+def voices(log: Log, numbers: list[int]) -> dict[int, np.ndarray]:
+    """Play a log once and get these voices on their own, in mono and as loud as if they were always in both speakers."""
+    import gme
+    from pyodide.ffi import to_js
+
+    played = gme.voices(to_js(vgm.write(log)), vgm.RATE, log.length, to_js(numbers))
+    return {number: _resampled(samples, 1)[:, 0].astype(np.float32) for number, samples in zip(numbers, played)}
+
+
+def _resampled(samples, channels):
     scale = 2 ** 0.5 / 32768  # as loud as ffmpeg makes a mono mix
-    return ss.resample_poly(stereo * scale, UP, DOWN, window=RESAMPLING)
+    return ss.resample_poly(np.asarray(samples.to_py(), float).reshape(-1, channels) * scale, UP, DOWN, window=RESAMPLING)
 
 
 def vgm_file(log: Log) -> bytes:
