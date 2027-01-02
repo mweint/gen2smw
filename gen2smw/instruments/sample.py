@@ -56,11 +56,16 @@ def _envelopes(steps):
 def _envelope(envelopes, relative, floor, stored_time, stored_db):
     """Fit the held fade without sacrificing the attack to sample normalization."""
     model = envelopes - envelopes[:, :1]
+    missing = relative - model
+    error = np.mean((relative - np.maximum(model, floor)) ** 2, axis=1)
+    closest = np.argsort(error)  # the chip fades as much as it can by itself
     for written in (False, True):
-        # Volume can write the remaining downward fade, but cannot revive silence.
-        played = model + np.minimum.accumulate(np.minimum(relative - model, 0), axis=1) if written else model
-        error = np.mean((relative - np.maximum(played, floor)) ** 2, axis=1)
-        for best in np.argsort(error)[:np.count_nonzero(error <= LEVEL ** 2)]:
+        played = model
+        if written:
+            # Volume commands follow the game both ways, up to the volume that the loudest moment needs. They can't revive silence.
+            played = model + np.minimum(missing, missing[:, [relative.argmax()]])
+            error = np.mean((relative - np.maximum(played, floor)) ** 2, axis=1)
+        for best in closest[error[closest] <= LEVEL ** 2]:
             shape, rate = int(SHAPES[best]), int(RATES[best])
             inverse = stored_db - 20 * np.log10(_held(stored_time, shape, rate))
             if np.max(inverse) <= LEVEL:
@@ -127,14 +132,14 @@ def _period(power, hz, repeating, wobble, wave):
             # Warren et al. (2001), https://doi.org/10.3758/BF03200511 , reports
             # motorboating at 50-250 ms, slower whooshing at 250-1000 ms.
             period = max(period, 0.5)
-    if wobble and len(power) * STEP >= 2 * wobble:  # two turns distinguish it from a swell
-        return max(period, max(1, round(wobble * hz / 2)) * 2 / hz)
-    if repeating:
+    if repeating:  # first, because a loop of another length cuts the envelope off, and that's heard more than a vibrato
         peaks, _ = signal.find_peaks(10 * np.log10(power), prominence=LEVEL)
         if len(peaks) >= 2:
             # Estimate the turn across all cycles, retaining sub-frame timing.
             turn = np.polyfit(np.arange(len(peaks)), peaks, 1)[0] * STEP
             return max(period, turn)
+    if wobble and len(power) * STEP >= 2 * wobble:  # two turns distinguish it from a swell
+        return max(period, max(1, round(wobble * hz / 2)) * 2 / hz)
     return period
 
 
