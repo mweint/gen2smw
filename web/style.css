@@ -2,10 +2,10 @@
 body { margin: 0 auto; max-width: 36rem; padding: 12vh 1.25rem 2rem; font: 1.05rem/1.5 system-ui, sans-serif; }
 h1 { margin: 0; font-size: 1.6rem; }
 p { margin: .4rem 0 1.5rem; }
-label { display: grid; place-items: center; min-height: 13rem; padding: 1rem; border: 2px dashed var(--line);
+#drop { display: grid; place-items: center; min-height: 13rem; padding: 1rem; border: 2px dashed var(--line);
         border-radius: .75rem; text-align: center; cursor: pointer; }
-label:hover, label.over, label:focus-within { border-color: var(--accent); color: var(--accent); }
-label.busy { opacity: .5; cursor: default; }
+#drop:hover, #drop.over, #drop:focus-within { border-color: var(--accent); color: var(--accent); }
+#drop.busy { opacity: .5; cursor: default; }
 #file { position: absolute; opacity: 0; pointer-events: none; }
 #status { min-height: 3rem; margin-top: 1rem; overflow-wrap: anywhere; }
 progress { width: 100%; accent-color: var(--accent); }
@@ -17,6 +17,8 @@ button { font: inherit; font-size: .95rem; border: 1px solid var(--line); border
 button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: Canvas; }
 button:disabled { opacity: .5; cursor: default; }
 #play { min-width: 4.5rem; }
-#position { flex: 1; min-width: 5rem; accent-color: var(--accent); }
+#position { flex: 1; min-width: 5rem; }
+#player input { accent-color: var(--accent); }
+#player label { display: flex; align-items: center; gap: .5rem; }
 #time { font-size: .95rem; }
 #time, #left { font-variant-numeric: tabular-nums; }

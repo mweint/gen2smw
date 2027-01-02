@@ -3,7 +3,8 @@ const play = document.getElementById("play");
 const versions = player.querySelectorAll("[aria-pressed]");
 const position = document.getElementById("position");
 const time = document.getElementById("time");
-let audio, buffers, source, started, frame;
+const volume = document.getElementById("volume");
+let audio, output, buffers, source, started, frame;
 let version = 0;
 
 function clock(seconds) {
@@ -32,11 +33,16 @@ function pause() {
 // Each version uses the same clock and duration. Replace just the playing sound.
 function start(seconds) {
   pause();
-  audio ??= new AudioContext();
+  if (!audio) {
+    audio = new AudioContext();
+    output = audio.createGain();
+    output.connect(audio.destination);
+    setVolume();
+  }
   audio.resume();
   source = audio.createBufferSource();
   source.buffer = buffers[version];
-  source.connect(audio.destination);
+  source.connect(output);
   source.onended = () => {
     pause();
     seek(0);
@@ -47,6 +53,11 @@ function start(seconds) {
   update();
 }
 
+// Half of the slider sounds about half as loud.
+function setVolume() {
+  if (audio) output.gain.value = volume.valueAsNumber ** 2;
+}
+
 function select(index) {
   versions[version].setAttribute("aria-pressed", "false");
   version = index;
@@ -55,6 +66,7 @@ function select(index) {
 }
 
 versions.forEach((button, index) => button.onclick = () => select(index));
+volume.oninput = setVolume;
 play.onclick = () => source ? pause() : start(position.valueAsNumber);
 position.oninput = () => source ? start(position.valueAsNumber) : seek(position.valueAsNumber);
 

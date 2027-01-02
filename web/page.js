@@ -62,19 +62,24 @@ function address(content, type) {
   return made.at(-1);
 }
 
-function download(zip, notes) {
-  const link = document.createElement("a");
-  link.href = address(zip, "application/zip");
-  link.download = link.textContent = `${name}.zip`;
+function button(text, act) {
+  const made = document.createElement("button");
+  made.textContent = text;
+  made.onclick = act;
+  return made;
+}
+
+function offer(zip, notes) {
+  const file = document.createElement("a");
+  file.href = address(zip, "application/zip");
+  file.download = `${name}.zip`;
+  const save = button("Download the song", () => file.click());
   preview.textContent = "";
   step.textContent = "Preparing the audio";
-  const transcription = document.createElement("button");
   const page = address(notes, "text/plain;charset=utf-8");
-  transcription.textContent = "Raw transcription";
+  const transcription = button("Raw transcription", () => open(page));
   transcription.title = "Every note as it was read from the Genesis song";
-  transcription.onclick = () => open(page);
-  status.replaceChildren("Done: ", link, " ", transcription, preview);
-  link.click();
+  status.replaceChildren(`${name} is done. `, save, " ", transcription, preview);
 }
 
 worker.onmessage = ({ data: { doing, left, zip, notes, error, previewError, tracks, rate } }) => {
@@ -83,7 +88,7 @@ worker.onmessage = ({ data: { doing, left, zip, notes, error, previewError, trac
     return;
   }
   if (zip) {
-    download(zip, notes);
+    offer(zip, notes);
     return;
   }
   setBusy(false);

@@ -5,10 +5,10 @@ Turn a Sega Genesis song into a song for Super Mario World.
 **Use it here: https://mweint.github.io/gen2smw/**
 
 1. Drop in a `.vgm` or `.vgz` file.
-2. Wait a minute or two. You get a zip with an AddmusicK song (`.txt`) and a folder of samples (`.brr`).
+2. Wait a minute or two, then press Download the song. You get a zip with an AddmusicK song (`.txt`) and a folder of samples (`.brr`).
 3. Put the `.txt` in AddmusicK's `music` folder and the samples folder in `samples`.
 
-The Raw transcription button next to the zip lists every note as it was read from the Genesis song.
+The Raw transcription button next to it lists every note as it was read from the Genesis song.
 
 Everything runs in your browser. Your song isn't uploaded anywhere.
 
