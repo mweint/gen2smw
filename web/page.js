@@ -10,13 +10,14 @@ const timeLeft = document.getElementById("left");
 const preview = document.createElement("span");
 const worker = new Worker("web/worker.js", { type: "module" });
 let timer, began, work, ends; // of the converter's work: when it started, how much there was, and when it should be done
+let made = []; // addresses of the files from the last song
 let name = ""; // of the song that is being converted, without its extension
 
 async function convert(file) {
   if (!file || input.disabled) return;
   hidePlayer();
-  const previous = status.querySelector("a");
-  if (previous) URL.revokeObjectURL(previous.href);
+  made.forEach(URL.revokeObjectURL);
+  made = [];
   name = file.name.replace(/\.(vgm|vgz)$/i, "");
   setBusy(true);
   status.textContent = `Converting ${file.name}`;
@@ -56,23 +57,33 @@ function showTimeLeft() {
     : seconds > 10 ? `About ${Math.ceil(seconds / 10) * 10} seconds left` : "A few seconds left";
 }
 
-function download(zip) {
+function address(content, type) {
+  made.push(URL.createObjectURL(new Blob([content], { type })));
+  return made.at(-1);
+}
+
+function download(zip, notes) {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
+  link.href = address(zip, "application/zip");
   link.download = link.textContent = `${name}.zip`;
   preview.textContent = "";
   step.textContent = "Preparing the audio";
-  status.replaceChildren("Done: ", link, preview);
+  const transcription = document.createElement("button");
+  const page = address(notes, "text/plain;charset=utf-8");
+  transcription.textContent = "Raw transcription";
+  transcription.title = "Every note as it was read from the Genesis song";
+  transcription.onclick = () => open(page);
+  status.replaceChildren("Done: ", link, " ", transcription, preview);
   link.click();
 }
 
-worker.onmessage = ({ data: { doing, left, zip, error, previewError, tracks, rate } }) => {
+worker.onmessage = ({ data: { doing, left, zip, notes, error, previewError, tracks, rate } }) => {
   if (doing) {
     showStep(doing, left);
     return;
   }
   if (zip) {
-    download(zip);
+    download(zip, notes);
     return;
   }
   setBusy(false);

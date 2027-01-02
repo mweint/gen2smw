@@ -3,7 +3,8 @@ from dataclasses import replace
 
 import numpy as np
 
-from gen2smw.instruments import record
+from gen2smw.emulator import SNES_RATE
+from gen2smw.instruments import record, sample
 
 SECONDS = np.arange(6400) / 32000
 
@@ -17,7 +18,15 @@ def test_recording_holds_nothing_that_would_fold_back(song):
     low, high = [_note(song.parts[0], hz, {1: 1}) for hz in (200, 1600)]
     assert record._top([low, high], 200) == 2000  # the high note plays it eight times as fast
     wave = np.sin(2 * np.pi * 1000 * SECONDS) + np.sin(2 * np.pi * 3000 * SECONDS)
-    np.testing.assert_allclose(record._limit(wave, 2000), np.sin(2 * np.pi * 1000 * SECONDS), atol=1e-9)
+    steady = slice(len(wave) // 4, -len(wave) // 4)  # away from the edges, where a sound is never this pure
+    np.testing.assert_allclose(record._limit(wave, 2000)[steady], np.sin(2 * np.pi * 1000 * SECONDS)[steady], atol=.01)
+
+
+def test_the_end_of_a_recording_does_not_leak_into_its_start():
+    time = np.arange(SNES_RATE // 2) / SNES_RATE
+    wave = np.sin(2 * np.pi * 1000 * time + 1) * (time > .1)  # starts late, and is cut off while it's loud
+    for made in (record._limit(wave, 2000), sample._resample(wave, 3200, 8000, 3200)):
+        assert abs(made[:len(made) // 20]).max() < .01
 
 
 def test_sound_is_divided_if_the_limit_makes_low_notes_dull(song):

@@ -1,4 +1,4 @@
-"""Make a note of what a listener hears as one: join notes that run into each other, and split one that strikes again."""
+"""Tell what a listener hears as one note: join notes that run into each other, and leave the chip's own swells to the volume."""
 
 from dataclasses import replace
 
@@ -51,37 +51,18 @@ def join(parts, seam, frame):
     return joined
 
 
-def split(parts, mix):
-    """The chip can take a held sound down and strike it again by itself (SSG-EG). Each time it comes back is a note.
+def steady(parts):
+    """The chip can swell a held sound over and over by itself (SSG-EG), while its tone goes its own way.
 
-    mix is the level of the whole song at each STEP. What is left of the sound between two strikes lasts until the next
-    one, unless the rest of the song covers it.
+    Then the swells are changes of volume, like the game's own, and the instrument is what sounds without them.
     """
+    swelling = set()
     for part in parts:
-        note, runs = part.source, []
-        if isinstance(note, fm.Note) and isinstance(note.patch, ym.Patch) and any(
-                note.patch.operators[i][-1] & ym.REPEATS for i in ym.CARRIERS[note.patch.algorithm]):
+        note = part.source
+        if isinstance(note, fm.Note) and isinstance(note.patch, ym.Patch) and note.patch.held != note.patch:
             level = levels(part.audio[:round(part.held * emulator.SNES_RATE)])
-            edges = np.flatnonzero(np.diff(np.r_[False, level > level.max() - GONE, False]))
-            over = level - np.resize(mix[round(note.start / RATE / STEP):], len(level))
-            for on, off in edges.reshape(-1, 2):
-                if runs and np.median(over[runs[-1][1]:on]) > -GONE:
-                    runs[-1][1] = on
-                runs.append([on, off])
-            runs = [(round(on * STEP * RATE), round(off * STEP * RATE)) for on, off in runs]
-        if len(runs) < 2 or min(np.diff([on for on, _ in runs])) < RHYTHM * RATE:
-            yield part
-            continue
-        starts = [0, *(on for on, _ in runs[1:])]
-        for start, after, (_, off) in zip(starts, [*starts[1:], None], runs):
-            begin, end = note.start + start, min(note.end, note.start + off)
-            first, last = (None if t is None else round(t * emulator.SNES_RATE / RATE) for t in (start, after))
-            yield replace(part, start=part.start + start, audio=part.audio[first:last], source=replace(
-                note, start=begin, end=end, since=note.since + start, **{name: _during(getattr(note, name), begin, end)
-                                               for name in ('pitches', 'volumes', 'sides')}))
-
-
-def _during(path, start, end):
-    """What a path of (time, value) does from start to end."""
-    before = [value for time, value in path if time <= start]
-    return ((start, before[-1]), *((time, value) for time, value in path if start < time < end))
+            loud = np.flatnonzero(np.diff(np.r_[0, level > level.max() - GONE]) > 0)
+            if len(loud) > 1 and min(np.diff(loud)) * STEP >= RHYTHM:
+                swelling.add(note.patch)
+    return [replace(part, source=replace(part.source, patch=part.source.patch.held))
+            if getattr(part.source, 'patch', None) in swelling else part for part in parts]

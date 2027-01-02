@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from gen2smw import emulator, progress
-from gen2smw.instruments.power import levels
 from . import drums, fm, slurs, square, sn76489 as sn, ym2612 as ym
 from .vgm import Command, Log, RATE, UNHEARD
 
@@ -93,7 +92,6 @@ def read_song(log: Log) -> Song:
     making = sum(map(progress.making, longest.values()))
     progress.report(progress.listening(log.length / RATE) + making, "Listening to the channels")
     waves = emulator.voices(log, numbers)
-    mix = levels(sum(waves.values()))
     for number in numbers:
         voice = [s for s in sounds if s.voice == number]
         # Two starts for the same voice on one game beat are sequenced a frame apart.
@@ -106,5 +104,5 @@ def read_song(log: Log) -> Song:
             first, last = (round(t * emulator.SNES_RATE / RATE) for t in (s.start, end))
             wave = samples if isinstance(s, drums.Hit) and number in sn.VOICES else waves[number]
             notes.append(Part(s, s.start - origin, wave[first:last]))
-        parts += slurs.split(slurs.join(notes, loop.start if loop else None, log.frame), mix)
-    return Song(sorted(parts, key=lambda p: p.start), kit.drums, log.frame, loop)
+        parts += slurs.join(notes, loop.start if loop else None, log.frame)
+    return Song(sorted(slurs.steady(parts), key=lambda p: p.start), kit.drums, log.frame, loop)

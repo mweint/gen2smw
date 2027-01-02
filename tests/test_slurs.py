@@ -3,16 +3,13 @@
 from dataclasses import replace
 
 import numpy as np
-import pytest
 
 from gen2smw import emulator
 from gen2smw.instruments import record
-from gen2smw.instruments.power import levels
 from gen2smw.reading import fm, slurs, ym2612 as ym
 from gen2smw.reading.song import Part
 from gen2smw.reading.vgm import RATE
 
-LOUD = np.zeros(100)  # the level of a song that covers what's left between strikes
 PATCH = ym.Patch(7, 0, 0, 0, ((0,) * len(ym.OPERATOR_REGISTERS),) * 4)
 
 
@@ -49,29 +46,18 @@ def test_an_instrument_is_not_recorded_from_a_swallowed_note():
     assert swallowed not in record._struck([*notes[:2], notes[3]]) and len(record._struck([*notes[:2], swallowed, notes[3]])) == 3
 
 
-def test_a_sound_that_the_chip_strikes_again_is_a_note_each_time():
+def test_the_chips_own_swells_are_left_to_the_volume():
+    repeating = (0, 0, 31, 7, 14, 79, 10)
+    patch = replace(PATCH, algorithm=4, operators=(repeating,) * 4)
     part = _part(0, 220.0)
     time = np.arange(len(part.audio)) / emulator.SNES_RATE
-    pulsing = replace(part, audio=part.audio * ((time < .08) | (time >= .15)))
-    assert list(slurs.split([pulsing], LOUD)) == [pulsing]  # the game's own tremolo or a short break isn't the chip's
-    patch = replace(PATCH, operators=((0,) * (len(ym.OPERATOR_REGISTERS) - 1) + (ym.REPEATS,),) * 4)
-    note = replace(pulsing, source=replace(part.source, patch=patch, pitches=((0, 220.0), (RATE // 5, 262.0))))
-    flutter = replace(note, audio=part.audio * (time % .06 < .03))
-    assert list(slurs.split([flutter], LOUD)) == [flutter]
-    first, second = slurs.split([note], LOUD)
-    assert (first.start, second.start) == (0, pytest.approx(.15 * RATE, abs=RATE // 100))
-    assert first.held == pytest.approx(.08, abs=.011) and second.held == pytest.approx(.1, abs=.011)
-    assert first.source.since == 0 and second.source.since == second.source.start
-    assert len(first.audio) + len(second.audio) == len(note.audio)
-    assert second.pitches == ((second.source.start, 220.0), (RATE // 5, 262.0))
 
+    def steady(loud):
+        note = replace(part, audio=part.audio * loud, source=replace(part.source, patch=patch))
+        return slurs.steady([note])[0].source.patch
 
-def test_what_is_left_between_strikes_lasts_until_the_next_one_if_it_is_heard():
-    part = _part(0, 220.0)
-    time = np.arange(len(part.audio)) / emulator.SNES_RATE
-    quiet = replace(part, audio=part.audio * np.where((time < .08) | (time >= .15), 1, .03),
-                    source=replace(part.source, patch=replace(PATCH, operators=((0,) * (len(ym.OPERATOR_REGISTERS) - 1) + (ym.REPEATS,),) * 4)))
-    assert next(slurs.split([quiet], LOUD)).held == pytest.approx(.08, abs=.011)
-    alone = levels(quiet.audio)
-    first, second = slurs.split([quiet], alone)
-    assert first.source.end == second.source.start
+    held = steady((time < .08) | (time >= .15))
+    assert held.operators[0] == held.operators[2] == repeating  # these move the tone
+    assert held.operators[1] == held.operators[3] == (0, 0, 31, 0, 0, 15, 0)
+    assert steady(time % .06 < .03) == patch  # a flutter is part of the sound
+    assert steady(1) == patch

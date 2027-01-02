@@ -12,6 +12,8 @@ from .power import GONE, STEP, band_power, levels
 
 TONE, LEVEL = 5.3, 3  # dB, audible differences in colour and level
 LOUDNESS = 0.3  # the power of a band's energy that a listener hears as its loudness (Stevens 1957, Psychol. Rev. 64, 153)
+MIX = 2.7  # dB in any audible band of the whole note, since the loop colours every note
+MOVING = 7.7  # dB that the tone may be off at a usual moment of a held note, as in the median of 15 handmade ports
 NOTICED = 1  # dB, the smallest change in level that's heard (Jesteadt et al. 1977, J. Acoust. Soc. Am. 61, 169)
 
 TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordings
@@ -115,7 +117,37 @@ def _rate(wave, top):
     return RATE_RATIO * min(top, max(MIN_TOP, edge))
 
 
-def _period(power, hz, repeating, wobble, wave):
+def colours(bands):
+    """How much each band adds to the loudness of every moment, however loud that is."""
+    share = bands / bands.sum(axis=0)
+    return np.where(share > share.max(axis=0) * 10 ** (-GONE / 10), share, 0) ** LOUDNESS
+
+
+def apart(there, here, heard):
+    """How far these colours are from each other while the sound is heard, as if every band were off by this many dB."""
+    off = abs(here - there).sum(axis=0) / there.sum(axis=0)
+    return 10 * np.log10(1 + off[heard].mean()) / LOUDNESS
+
+
+def turn(bands):
+    """After how many seconds a sound that moves comes back to the same tone and level, or None if it doesn't."""
+    loud = bands ** LOUDNESS
+    size = loud.shape[1]
+    off = np.array([abs(loud[:, lag:] - loud[:, :size - lag]).sum() / loud[:, lag:].sum() for lag in range(1, size // 2 + 1)])
+    # It has moved away once it's as far off as ever, on average. What comes closest after that is a turn.
+    away = np.flatnonzero(off > off.mean()) if len(off) else ()
+    if not len(away) or off.max() <= 10 ** (LOUDNESS * LEVEL / 10) - 1:
+        return None
+    back, _ = signal.find_peaks(-off[away[0]:], prominence=(off.max() - off.min()) / 2)
+    if not len(back):
+        return None
+    first = back[0] + away[0] + 1
+    # Later turns tell the time of one more exactly.
+    last = first * round((back[-1] + away[0] + 1) / first)
+    return (back[-1] + away[0] + 1) / (last / first) * STEP
+
+
+def _period(bands, hz, repeating, wobble, wave):
     """Two cycles include half-frequency operators. SSG-EG and the chip's tremolo can repeat a longer envelope."""
     period = 2 / hz
     lag = period * SNES_RATE
@@ -134,12 +166,10 @@ def _period(power, hz, repeating, wobble, wave):
             # motorboating at 50-250 ms, slower whooshing at 250-1000 ms.
             period = max(period, 0.5)
     if repeating:  # first, because a loop of another length cuts the envelope off, and that's heard more than a vibrato
-        peaks, _ = signal.find_peaks(10 * np.log10(power), prominence=LEVEL)
-        if len(peaks) >= 2:
-            # Estimate the turn across all cycles, retaining sub-frame timing.
-            turn = np.polyfit(np.arange(len(peaks)), peaks, 1)[0] * STEP
-            return max(period, turn)
-    if wobble and len(power) * STEP >= 2 * wobble:  # two turns distinguish it from a swell
+        repeated = turn(bands)
+        if repeated:
+            return max(period, repeated)
+    if wobble and bands.shape[1] * STEP >= 2 * wobble:  # two turns distinguish it from a swell
         return max(period, max(1, round(wobble * hz / 2)) * 2 / hz)
     return period
 
@@ -153,7 +183,7 @@ def _loop(wave, hz, rate, seconds, repeating, wobble, audible):
     power = 10 ** (levels(wave)[:round(seconds / STEP)] / 10)
     bands = band_power(wave, len(power))
     first = max(round(0.05 / STEP), math.ceil(2 / hz / STEP))
-    period = _period(power, hz, repeating, wobble, wave[round(first * STEP * SNES_RATE):])
+    period = _period(bands, hz, repeating, wobble, wave[round(first * STEP * SNES_RATE):])
     length = brr.BLOCK * math.ceil(period * rate / brr.BLOCK)
     rate = length / period
     width = max(1, round(period / STEP))
@@ -165,7 +195,7 @@ def _loop(wave, hz, rate, seconds, repeating, wobble, audible):
     total = energy.sum(axis=1)
     kept = total > total.sum() * 10 ** (-GONE / 10)
     colour = energy / energy.sum(axis=0)
-    loud = np.where(colour > colour.max(axis=0) * 10 ** (-GONE / 10), colour, 0) ** LOUDNESS
+    loud = colours(energy)
     heard = power[:last] >= floor
     time = np.arange(len(wave)) / SNES_RATE
     with np.errstate(divide='ignore'):
@@ -174,22 +204,25 @@ def _loop(wave, hz, rate, seconds, repeating, wobble, audible):
     if audible > last * STEP + 0.05:
         # A lower note fades more slowly than the recording. No volume command brings back what the chip has faded out.
         envelopes[_held(audible, SHAPES, RATES) < 10 ** (-GONE / 20)] = np.nan
-    offs = {}
+    offs, whole = {}, {}
     for i in range(first, last - width):
         end = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK + length
         if end / rate >= seconds or end // brr.BLOCK * brr.BLOCK_BYTES > brr.MEMORY:
             break
-        turn = i + (np.arange(last - i) * STEP % period / STEP).astype(int)
+        moments = i + (np.arange(last - i) * STEP % period / STEP).astype(int)
         # The whole note, where its loudest moments count most.
-        played = energy[:, :i].sum(axis=1) + colour[:, turn] @ energy[:, i:].sum(axis=0)
-        if abs(10 * np.log10(played[kept] / total[kept])).max() <= TONE:
-            # Each moment by itself, as if every band were off by this many dB. The whole note alone lets a loop pass that
-            # starts while the sound is still bright, because the bright attack is the loudest part.
-            off = abs(loud[:, turn] - loud[:, i:]).sum(axis=0) / loud[:, i:].sum(axis=0)
-            offs[i] = 10 * np.log10(1 + off[heard[i:]].mean()) / LOUDNESS
-    # A sound that never settles gets the earliest loop that isn't heard to be further off than the closest one.
-    limit = max(TONE, min(offs.values(), default=0) + NOTICED)
-    for i in (i for i in offs if offs[i] <= limit):
+        played = energy[:, :i].sum(axis=1) + colour[:, moments] @ energy[:, i:].sum(axis=0)
+        error = abs(10 * np.log10(played[kept] / total[kept])).max()
+        if error <= TONE:
+            # Each moment by itself. The whole note alone lets a loop pass that starts while the sound is still bright,
+            # because the bright attack is the loudest part.
+            offs[i], whole[i] = apart(loud[:, i:], loud[:, moments], heard[i:]), error
+    # The earliest loop that isn't heard to be further off than it may be, or than the closest one if the sound never settles.
+    limit = max(MOVING, min(offs.values(), default=0)) + NOTICED
+    best, choice = np.inf, None
+    for i in offs:
+        if offs[i] > limit or whole[i] >= best:
+            continue
         start = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK
         times = np.arange(stop - i)
         target = power[i:stop]
@@ -205,19 +238,25 @@ def _loop(wave, hz, rate, seconds, repeating, wobble, audible):
                              np.minimum(time[:end], start / rate),
                              db[:end] - slope * np.maximum(time[:end] - start / rate, 0))
         if envelope:
-            return rate, start, length, *envelope, slope
-    return None
+            best, choice = whole[i], (rate, start, length, *envelope, slope)
+            if best <= MIX + NOTICED:
+                break
+    return choice
 
 
-def _resample(wave, count, rate):
-    """Band-limit before resampling, accounting for the S-DSP interpolation kernel."""
+def _resample(wave, count, rate, spare=0):
+    """Band-limit before resampling, accounting for the S-DSP interpolation kernel.
+
+    Without spare silence after it, the end runs into the start, as in a period.
+    """
     fine = 8  # sub-samples for interpolation at non-integer rates
     audio = signal.resample_poly(wave[:math.ceil(count * SNES_RATE / rate) + SNES_RATE // 10], fine, 1)
     if rate < SNES_RATE:
         filt = signal.butter(10, KNEE * rate, fs=fine * SNES_RATE, output='sos')
         audio = signal.sosfiltfilt(filt, audio)
     audio = np.interp(np.arange(count, dtype=float) * fine * SNES_RATE / rate, np.arange(len(audio)), audio)
-    return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)
+    size = count + spare
+    return np.fft.irfft(np.fft.rfft(audio, size) / interpolation.dulled(np.fft.rfftfreq(size)), size)[:count]
 
 
 def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None, audible=0):
@@ -230,11 +269,11 @@ def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None, 
         seconds = min(seconds + ring, len(wave) / SNES_RATE)
         wave = wave[:round(seconds * SNES_RATE)]
         count = brr.BLOCK * max(1, math.ceil(seconds * rate / brr.BLOCK))
-        samples = _resample(wave, count, rate) * np.minimum(1, (count - np.arange(count)) / (FADE * rate))
+        samples = _resample(wave, count, rate, count) * np.minimum(1, (count - np.arange(count)) / (FADE * rate))
     else:
         rate, start, length, shape, sustain, slope = loop
         end = start + length
-        samples = _resample(held, end + length, rate)[:end]
+        samples = _resample(held, end + length, rate, end)[:end]
         time = np.arange(len(samples)) / rate
         samples /= (_held(np.minimum(time, start / rate), shape, sustain)
                     * 10 ** (slope * np.maximum(time - start / rate, 0) / 20))

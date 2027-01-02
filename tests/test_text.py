@@ -10,7 +10,7 @@ from gen2smw.reading import vgm
 def test_browser_zip_and_repeated_use(log, renders):
     upload = SimpleNamespace(to_bytes=lambda: vgm.write(log))
     for _ in range(2):
-        with zipfile.ZipFile(io.BytesIO(convert.convert(upload, "test"))) as archive:
+        with zipfile.ZipFile(io.BytesIO(convert.convert(upload, "test")[0])) as archive:
             assert len(archive.namelist()) == 2
             words = archive.read("test.txt").decode()
             assert '#path "test"' in words and '?' in words and 'y20' in words

@@ -1,5 +1,5 @@
 {
-  ".": ["convert", "progress", "emulator", "beat", "channels", "lengths", "volume", "pitch", "text"],
+  ".": ["convert", "progress", "emulator", "beat", "channels", "lengths", "volume", "pitch", "text", "transcript"],
   "reading": ["sn76489", "ym2612", "packed", "streams", "vgm", "fm", "mending", "speeds", "written", "square_samples", "drums", "square", "slurs", "song"],
   "instruments": ["brr", "interpolation", "power", "sample", "tuning", "record"]
 }

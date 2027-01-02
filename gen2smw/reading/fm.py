@@ -19,7 +19,6 @@ class Note:
     volumes: tuple[tuple[int, int], ...]  # log time and carrier attenuation
     sides: tuple[tuple[int, Speakers], ...]
     lfo: int
-    since: int = 0  # log time since the key-on, for a sound that the chip strikes again by itself
 
 
 def key_voice(value: int) -> int:

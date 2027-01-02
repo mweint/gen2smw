@@ -28,3 +28,21 @@ def test_the_loop_is_a_turn_of_the_envelope_rather_than_of_the_vibrato():
 def test_the_chip_fades_by_itself_where_it_can():
     made = sample.make(_tone(-8 * np.arange(4 * SNES_RATE) / SNES_RATE), 4, hz=100)
     assert made.loop is not None and made.sustain > 0
+
+
+def _bright(time, much):
+    """A low tone with this much of some high ones, which hardly changes its level."""
+    high = sum(np.sin(2 * np.pi * hz * time) for hz in (800, 1600, 2400, 3000)) / 4
+    return (np.sin(2 * np.pi * 200 * time) + much * high) / 3
+
+
+def test_a_sweep_is_kept_until_the_tone_settles():
+    time = np.arange(3 * SNES_RATE) / SNES_RATE
+    made = sample.make(_bright(time, np.interp(time, (0, 1), (1, 0))), 3, hz=200)
+    assert .5 < made.loop / made.rate < 1.1
+
+
+def test_a_loop_is_a_turn_of_a_tone_that_keeps_turning():
+    time = np.arange(3 * SNES_RATE) / SNES_RATE
+    made = sample.make(_bright(time, np.sin(np.pi * time / .4) ** 2), 3, hz=200, repeating=True)
+    assert abs((len(made.wave) - made.loop) / made.rate - .4) < .02

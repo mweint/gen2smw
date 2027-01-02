@@ -7,7 +7,7 @@ same registers. Voice 6 can play drum samples instead.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 
 CLOCK = 7670453  # Hz, NTSC consoles
@@ -25,8 +25,11 @@ DAC_ON = 0x2B
 OPERATOR_REGISTERS = range(0x30, 0xA0, 0x10)
 ATTENUATION = 0x40  # one of the above; in steps of ATTENUATION_STEP below full volume
 ATTENUATION_STEP = 0.75  # dB
-REPEATING_ENVELOPE = 0x90  # also one of the above
+DECAY, LATER_DECAY = 0x60, 0x70  # also two of the above; the first with the bit for tremolo
+RELEASE = 0x80  # and the level where the first decay ends, in the upper half
+REPEATING_ENVELOPE = 0x90
 REPEATS = 8  # the bit that turns it on
+HOLDS = 1  # the bit that stops it after the first time
 OPERATOR_BITS = dict(zip(OPERATOR_REGISTERS, (0x7F, 0x7F, 0xDF, 0x9F, 0x1F, 0xFF, 0x0F)))  # those that the chip reads
 OPERATOR_OFFSETS = 0, 8, 4, 12  # operators 1 to 4
 
@@ -74,6 +77,18 @@ class Patch:
     def started(self) -> int:
         """The operators that a note starts, as the bits in KEY."""
         return sum(1 << number for number, settings in enumerate(self.operators) if settings)
+
+    @property
+    def held(self) -> Patch:
+        """This instrument without the envelopes that the chip repeats in the operators that you hear."""
+        operators = list(self.operators)
+        for number in CARRIERS[self.algorithm]:
+            settings = dict(zip(OPERATOR_REGISTERS, operators[number]))
+            if settings and settings[REPEATING_ENVELOPE] & (REPEATS | HOLDS) == REPEATS:
+                # It gets to full volume, and stays there until it's let go.
+                settings |= {DECAY: 0, LATER_DECAY: 0, RELEASE: settings[RELEASE] & 0x0F, REPEATING_ENVELOPE: 0}
+                operators[number] = tuple(settings.values())
+        return replace(self, operators=tuple(operators))
 
     def wobbles(self, lfo: int) -> tuple[bool, bool]:
         """Whether the chip's tremolo moves the sound's volume, and whether it moves its tone."""

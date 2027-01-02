@@ -96,12 +96,12 @@ function stereo(samples) {
 
 onmessage = async ({ data: { data, name } }) => {
   const original = new Uint8Array(data);
-  let zip;
+  let zip, notes;
   try {
     postMessage({ doing: "Loading the converter" });
     const { convert } = await converter;
-    zip = takeResult(convert(original, name));
-    postMessage({ zip });
+    [zip, notes] = takeResult(convert(original, name));
+    postMessage({ zip, notes });
   } catch (error) {
     postMessage({ error: reason(error) });
     return;

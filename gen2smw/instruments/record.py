@@ -12,7 +12,7 @@ from gen2smw.reading.drums import Hit
 from gen2smw.reading.song import Song, Part
 from gen2smw.reading.vgm import Command, Log, RATE, SQUARE
 from . import sample
-from .power import GONE, STEP, levels, last_above
+from .power import GONE, SIZE, STEP, band_power, levels, last_above
 from .tuning import Tuning, tune
 
 RELEASED = 8  # dB down, where a held extension sounds as long as the release
@@ -46,9 +46,10 @@ def _top(notes, hz):
 
 
 def _limit(wave, top):
-    spectrum = np.fft.rfft(wave)
-    spectrum[np.fft.rfftfreq(len(wave), 1 / SNES_RATE) >= top] = 0
-    return np.fft.irfft(spectrum, len(wave))
+    size = 2 * len(wave)  # with silence after it, or the end would run into the start
+    spectrum = np.fft.rfft(wave, size)
+    spectrum[np.fft.rfftfreq(size, 1 / SNES_RATE) >= top] = 0
+    return np.fft.irfft(spectrum, size)[:len(wave)]
 
 
 def _tone(part, seconds, notes):
@@ -65,6 +66,9 @@ def _tone(part, seconds, notes):
 
 def _difference(note, other, notes):
     """How far a recording of one note for these notes is from the other's own in tone, in dB."""
+    turn = _turn(other)
+    if turn:
+        return _through(note, other, notes, turn)
     seconds = min(ATTACK, *(min(n.held, len(n.audio) / SNES_RATE) for n in (note, other)))
     if seconds < STEP:
         return 0
@@ -74,6 +78,30 @@ def _difference(note, other, notes):
         return 0
     delta = 10 * np.log10((_tone(note, seconds, notes)[heard] + 1e-12) / there[heard])
     return np.sqrt(np.average(delta ** 2, weights=there[heard]))
+
+
+def _through(note, other, notes, turn):
+    """The same for a tone that keeps turning, at each moment of its first turn: a recording turns slower on a lower note."""
+    speed = _hz(other) / _hz(note)
+    steps = int(min(turn, len(note.audio) / SNES_RATE / speed) / STEP)
+    size = steps * SIZE
+    audio = _limit(note.audio[:round(size * speed)], min(_top(notes, _hz(note)), sample.KNEE * sample.RATE_RATIO * sample.TOP))
+    played = np.fft.irfft(np.fft.rfft(audio), size) * size / len(audio)
+    there = band_power(other.audio[:size].astype(float), steps)
+    power = there.sum(axis=0)
+    return sample.apart(sample.colours(there), sample.colours(band_power(played, steps)), power > power.max() * 10 ** (-GONE / 10))
+
+
+def _repeats(note):
+    """Whether the chip moves the tone over and over by itself."""
+    patch = getattr(note.source, 'patch', None)
+    return isinstance(patch, ym.Patch) and any(op and op[-1] & (ym.REPEATS | ym.HOLDS) == ym.REPEATS for op in patch.operators)
+
+
+def _turn(note):
+    """Seconds until the tone is back where it started, or 0 if it doesn't move by itself."""
+    steps = round(min(note.held, len(note.audio) / SNES_RATE) / STEP)
+    return (_repeats(note) and steps and sample.turn(band_power(note.audio, steps))) or 0
 
 
 def _struck(notes):
@@ -96,6 +124,8 @@ def _ranges(notes):
     """
     usual = _struck(notes) if isinstance(getattr(notes[0].source, 'patch', None), ym.Patch) else notes
     pitches = {_hz(n): n for n in sorted(usual, key=lambda n: (_hz(n), n.held))}  # the longest note of each
+    # The swells that the chip repeats are in the volume, so hear these without them.
+    pitches = {hz: replace(n, audio=_take(n, None, n.held, n.source.volumes[0][1], 0)) if _repeats(n) else n for hz, n in pitches.items()}
     hz = min(pitches)
     alike = [hz]
     if not isinstance(notes[0].source, Hit) and len(pitches) > 1:
@@ -138,12 +168,11 @@ def _release(notes, lasts):
 def _take(part, before, held, attenuation, ring):
     """Key-on resumes from the level the preceding key left in the operators."""
     commands, start = [], 0
-    if before is not None and not isinstance(before, Hit) and not part.source.since:
+    if before is not None and not isinstance(before, Hit):
         start = part.source.start - before.start
         fm.strike(commands, 0, before, before.volumes[0][1])
         commands.append(Command(min(start, before.end - before.start), 0, ym.KEY, 0))
     fm.strike(commands, start, part.source, attenuation)
-    start += part.source.since
     commands.append(Command(start + round(held * RATE), 0, ym.KEY, 0))
     log = Log(tuple(commands), start + round((held + ring) * RATE))
     return emulator.render(log).mean(1)[round(start * SNES_RATE / RATE):]
@@ -153,8 +182,7 @@ def _fm(notes, hz, previous, lasts):
     """A typical attack and key-off describe the patch even when one note is very long."""
     longest = max(n.held for n in notes)
     usual = np.median([n.held for n in notes])
-    # A key-on plays the instrument, so take a note that starts with one if there is any.
-    middle = min((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: (n.source.since > 0, abs(n.held - usual)))
+    middle = min((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: abs(n.held - usual))
     # Summed carriers can clip in the YM mixer at full level.
     attenuation = round(np.median([n.source.volumes[0][1] for n in notes]))
     ring = max(0, max(lasts[n] for n in notes) - longest)
@@ -218,13 +246,11 @@ def record(song: Song) -> Bank:
         last[s.voice] = s
         key = s.drum if isinstance(s, Hit) else s.patch
         if isinstance(key, ym.Patch):
-            # Operators that the chip doesn't strike again are only heard the first time.
-            less = s.since > 0 and not all(op[-1] & ym.REPEATS for op in key.operators if op)
-            key = replace(key, vibrato=0, tremolo=0), less
+            key = replace(key, vibrato=0, tremolo=0)
         sounds.setdefault(key, []).append(part)
     lasts = {p: _lasts(p) for p in song.parts}
     numbers, instruments = {}, []
-    left = [progress.making(max(p.held for p in parts)) if isinstance(sound, tuple) else 0
+    left = [progress.making(max(p.held for p in parts)) if isinstance(sound, ym.Patch) else 0
             for sound, parts in sounds.items()]
     for i, (sound, parts) in enumerate(sounds.items()):
         progress.report(sum(left[i:]), "Making instrument %d of %d", i + 1, len(sounds))
