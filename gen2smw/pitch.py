@@ -1,10 +1,12 @@
 """Write a pitch path as a note, straight slides and a periodic vibrato."""
 
+from collections import Counter
 from dataclasses import dataclass
 from itertools import pairwise
 
 import numpy as np
 
+from .bars import alike, places
 from .beat import Beat
 from .instruments.record import Bank
 from .lengths import Written
@@ -32,7 +34,32 @@ class Pitch:
 
 
 def pitches(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written, Pitch]:
-    return {n: _pitch(n, bank.instruments[n.instrument].tuning, beat) for line in lines for n in line}
+    """The chip's own vibrato is there in a short note too, so one may have it where the same bar needs it in another."""
+    own = {n: _pitch(n, bank.instruments[n.instrument].tuning, beat) for line in lines for n in line}
+    usual = Counter((n.instrument, pitch.vibrato) for n, pitch in own.items())
+
+    def fits(note, pitch):
+        mine, chip = own[note], _chip_vibrato(note, beat)
+        if pitch == mine or not (chip and pitch.vibrato and mine.vibrato in (None, chip)):
+            return pitch == mine
+        # One step of speed is as fine as the driver has it, so a small change of tempo can round it either way.
+        (speed, depth), (other, much) = chip, pitch.vibrato
+        return pitch.bends == mine.bends and pitch.wait == 0 and much == depth and abs(speed - other) <= 1
+
+    result = {}
+    for times in places(lines, beat, bank):
+        result |= alike(times, dict.fromkeys(own[n] for n in times), fits,
+                        lambda pitch: usual[times[0].instrument, pitch.vibrato])
+    return result
+
+
+def _chip_vibrato(note, beat):
+    """The speed and depth of the chip's own vibrato, if the note has one."""
+    source = note.part.source
+    if not (getattr(source, 'lfo', 0) & ym.LFO_ON and source.patch.vibrato and source.lfo & 7 < len(ym.VIBRATO_SPEEDS)):
+        return None
+    hz = ym.VIBRATO_SPEEDS[source.lfo & 7]
+    return round(256 * hz * beat.at(note.start)), round(256 * ym.VIBRATO_DEPTHS[source.patch.vibrato] / 100)
 
 
 def _vibrato(times, path, frame):
@@ -146,9 +173,7 @@ def _pitch(note, tuning, beat):
         wait = min(BYTE, beat.ticks(note.start, delay))
         # A small one counts too: two voices that have it at different times sound like a chorus.
         vibrato = round(256 * hz * beat.at(note.start)), min(0xF1, round(256 * depth))
-    elif (getattr(source, 'lfo', 0) & ym.LFO_ON and source.patch.vibrato
-          and source.lfo & 7 < len(ym.VIBRATO_SPEEDS)):
-        hz = ym.VIBRATO_SPEEDS[source.lfo & 7]
-        if beat.seconds(note.start, note.sounds) >= 1 / hz:
-            vibrato = round(256 * hz * beat.at(note.start)), round(256 * ym.VIBRATO_DEPTHS[source.patch.vibrato] / 100)
+    elif chip := _chip_vibrato(note, beat):
+        if note.sounds * chip[0] >= 256:  # a whole turn
+            vibrato = chip
     return Pitch(_slides(ticks, path), vibrato, wait)
