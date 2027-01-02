@@ -75,8 +75,9 @@ def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Wri
             forms[play] = _forms(*heard[play], beat.bar - play.start % beat.bar, beat.bar)
             full = [form for form in forms[play] if form[0] == limit]  # up to the next note, without a rest
             # How close each gate comes counts too, or else a whole instrument ends up at the edge of what fits.
+            late = [(gate, sounding(ticks, gate) - wanted) for ticks, gate in full or forms[play]]
             usual[play.instrument].update(dict(sorted(
-                (gate, 1 if over else max(0.001, 1 - abs(sounding(ticks, gate) - wanted) / close)) for ticks, gate in full or forms[play])))
+                (gate, max(0.001, 1 - (max(0, -by) if over else abs(by)) / close)) for gate, by in late)))
 
     def fits(play, form):
         limit, _, least, most = heard[play]
