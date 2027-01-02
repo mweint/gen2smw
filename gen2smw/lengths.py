@@ -2,12 +2,16 @@
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from math import ceil
+from math import ceil, floor
+
+import numpy as np
 
 from .bars import alike, places
 from .beat import Beat, QUARTER
 from .channels import Play
-from .instruments.record import Bank
+from .instruments.power import STEP, last_above, levels
+from .instruments.record import SILENT, Bank
+from .instruments.sample import SLOPES
 
 # Fraction of a note sounded by AddmusicK's q0 to q7, in 256ths.
 GATES = 0x33, 0x66, 0x80, 0x99, 0xB3, 0xCC, 0xE6, 0xFF
@@ -39,6 +43,7 @@ def sounding(ticks, gate):
 class Written(Play):
     ticks: int
     gate: int = 7
+    rests: int = 0  # ticks of rest after it that have to be one rest, so that it can ring out
 
     @property
     def end(self):
@@ -49,24 +54,50 @@ class Written(Play):
         return sounding(self.ticks, self.gate)
 
 
-def _forms(limit, wanted, least, most, bar_end, bar):
+def _rests(start, form, ring, limit, room, bar):
+    """Ticks of the one rest that lets this note ring for so long, or None if none does.
+
+    The driver gates a rest as it gates a note, and then stops what still rings. So that rest goes on to the first bar line, or
+    else up to the next note, where its gate comes late enough.
+    """
+    ticks, gate = form
+    left = min(ring, limit - 1) - ticks
+    if left <= 0:
+        return 0
+    last = min(room - ticks, left + LONGEST + bar)  # always long enough if it isn't up to the next note
+    lines = range(bar - (start + ticks) % bar, last, bar)
+    return next((rest for rest in (*lines, last) if rest > 0 and sounding(rest, gate) >= left), None)
+
+
+def _runs_out(item, silent):
+    """When the envelope of a note that's silent in the game before it's let go of has run out, or None if the release is faster."""
+    def level(seconds):
+        return 20 * np.log10(item.sample.envelope(seconds) + 1e-9)
+    times = np.arange(silent, silent + (SILENT + level(silent)) / -SLOPES[item.release], STEP)
+    return next(iter(times[level(times) < -SILENT]), None)
+
+
+def _forms(limit, wanted, least, most, bar_end, bar, rings):
     """Every plain length and gate that lets go of the note in time. Exact ticks only if there is none."""
     room = min(limit, bar_end + bar * max(0, ceil((least - bar_end) / bar)))
     whole = int(max(0, least - 1) // WHOLE) * WHOLE
     plain = {whole + length for length in (*PLAIN, *TRIPLETS) if length <= WHOLE and whole + length <= room}
     return [(ticks, gate) for ticks in plain for gate in range(len(GATES))
-            if least <= sounding(ticks, gate) <= most] or [(max(1, min(limit, round(wanted) + 1)), 7)]
+            if least <= sounding(ticks, gate) <= most and rings((ticks, gate)) is not None] or [(max(1, min(limit, round(wanted) + 1)), 7)]
 
 
 def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Written]]:
     """A note is let go of when the game does, as far as a listener notices. An instrument has one usual gate."""
-    heard, forms, usual = {}, {}, defaultdict(Counter)
+    heard, forms, rests, usual = {}, {}, {}, defaultdict(Counter)
+    seam = beat.loop.start if beat.loop else 0
     for line in channels:
         end = beat.loop.stop if beat.loop else float('inf')
         for play, after in zip(line, [*(n.start for n in line[1:]), end]):
             sounds, item = bank.lasts[play.part], bank.instruments[play.instrument]
+            out = None
             if item.release:
-                sounds = min(sounds, play.part.held)
+                out = _runs_out(item, sounds) if sounds < play.part.held else None
+                sounds = out or min(sounds, play.part.held)
             limit = after - play.start
             wanted = min(limit, beat.duration(play.start, sounds + LATE))
             off = min(OFF, NOTICED * (max(sounds, SHORTEST) / SHORTEST) ** GROWTH)
@@ -74,17 +105,24 @@ def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Wri
             # Once a sample without a loop has run out, it doesn't matter when it's let go of.
             runs = len(item.sample.wave) / item.sample.rate * item.tuning.hz / min(hz for _, hz in play.part.pitches)
             over = item.sample.loop is None and runs <= sounds + off
-            heard[play] = limit, wanted, wanted - close, limit if over else wanted + close
-            forms[play] = _forms(*heard[play], beat.bar - play.start % beat.bar, beat.bar)
+            heard[play] = limit, wanted, wanted if out else wanted - close, limit if over or out else wanted + close
+            ring = item.release and floor(beat.duration(play.start, (last_above(levels(play.part.audio), SILENT) + 1) * STEP - off))
+
+            def rings(form, start=play.start, ring=ring, limit=limit):
+                # What the song comes back to starts with a rest of its own.
+                room = min(limit, seam - start) if start + form[0] <= seam else limit
+                return _rests(start, form, ring, limit, room, beat.bar)
+            rests[play] = rings
+            forms[play] = _forms(*heard[play], beat.bar - play.start % beat.bar, beat.bar, rings)
             full = [form for form in forms[play] if form[0] == limit]  # up to the next note, without a rest
             # How close each gate comes counts too, or else a whole instrument ends up at the edge of what fits.
             late = [(gate, sounding(ticks, gate) - wanted) for ticks, gate in full or forms[play]]
             usual[play.instrument].update(dict(sorted(
-                (gate, max(0.001, 1 - (max(0, -by) if over else abs(by)) / close)) for gate, by in late)))
+                (gate, max(0.001, 1 - (max(0, -by) if over or out else abs(by)) / close)) for gate, by in late)))
 
     def fits(play, form):
         limit, _, least, most = heard[play]
-        return form in forms[play] or form[0] <= limit and least <= sounding(*form) <= most
+        return form in forms[play] or form[0] <= limit and least <= sounding(*form) <= most and rests[play](form) is not None
 
     chosen = {}
     for times in places(channels, beat, bank):
@@ -96,4 +134,4 @@ def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Wri
             return counts[gate], gate, ticks == room, bool(word), -word.count('.'), -sum(
                 abs(sounding(*form) - heard[play][1]) for play in times)
         chosen |= alike(times, dict.fromkeys(form for play in times for form in forms[play]), fits, plain)
-    return [[Written(play.part, play.start, play.instrument, *chosen[play]) for play in line] for line in channels]
+    return [[Written(play.part, play.start, play.instrument, *chosen[play], rests[play](chosen[play]) or 0) for play in line] for line in channels]

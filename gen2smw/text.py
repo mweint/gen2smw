@@ -173,13 +173,13 @@ def _rest(start, end, tempos):
 def _bars(line, beat, end):
     """Each bar's first tick, last tick and notes, and None where the song comes back to.
 
-    It starts and ends later where a note is held over the bar line.
+    It starts and ends later where a note is held over the bar line, or has to ring over it.
     """
     seam = beat.loop.start if beat.loop else None
     position = 0
     for first, after in pairwise(sorted({*range(0, end, beat.bar), end} | ({seam} if beat.loop else set()))):
         notes = [n for n in line if first <= n.start < after]
-        stop = max(after, position, *(n.end for n in notes))
+        stop = max(after, position, *(n.end + n.rests for n in notes))
         if first == seam and position <= seam:
             yield None
         if position < stop:
