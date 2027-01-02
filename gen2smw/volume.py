@@ -136,7 +136,7 @@ def _levels(base, curve, gain):
     fades, errors, starts = np.full(size, size), np.full(size, np.inf), np.zeros(size, int)  # of the best way to each tick
     fades[0] = errors[0] = 0
     for at in range(size - 1):
-        ticks = np.arange(1, size - at)
+        ticks = np.arange(1.0, size - at)  # floats, because sums of squares overflow the 32-bit integers of the page
         rise = wanted[at + 1:] - wanted[at]
         slope = rise / ticks
         low = np.maximum.accumulate((lower[at + 1:] - wanted[at]) / ticks)
