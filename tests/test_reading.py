@@ -31,6 +31,14 @@ def test_intro_and_one_period(log, renders):
     assert len(song.parts) == 4
 
 
+def test_note_that_starts_just_before_the_loop_point_is_in_the_loop(log, renders):
+    # The log comes back 2 ms after this note's key-on, so its repeat is cut off at the end.
+    changed = tuple(c._replace(value=20) if c.time == 0 and c.register == ym.ATTENUATION else c for c in log.commands)
+    song = read_song(replace(log, commands=changed, loop=vgm.RATE // 2 + 100))
+    assert song.loop == range(vgm.RATE // 2, log.length - 100)
+    assert [p.start >= song.loop.start for p in song.parts] == [False, True, True, True]
+
+
 def test_a_hit_superseded_next_frame(log, renders):
     start = vgm.FRAME
     commands = (vgm.Command(0, 0, ym.DAC_ON, 0x80),)

@@ -77,9 +77,12 @@ def read_song(log: Log) -> Song:
     loop = None
     if log.loop is not None:
         region = _period(log, sounds)
-        intro = max(0, region.start - origin)
+        sounds = [s for s in sounds if s.start < max(origin, region.start) + len(region) - UNHEARD]
+        # A log can come back in the middle of the writes that start its loop. The notes before that are in the loop too:
+        # when they come again at the log's end, it ends before they sound.
+        first = min([region.start, *(s.start for s in sounds if s.start >= region.start - UNHEARD)])
+        intro = max(0, first - origin)
         loop = range(intro, intro + len(region))
-        sounds = [s for s in sounds if s.start < origin + loop.stop - UNHEARD]
     parts = []
     numbers = sorted({s.voice for s in sounds})
     longest = {}
