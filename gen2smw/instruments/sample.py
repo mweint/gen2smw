@@ -138,7 +138,7 @@ def _period(power, hz, repeating, wobble, wave):
     return period
 
 
-def _loop(wave, hz, rate, seconds, repeating, wobble):
+def _loop(wave, hz, rate, seconds, repeating, wobble, audible):
     """Earliest level-neutral turn whose tone follows the audible sustain."""
     if seconds < STEP:
         return None
@@ -164,6 +164,9 @@ def _loop(wave, hz, rate, seconds, repeating, wobble):
     with np.errstate(divide='ignore'):
         db = 20 * np.log10(abs(wave) / max(abs(wave).max(), np.finfo(float).tiny))
     envelopes = _envelopes(stop)
+    if audible > last * STEP + 0.05:
+        # A lower note fades more slowly than the recording. No volume command brings back what the chip has faded out.
+        envelopes[_held(audible, SHAPES, RATES) < 10 ** (-GONE / 20)] = np.nan
     best, choice = np.inf, None
     for i in range(first, last - width):
         start = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK
@@ -206,11 +209,11 @@ def _resample(wave, count, rate):
     return np.fft.irfft(np.fft.rfft(audio) / interpolation.dulled(np.fft.rfftfreq(count)), count)
 
 
-def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None):
-    """Fit the loop to the held sound. Only a one-shot must store the ring."""
+def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None, audible=0):
+    """Fit the loop to the held sound, for notes audible this long. Only a one-shot must store the ring."""
     held = wave[:round(seconds * SNES_RATE)]
     rate = _rate(held, top)
-    loop = _loop(held, hz, rate, seconds, repeating, wobble) if hz else None
+    loop = _loop(held, hz, rate, seconds, repeating, wobble, audible) if hz else None
     if loop is None:
         start, shape, sustain = None, 7, 0
         seconds = min(seconds + ring, len(wave) / SNES_RATE)

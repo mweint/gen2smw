@@ -52,3 +52,20 @@ def test_a_sound_without_a_loop_is_recorded_high_enough_for_its_highest_note(son
     notes = [_note(song.parts[0], hz, {1: 1, 4: level}) for hz, level in ((400, .75), (500, .5), (600, 1))]
     record.record(replace(song, parts=notes))
     assert made == [400, 500]  # the highest sounds for 0.2 s, and at 500 Hz it gets 0.208 of the 0.25 s
+
+
+def test_the_chip_fade_lasts_as_long_as_the_slowest_note_is_heard(song, monkeypatch):
+    # A high note is recorded, and a low one of the same sound takes a quarter longer to fade.
+    time = np.arange(2 * 32000) / 32000
+    part = song.parts[0]
+    source = replace(part.source, end=part.source.start + 2 * record.RATE)
+    low, high = [replace(part, source=replace(source, pitches=((0, hz),)),
+                         audio=(np.sin(2 * np.pi * hz * time) * 10 ** (-fall * time / 20)).astype('f'))
+                 for hz, fall in ((200, 20), (400, 25))]
+    monkeypatch.setattr(record, '_struck', lambda notes: notes)
+    monkeypatch.setattr(record, '_take', lambda *_: high.audio)
+    made = record._fm([low, high], 400, {low: None, high: None}, {low: 2., high: 2.})
+    assert made.loop is not None
+    heard = record.last_above(record.levels(low.audio), record.GONE) * record.STEP
+    faded = 20 * np.log10(record.sample._held(heard, made.shape, made.sustain))
+    assert faded > -record.GONE  # volume.py can only turn what the chip still plays

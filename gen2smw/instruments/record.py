@@ -164,8 +164,9 @@ def _fm(notes, hz, previous, lasts):
     stop = silent * STEP if silent < len(level) else np.inf
     source = middle.source
     wobble = 1 / ym.LFO_SPEEDS[source.lfo & 7] if source.patch.wobbles(source.lfo)[1] else None
-    made = sample.make(wave, min(longest, stop), min(sample.TOP, top), hz, repeating, ring if longest < stop else 0, wobble)
-    return made
+    audible = max(last_above(levels(n.audio)[:max(1, round(n.held / STEP))], GONE) + 1 for n in notes) * STEP
+    return sample.make(wave, min(longest, stop), min(sample.TOP, top), hz, repeating,
+                       ring if longest < stop else 0, wobble, audible)
 
 
 def _fade(notes, frame):
