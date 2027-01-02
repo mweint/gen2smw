@@ -274,6 +274,23 @@ def test_each_note_lasts_as_long_as_it_sounds(song):
     assert _lasts(replace(part, audio=part.audio[:round(part.held * 32000)])) == part.held  # the next attack
 
 
+def test_a_brief_note_stays_brief(song, bank):
+    from gen2smw.instruments.record import _lasts, STEP
+
+    part = song.parts[0]
+    frame, time = song.frame / 44100, np.arange(16000) / 32000
+    tone = np.sin(2 * np.pi * 220 * time)
+    for held in (frame, 2 * frame, 6 * frame):
+        note = replace(part, source=replace(part.source, end=part.source.start + round(held * 44100)),
+                       audio=(tone * np.exp(-92 * np.maximum(time - held, 0))).astype('f'))
+        assert _lasts(note) == pytest.approx(held + .01, abs=STEP)  # 8 dB at 800 dB/s
+
+    timing = beat.Beat(.0088, {}, 192, None, frame)
+    line = [channels.Play(part, 0, 0), channels.Play(song.parts[1], 24, 0)]
+    first, _ = lengths.lengths([line], timing, replace(bank, lasts=dict.fromkeys(song.parts, .02)))[0]
+    assert abs(first.sounds * timing.tick - .02) <= lengths.NOTICED  # an eighth can't be let go of as soon as that
+
+
 def test_adjacent_pitch_changes():
     changes = pitch._slides(np.arange(3), np.array([60., 65., 62.]))
     assert [(b.at, b.key) for b in changes] == [(0, 60), (1, 65), (2, 62)]

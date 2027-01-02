@@ -118,8 +118,8 @@ def _lasts(part):
     if silent <= off:
         return silent * STEP
     tail = level[off:]
-    ring = np.argmax(np.r_[tail < tail[0] - RELEASED, True]) * STEP if len(tail) else 0
-    return max(part.held, min(part.held + ring, len(part.audio) / SNES_RATE))
+    end = off + np.argmax(np.r_[tail < tail[0] - RELEASED, True]) if len(tail) else 0
+    return max(part.held, min(end * STEP, len(part.audio) / SNES_RATE))
 
 
 def _release(notes, lasts):

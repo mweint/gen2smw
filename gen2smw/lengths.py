@@ -18,6 +18,9 @@ for ticks, word in list(PLAIN.items()):
         if ticks % (1 << dots) == 0:
             PLAIN[2 * ticks - (ticks >> dots)] = word + '.' * dots
 TRIPLETS = {WHOLE // n: str(n) for n in (3, 6, 12, 24, 48)}
+# Seconds: the shortest length that was tested, by how much it has to differ for a listener to notice, and how that grows
+# with the length (Bergeson, Schneider & Hamstra 2001, Canadian Acoustics).
+SHORTEST, NOTICED, GROWTH = .020, .012, .74
 
 
 def sounding(ticks, gate):
@@ -41,16 +44,19 @@ class Written(Play):
 
 
 def _options(play, limit, beat, duration):
-    """Prefer a full space on the grid. Longer gaps contain real rests."""
+    """Prefer a full space on the grid. Longer gaps contain real rests.
+
+    A note may be off by a video frame, as it is in the game, but not by more than a listener notices in a short one.
+    """
     start = play.start
     wanted = min(limit, beat.duration(start, duration))
-    frame = beat.duration(start, beat.frame)
+    close = beat.duration(start, min(beat.frame, NOTICED * (max(duration, SHORTEST) / SHORTEST) ** GROWTH))
     bar_end = beat.bar - start % beat.bar
-    room = min(limit, bar_end + beat.bar * max(0, ceil((wanted - frame - bar_end) / beat.bar)))
-    whole = int(max(0, wanted - frame - 1) // WHOLE) * WHOLE
+    room = min(limit, bar_end + beat.bar * max(0, ceil((wanted - close - bar_end) / beat.bar)))
+    whole = int(max(0, wanted - close - 1) // WHOLE) * WHOLE
     plain = {whole + length for length in (*PLAIN, *TRIPLETS) if length <= WHOLE and whole + length <= room}
     options = [(ticks, gate) for ticks in plain for gate in range(len(GATES))
-               if abs(sounding(ticks, gate) - wanted) <= frame]
+               if abs(sounding(ticks, gate) - wanted) <= close]
     if not options:
         return [(max(1, min(limit, round(wanted) + 1)), 7)]
     def rank(ticks):
