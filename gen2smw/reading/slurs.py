@@ -51,15 +51,24 @@ def join(parts, seam, frame):
     return joined
 
 
-def split(parts):
-    """The chip can switch a held sound off and on again by itself (SSG-EG). Each time it comes back is a note."""
+def split(parts, mix):
+    """The chip can take a held sound down and strike it again by itself (SSG-EG). Each time it comes back is a note.
+
+    mix is the level of the whole song at each STEP. What is left of the sound between two strikes lasts until the next
+    one, unless the rest of the song covers it.
+    """
     for part in parts:
         note, runs = part.source, []
         if isinstance(note, fm.Note) and isinstance(note.patch, ym.Patch) and any(
                 note.patch.operators[i][-1] & ym.REPEATS for i in ym.CARRIERS[note.patch.algorithm]):
             level = levels(part.audio[:round(part.held * emulator.SNES_RATE)])
             edges = np.flatnonzero(np.diff(np.r_[False, level > level.max() - GONE, False]))
-            runs = [(round(on * STEP * RATE), round(off * STEP * RATE)) for on, off in edges.reshape(-1, 2)]
+            over = level - np.resize(mix[round(note.start / RATE / STEP):], len(level))
+            for on, off in edges.reshape(-1, 2):
+                if runs and np.median(over[runs[-1][1]:on]) > -GONE:
+                    runs[-1][1] = on
+                runs.append([on, off])
+            runs = [(round(on * STEP * RATE), round(off * STEP * RATE)) for on, off in runs]
         if len(runs) < 2 or min(np.diff([on for on, _ in runs])) < RHYTHM * RATE:
             yield part
             continue

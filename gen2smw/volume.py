@@ -7,7 +7,7 @@ import numpy as np
 from scipy.ndimage import uniform_filter1d
 
 from .beat import Beat
-from .instruments.record import WINDOW, Bank
+from .instruments.record import SILENT, WINDOW, Bank
 from .instruments.power import GONE
 from .instruments.sample import LEVEL as CHANGE
 from .emulator import SNES_RATE
@@ -71,7 +71,7 @@ def _tremolo(note, beat, curve):
     return (wait + 1, speed, depth), curve / strength  # driver starts one tick early
 
 
-def _measure(note, instrument, beat):
+def _measure(note, instrument, beat, mix):
     """Hear at least one window of a short strike, but follow movement only while held."""
     part = note.part
     sounding = beat.seconds(note.start, note.sounds)
@@ -99,7 +99,13 @@ def _measure(note, instrument, beat):
         average = uniform_filter1d(power, round(WINDOW * SNES_RATE), mode='constant')[indices]
         return np.maximum(average, 1e-12)
     game, sample = envelope(source), envelope(played)
-    audible = (sample > sample.max() * 10 ** (-GONE / 10)) & (game > game.max() * 10 ** (-GONE / 10))
+    # What's GONE under the note's own peak is still heard where the rest of the song doesn't cover it.
+    start = round(part.start * SNES_RATE / RATE)
+    song = np.zeros(count)
+    there = (mix[start:start + count] ** 2).mean(1)
+    song[:len(there)] = there
+    covered = game < np.maximum(game.max() * 10 ** (-SILENT / 10), envelope(song) * 10 ** (-GONE / 10))
+    audible = (sample > sample.max() * 10 ** (-GONE / 10)) & ((game > game.max() * 10 ** (-GONE / 10)) | ~covered)
     curve = scale * np.sqrt(game / sample)
     if not audible.any():
         return base, np.full(ticks, base)
@@ -196,15 +202,16 @@ def _commands(levels, tremolo=None):
 def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written, tuple[Change, ...]]:
     measured, groups, tremolos = {}, defaultdict(list), {}
     loudest = 0
+    mix = _mix([note.part for line in lines for note in line])
     for line in lines:
         for note in line:
-            base, curve = _measure(note, bank.instruments[note.instrument], beat)
+            base, curve = _measure(note, bank.instruments[note.instrument], beat, mix)
             loudest = max(loudest, base)
             tremolos[note], measured[note] = _tremolo(note, beat, curve)
             if tremolos[note]:
                 base = np.sqrt(np.mean(measured[note] ** 2))
             groups[note.instrument].append((base, note))
-    gain = _gain(_mix([n.part for n in measured]), loudest)
+    gain = _gain(mix, loudest)
     result = {}
     for values in groups.values():
         for group in _groups(values):

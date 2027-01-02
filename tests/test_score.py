@@ -152,7 +152,7 @@ def test_brief_strike_hears_the_slow_attack(song, bank):
     # A slightly earlier onset in the game makes the first 10 ms unrepresentative.
     part = replace(part, audio=tone * np.minimum(1, (time + .005) / volume.WINDOW))
     brief = replace(part, source=replace(part.source, end=441))
-    short, long = [volume._measure(lengths.Written(p, 0, 0, 26), item, timing) for p in (brief, part)]
+    short, long = [volume._measure(lengths.Written(p, 0, 0, 26), item, timing, volume._mix([p])) for p in (brief, part)]
     assert abs(20 * np.log10(short[0] / long[0])) <= volume.SAME
     assert short[1].tolist() == [short[0]]
 
@@ -214,7 +214,7 @@ def test_release_cannot_move_the_volume(song, bank):
     note = lengths.Written(part, 0, 0, 48)
     other = replace(note, part=replace(part, audio=tail))
     timing = beat.Beat(.01, {}, 192, None)
-    a, b = [volume._measure(n, bank.instruments[0], timing) for n in (note, other)]
+    a, b = [volume._measure(n, bank.instruments[0], timing, volume._mix([n.part])) for n in (note, other)]
     assert a[0] == b[0]
     np.testing.assert_array_equal(a[1], b[1])
 
