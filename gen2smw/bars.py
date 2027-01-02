@@ -27,12 +27,11 @@ def places(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Play
 def alike(times: list[Play], ways, fits, plain) -> dict:
     """One way for as many of these times as it fits, and the plainest of those. Then another for what's left.
 
-    A way has to fit what the game plays each time. What doesn't is a difference that is heard.
+    A way has to fit what the game plays each time. What doesn't is a difference that is heard. `fits` can also say how well.
     """
-    fitting = {way: {play for play in times if fits(play, way)} for way in ways}
-    chosen, left = {}, set(times)
-    while left:
-        best = max(fitting, key=lambda way: (len(fitting[way] & left), plain(way)))
-        chosen |= dict.fromkeys(fitting[best] & left, best)
-        left -= fitting[best]
+    fitting = {way: {play: well for play in times if (well := fits(play, way))} for way in ways}
+    chosen = {}
+    while left := set(times) - chosen.keys():
+        best = max(fitting, key=lambda way: (sum(fitting[way][play] for play in fitting[way].keys() & left), plain(way)))
+        chosen |= dict.fromkeys(fitting[best].keys() & left, best)
     return chosen

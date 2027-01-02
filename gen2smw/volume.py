@@ -219,13 +219,17 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
         tremolo, curve = _tremolo(note, beat, curve)
         measured[note] = base, np.sqrt(np.mean(curve ** 2)) if tremolo else base, curve, tremolo
     gain = _gain(mix, max(base for base, *_ in measured.values()))
-    own, bounds, players = {}, {}, defaultdict(list)
+    own, bounds, levels, players = {}, {}, {}, defaultdict(list)
     for note, (_, base, curve, tremolo) in measured.items():
         own[note] = _commands(_levels(base, curve, gain), tremolo)
         lower, upper = _bounds(np.minimum(curve * gain, STEPS[-1]), CHANGE)
-        (low,), (high,) = _bounds(np.minimum([base * gain], STEPS[-1]), SAME)
+        levels[note] = min(base * gain, STEPS[-1])
+        (low,), (high,) = _bounds(np.array([levels[note]]), SAME)
         bounds[note] = max(low, lower.max()), min(high, upper.min()), lower, upper
         players[note.instrument].append(note)
+
+    def off(note, changes):
+        return abs(20 * np.log10(max(REGISTERS[changes[0].volume], 1) / (levels[note] + 1e-12)))
 
     def fits(note, changes):
         low, high, lower, upper = bounds[note]
@@ -236,18 +240,19 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
         path = _path(changes, len(lower))
         return changes[-1].at < len(lower) and bool(((lower <= path) & (path <= upper)).all())
 
-    def choose(times, usual=()):
-        """One of the usual ways if it fits as many of these times as any other, or else the closest."""
-        level = np.log([measured[note][1] * gain + 1e-12 for note in times])
+    def near(note, changes):  # or else a whole instrument ends up at the edge of what fits
+        return fits(note, changes) * (max(0.001, 1 - off(note, changes) / SAME) if len(changes) == 1 else 1)
 
+    def choose(times, fits, usual=()):
+        """One of the usual ways if it fits as many of these times as any other, or else the closest."""
         def plain(changes):
-            return -len(changes), changes in usual, -abs(np.log(max(REGISTERS[changes[0].volume], 1)) - level).sum()
+            return -len(changes), changes in usual, -sum(off(note, changes) for note in times)
         steady = [(Change(0, 0, int(volume), tremolo),) for volume in CENTERS[1:]
                   for tremolo in {own[note][0].tremolo for note in times}]
         return alike(times, dict.fromkeys([*steady, *(own[note] for note in times)]), fits, plain)
 
-    usual = {instrument: set(choose(notes).values()) for instrument, notes in players.items()}
+    usual = {instrument: set(choose(notes, near).values()) for instrument, notes in players.items()}
     result = {}
     for times in places(lines, beat, bank):
-        result |= choose(times, usual[times[0].instrument])
+        result |= choose(times, fits, usual[times[0].instrument])
     return result
