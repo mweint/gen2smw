@@ -16,6 +16,7 @@ class Part:
     source: Sound
     start: int  # relative to the beginning of the music
     audio: np.ndarray = field(compare=False, repr=False)  # mono, up to the next attack
+    since: int = 0  # log time since the key-on, for a sound that the chip strikes again by itself
 
     @property
     def held(self) -> float:

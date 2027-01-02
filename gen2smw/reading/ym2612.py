@@ -79,6 +79,11 @@ class Patch:
         return sum(1 << number for number, settings in enumerate(self.operators) if settings)
 
     @property
+    def pulses(self) -> bool:
+        """Whether the chip strikes this sound again by itself: the envelopes that it repeats all run at one speed."""
+        return len({(op[2], op[3] & 31, *op[4:]) for op in self.operators if op and op[-1] & (REPEATS | HOLDS) == REPEATS}) == 1
+
+    @property
     def held(self) -> Patch:
         """This instrument without the envelopes that the chip repeats in the operators that you hear."""
         operators = list(self.operators)

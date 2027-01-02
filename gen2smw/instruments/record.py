@@ -1,5 +1,6 @@
 """Decide pitch ranges from the source before recording each sound once."""
 
+from collections import Counter
 from dataclasses import dataclass, replace
 from statistics import median_high
 
@@ -182,12 +183,16 @@ def _fm(notes, hz, previous, lasts):
     """A typical attack and key-off describe the patch even when one note is very long."""
     longest = max(n.held for n in notes)
     usual = np.median([n.held for n in notes])
-    middle = min((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: abs(n.held - usual))
+    again, sounds = any(n.since for n in notes), {(_hz(n), n.since): n for n in notes}
+    counts = Counter((_hz(n), n.since) for n in notes)
+    # Something in the sound may ring only after the key-on, and not when the chip strikes it again. Take what's closest to all.
+    middle = min((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: (again and (n.held < usual, sum(
+        counts[sound] * _through(n, other, notes, other.held) for sound, other in sounds.items())), abs(n.held - usual)))
     # Summed carriers can clip in the YM mixer at full level.
     attenuation = round(np.median([n.source.volumes[0][1] for n in notes]))
     ring = max(0, max(lasts[n] for n in notes) - longest)
     top = _top(notes, hz)
-    wave = _limit(_take(middle, previous[middle], longest, attenuation, ring), top)
+    wave = _limit(middle.audio if middle.since else _take(middle, previous[middle], longest, attenuation, ring), top)
     level = levels(wave[:round(longest * SNES_RATE)])
     repeating = any(op and op[-1] & ym.REPEATS for op in middle.source.patch.operators)
     silent = last_above(level, SILENT) + 1

@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
 from gen2smw import emulator
 from gen2smw.instruments import record
@@ -48,16 +49,31 @@ def test_an_instrument_is_not_recorded_from_a_swallowed_note():
 
 def test_the_chips_own_swells_are_left_to_the_volume():
     repeating = (0, 0, 31, 7, 14, 79, 10)
-    patch = replace(PATCH, algorithm=4, operators=(repeating,) * 4)
+    faster = (0, 0, 31, 10, 22, 79, 10)
+    patch = replace(PATCH, algorithm=4, operators=(faster, repeating, faster, repeating))
     part = _part(0, 220.0)
     time = np.arange(len(part.audio)) / emulator.SNES_RATE
 
     def steady(loud):
         note = replace(part, audio=part.audio * loud, source=replace(part.source, patch=patch))
-        return slurs.steady([note])[0].source.patch
+        return next(slurs.steady([note])).source.patch
 
     held = steady((time < .08) | (time >= .15))
-    assert held.operators[0] == held.operators[2] == repeating  # these move the tone
+    assert held.operators[0] == held.operators[2] == faster  # these move the tone
     assert held.operators[1] == held.operators[3] == (0, 0, 31, 0, 0, 15, 0)
     assert steady(time % .06 < .03) == patch  # a flutter is part of the sound
     assert steady(1) == patch
+
+
+def test_what_the_chip_strikes_again_at_one_speed_is_notes():
+    repeating, tremolo = (0, 0, 31, 10, 24, 79, 10), (0, 0, 31, 10 | 128, 24, 79, 10)
+    patch = replace(PATCH, algorithm=4, operators=(tremolo, repeating, repeating, (0, 0, 31, 9, 31, 79, 0)))
+    part = _part(0, 220.0)
+    note = replace(part.source, patch=patch, pitches=((0, 220.0), (RATE // 10, 262.0)))
+    time = np.arange(len(part.audio)) / emulator.SNES_RATE
+    first, again = slurs.steady([replace(part, audio=part.audio * ((time < .08) | (time >= .15)), source=note)])
+    assert first.source.patch == again.source.patch == patch
+    assert (first.since, first.start, first.held) == (0, 0, pytest.approx(.08, abs=.011))
+    assert again.since == again.start == again.source.start == pytest.approx(.15 * RATE, abs=.011 * RATE)
+    assert again.source.end == part.source.end and [hz for _, hz in again.pitches] == [262.0]
+    assert len(first.audio) + len(again.audio) == len(part.audio)

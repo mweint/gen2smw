@@ -194,7 +194,8 @@ def _sections(starts):
 
 
 def place(song: Song) -> Beat:
-    starts = np.array([p.start for p in song.parts]) / song.frame
+    parts = [p for p in song.parts if not p.since]
+    starts = np.array([p.start for p in parts]) / song.frame
     frame = song.frame / RATE
     sections = _sections(starts)
     placed, last, tempos = {}, {}, []
@@ -208,10 +209,10 @@ def place(song: Song) -> Beat:
         if song.loop and after == len(starts):
             stop += marker - SIXTEENTH * round(marker / SIXTEENTH)
             loop = range(marker, stop)
-        voices = np.array([part.source.voice for part in song.parts[first:after]])
+        voices = np.array([part.source.voice for part in parts[first:after]])
         late = {voice: _late(starts[first:after][voices == voice] - origin, tick) if steady else 0
                 for voice in set(voices.tolist())}
-        for part, time in zip(song.parts[first:after], starts[first:after]):
+        for part, time in zip(parts[first:after], starts[first:after]):
             voice = part.source.voice
             low = max(0, last.get(voice, -1) + 1 - position)
             high = stop - position - 1
@@ -230,4 +231,8 @@ def place(song: Song) -> Beat:
             placed[part] = last[voice] = min(position + at, stop - 1)
         position = stop
     beats = 6 if loop and len(loop) % (4 * QUARTER) and not len(loop) % (6 * QUARTER) else 4
-    return Beat(tempos[0][1], placed, beats * QUARTER, loop, frame, tuple(tempos[1:]))
+    beat = Beat(tempos[0][1], {}, beats * QUARTER, loop, frame, tuple(tempos[1:]))
+    for part in song.parts:  # the chip strikes a note again at its own speed, whatever the beat
+        struck = last[part.source.voice] = placed.get(part, last[part.source.voice])
+        beat.starts[part] = struck + beat.ticks(struck, part.since / RATE)
+    return beat
