@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.ndimage import uniform_filter1d
 
+from .bars import alike, places
 from .beat import Beat
 from .instruments.record import SILENT, WINDOW, Bank
 from .instruments.power import GONE
@@ -112,27 +113,26 @@ def _measure(note, instrument, beat, mix):
     return base, np.interp(np.arange(ticks), np.flatnonzero(audible), curve[audible])
 
 
-def _groups(values):
-    """Assign one level to each 1.5 dB span, weighted by its occurrences."""
-    group = []
-    for level, note in sorted(values, key=lambda pair: pair[0]):
-        if group and level > group[0][0] * 10 ** (SAME / 20):
-            yield group
-            group = []
-        group.append((level, note))
-    yield group
+def _steps(levels):
+    """The register step that's nearest to each level."""
+    db = 20 * np.log10(np.maximum(STEPS, 1e-12))
+    return abs(db - 20 * np.log10(np.maximum(np.atleast_1d(levels), 1e-12))[:, None]).argmin(axis=1)
+
+
+def _bounds(curve, off):
+    """The lowest and highest volumes that are this many dB off.
+
+    Quiet registers are further apart than what is heard. Then the nearest to either edge will do.
+    """
+    lowest, highest = _steps(curve / 10 ** (off / 20)), _steps(curve * 10 ** (off / 20))
+    return FIRST[lowest], FIRST[highest] + WIDTH[highest] - 1
 
 
 def _levels(base, curve, gain):
     """Keep one volume if nobody hears the difference. Otherwise follow the wanted one with straight fades."""
-    curve = np.minimum(curve, STEPS[-1] / gain)  # the chip gets no louder
-    def steps(level):
-        db = 20 * np.log10(np.maximum(STEPS, 1e-12))
-        return abs(db - 20 * np.log10(np.maximum(gain * np.atleast_1d(level), 1e-12))[:, None]).argmin(axis=1)
-    # Quiet registers are further apart than what is heard. Then the nearest to either edge will do.
-    lowest, highest = steps(curve / 10 ** (CHANGE / 20)), steps(curve * 10 ** (CHANGE / 20))
-    lower, upper, wanted = FIRST[lowest], FIRST[highest] + WIDTH[highest] - 1, CENTERS[steps(curve)]
-    volume, size = int(CENTERS[steps(base)[0]]), len(curve)
+    curve = np.minimum(curve, STEPS[-1] / gain) * gain  # the chip gets no louder
+    lower, upper = _bounds(curve, CHANGE)
+    wanted, volume, size = CENTERS[_steps(curve)], int(CENTERS[_steps(base * gain)[0]]), len(curve)
     if lower.max() <= upper.min():
         yield 0, 0, int(np.clip(volume, lower.max(), upper.min()))
         return
@@ -199,28 +199,55 @@ def _commands(levels, tremolo=None):
                  for i, (at, ticks, value) in enumerate(levels))
 
 
+def _path(changes, size):
+    """The volume at each tick that the driver makes of these commands."""
+    path = np.full(size, changes[0].volume, float)
+    for change in changes[1:]:
+        fade = path[change.at:change.at + change.ticks]
+        fade += (change.volume - fade) * np.arange(1, len(fade) + 1) / max(change.ticks, 1)
+        path[change.at + change.ticks:] = change.volume
+    return path.astype(int)
+
+
 def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written, tuple[Change, ...]]:
-    measured, groups, tremolos = {}, defaultdict(list), {}
-    loudest = 0
-    mix = _mix([note.part for line in lines for note in line])
-    for line in lines:
-        for note in line:
-            base, curve = _measure(note, bank.instruments[note.instrument], beat, mix)
-            loudest = max(loudest, base)
-            tremolos[note], measured[note] = _tremolo(note, beat, curve)
-            if tremolos[note]:
-                base = np.sqrt(np.mean(measured[note] ** 2))
-            groups[note.instrument].append((base, note))
-    gain = _gain(mix, loudest)
+    """An instrument has one usual volume. A note has another, or a fade, where that one isn't within what is heard."""
+    notes = [note for line in lines for note in line]
+    mix = _mix([note.part for note in notes])
+    measured = {}
+    for note in notes:
+        base, curve = _measure(note, bank.instruments[note.instrument], beat, mix)
+        tremolo, curve = _tremolo(note, beat, curve)
+        measured[note] = base, np.sqrt(np.mean(curve ** 2)) if tremolo else base, curve, tremolo
+    gain = _gain(mix, max(base for base, *_ in measured.values()))
+    own, bounds, players = {}, {}, defaultdict(list)
+    for note, (_, base, curve, tremolo) in measured.items():
+        own[note] = _commands(_levels(base, curve, gain), tremolo)
+        lower, upper = _bounds(np.minimum(curve * gain, STEPS[-1]), CHANGE)
+        (low,), (high,) = _bounds(np.minimum([base * gain], STEPS[-1]), SAME)
+        bounds[note] = max(low, lower.max()), min(high, upper.min()), lower, upper
+        players[note.instrument].append(note)
+
+    def fits(note, changes):
+        low, high, lower, upper = bounds[note]
+        if changes == own[note] or changes[0].tremolo != own[note][0].tremolo:
+            return changes == own[note]
+        if len(changes) == 1:
+            return low <= changes[0].volume <= high
+        path = _path(changes, len(lower))
+        return changes[-1].at < len(lower) and bool(((lower <= path) & (path <= upper)).all())
+
+    def choose(times, usual=()):
+        """One of the usual ways if it fits as many of these times as any other, or else the closest."""
+        level = np.log([measured[note][1] * gain + 1e-12 for note in times])
+
+        def plain(changes):
+            return -len(changes), changes in usual, -abs(np.log(max(REGISTERS[changes[0].volume], 1)) - level).sum()
+        steady = [(Change(0, 0, int(volume), tremolo),) for volume in CENTERS[1:]
+                  for tremolo in {own[note][0].tremolo for note in times}]
+        return alike(times, dict.fromkeys([*steady, *(own[note] for note in times)]), fits, plain)
+
+    usual = {instrument: set(choose(notes).values()) for instrument, notes in players.items()}
     result = {}
-    for values in groups.values():
-        for group in _groups(values):
-            # A single level can serve a whole group when it is within
-            # 1.5 dB of each note and 3 dB of every audible moment.
-            same, motion = 10 ** (SAME / 20), 10 ** (CHANGE / 20)
-            low = max(max(base / same, measured[n].max() / motion) for base, n in group)
-            high = min(min(base * same, measured[n].min() * motion) for base, n in group)
-            level = np.sqrt(low * high) if low <= high else np.mean([base for base, _ in group])
-            for _, note in group:
-                result[note] = _commands(_levels(level, measured[note], gain), tremolos[note])
+    for times in places(lines, beat, bank):
+        result |= choose(times, usual[times[0].instrument])
     return result
