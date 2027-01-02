@@ -92,11 +92,12 @@ def _struck(notes):
 def _ranges(notes):
     """The notes that one recording serves, and the pitch whose recording plays all of them with the closest timbre.
 
-    They're divided only where no pitch has the timbre of all of them.
+    With it come all pitches whose recordings have the timbre of all of them. The notes are divided only where there's none.
     """
     usual = _struck(notes) if isinstance(getattr(notes[0].source, 'patch', None), ym.Patch) else notes
     pitches = {_hz(n): n for n in sorted(usual, key=lambda n: (_hz(n), n.held))}  # the longest note of each
     hz = min(pitches)
+    alike = [hz]
     if not isinstance(notes[0].source, Hit) and len(pitches) > 1:
         errors = {hz: max(_difference(note, other, notes) for other in pitches.values()) for hz, note in pitches.items()}
         hz = min(errors, key=errors.get)
@@ -105,7 +106,8 @@ def _ranges(notes):
             yield from _ranges([n for n in notes if _hz(n) <= split])
             yield from _ranges([n for n in notes if _hz(n) > split])
             return
-    yield notes, hz
+        alike = [hz for hz, error in errors.items() if error <= sample.TONE]
+    yield notes, hz, alike
 
 
 def _lasts(part):
@@ -221,7 +223,7 @@ def record(song: Song) -> Bank:
             for sound, parts in sounds.items()]
     for i, (sound, parts) in enumerate(sounds.items()):
         progress.report(sum(left[i:]), "Making instrument %d of %d", i + 1, len(sounds))
-        for notes, hz in _ranges(parts):
+        for notes, hz, alike in _ranges(parts):
             drum = isinstance(sound, int)
             if drum:
                 made, hz = _drum(song.drums[sound]), 1.0
@@ -229,6 +231,12 @@ def record(song: Song) -> Bank:
                 made = _square(notes, hz, song.frame)
             else:
                 made = _fm(notes, hz, previous, lasts)
+                if made.loop is None:
+                    # The higher a note, the sooner this ends. Record it high enough to last until each of them is let go.
+                    lowest = max(min(lasts[n], n.held) * _hz(n) for n in notes) * made.rate / len(made.wave)
+                    if lowest > hz:
+                        hz = min((p for p in alike if p >= lowest), default=max(alike))
+                        made = _fm(notes, hz, previous, lasts)
             tuning = tune(made.rate, hz, [p for n in notes for _, p in n.pitches], drum)
             numbers.update(dict.fromkeys(notes, len(instruments)))
             release = 0 if drum or made.loop is None else _release(notes, lasts)

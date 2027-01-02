@@ -23,19 +23,32 @@ def test_recording_holds_nothing_that_would_fold_back(song):
 def test_sound_is_divided_if_the_limit_makes_low_notes_dull(song):
     bright = {1: .1, 24: 1}  # 4.8 kHz on the low note, more than it may keep for the high one
     notes = [_note(song.parts[0], hz, bright) for hz in (200, 1600)]
-    assert [len(served) for served, _ in record._ranges(notes)] == [1, 1]
+    assert [len(served) for served, *_ in record._ranges(notes)] == [1, 1]
     plain = [_note(song.parts[0], hz, {1: 1, 2: .5}) for hz in (200, 1600)]
-    assert [len(served) for served, _ in record._ranges(plain)] == [2]
+    assert [len(served) for served, *_ in record._ranges(plain)] == [2]
 
 
 def test_recording_pitch_is_the_one_with_the_closest_timbre(song):
     # Two notes alike and one between them and another: that one is closest to all, though it's not in the middle.
     notes = [_note(song.parts[0], hz, {1: 1, 4: level}) for hz, level in ((400, .75), (500, .5), (600, 1))]
-    (served, hz), = record._ranges(notes)
+    (served, hz, _), = record._ranges(notes)
     assert len(served) == 3 and hz == 400
 
 
 def test_note_that_starts_silent_has_no_say(song):
     notes = [_note(song.parts[0], hz, {1: 1, 4: level}) for hz, level in ((300, 0), (400, .75), (500, .5), (600, 1))]
     silent = replace(notes[0], audio=np.zeros_like(notes[0].audio))
-    assert [hz for _, hz in record._ranges([silent, *notes[1:]])] == [400]
+    assert [hz for _, hz, _ in record._ranges([silent, *notes[1:]])] == [400]
+
+
+def test_a_sound_without_a_loop_is_recorded_high_enough_for_its_highest_note(song, monkeypatch):
+    made = []
+
+    def short(notes, hz, previous, lasts):
+        made.append(hz)
+        return record.sample.Sample(b'', np.zeros(round(0.25 * 8000)), 8000, None, 0)
+
+    monkeypatch.setattr(record, '_fm', short)
+    notes = [_note(song.parts[0], hz, {1: 1, 4: level}) for hz, level in ((400, .75), (500, .5), (600, 1))]
+    record.record(replace(song, parts=notes))
+    assert made == [400, 500]  # the highest sounds for 0.2 s, and at 500 Hz it gets 0.208 of the 0.25 s
