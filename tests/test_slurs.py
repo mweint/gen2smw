@@ -3,6 +3,7 @@
 import numpy as np
 
 from gen2smw import emulator
+from gen2smw.instruments import record
 from gen2smw.reading import fm, slurs, ym2612 as ym
 from gen2smw.reading.song import Part
 from gen2smw.reading.vgm import RATE
@@ -35,3 +36,9 @@ def test_an_attack_that_is_heard_stays_a_note(monkeypatch):
     assert len(slurs.join([_part(0, 220.0), _part(RATE // 4, 262.0)], None, 735)) == 2
     monkeypatch.setattr(emulator, 'render', _render(0.01))
     assert len(slurs.join([_part(0, 220.0), _part(RATE // 4, 262.0, attack=0.2)], None, 735)) == 2
+
+
+def test_an_instrument_is_not_recorded_from_a_swallowed_note():
+    notes = [_part(i * RATE // 4, 220.0) for i in range(4)]
+    swallowed = Part(notes[2].source, notes[2].start, notes[2].audio * 0.03)
+    assert swallowed not in record._struck([*notes[:2], notes[3]]) and len(record._struck([*notes[:2], swallowed, notes[3]])) == 3

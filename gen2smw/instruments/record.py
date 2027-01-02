@@ -1,6 +1,7 @@
 """Decide pitch ranges from the source before recording each sound once."""
 
 from dataclasses import dataclass, replace
+from statistics import median_high
 
 import numpy as np
 
@@ -17,6 +18,7 @@ from .tuning import Tuning, tune
 RELEASED = 8  # dB down, where a held extension sounds as long as the release
 SILENT = 36  # dB down, no audible tail left
 ATTACK = 0.1  # seconds of the attack used to compare timbre
+HALF = 10  # dB down, half as loud to a listener (Stevens 1955, J. Acoust. Soc. Am. 27, 815)
 WINDOW = 0.05  # seconds, integrate several periods even at bass pitches
 
 
@@ -74,12 +76,26 @@ def _difference(note, other, notes):
     return np.sqrt(np.average(delta ** 2, weights=there[heard]))
 
 
+def _struck(notes):
+    """Without the notes whose attack the chip swallowed, as it can when one interrupts the note before it.
+
+    They are far softer than others of the same pitch.
+    """
+    size, pitches = round(ATTACK * SNES_RATE), {}
+    for n in notes:
+        level = 10 * np.log10(np.mean(n.audio[:size].astype(float) ** 2) + 1e-12)
+        pitches.setdefault(_hz(n), []).append((level + ym.ATTENUATION_STEP * n.source.volumes[0][1], n))
+    usual = {hz: median_high([level for level, _ in same]) for hz, same in pitches.items()}
+    return [n for hz, same in pitches.items() for level, n in same if level > usual[hz] - HALF]
+
+
 def _ranges(notes):
     """The notes that one recording serves, and the pitch whose recording plays all of them with the closest timbre.
 
     They're divided only where no pitch has the timbre of all of them.
     """
-    pitches = {_hz(n): n for n in sorted(notes, key=lambda n: (_hz(n), n.held))}  # the longest note of each
+    usual = _struck(notes) if isinstance(getattr(notes[0].source, 'patch', None), ym.Patch) else notes
+    pitches = {_hz(n): n for n in sorted(usual, key=lambda n: (_hz(n), n.held))}  # the longest note of each
     hz = min(pitches)
     if not isinstance(notes[0].source, Hit) and len(pitches) > 1:
         errors = {hz: max(_difference(note, other, notes) for other in pitches.values()) for hz, note in pitches.items()}
@@ -134,7 +150,7 @@ def _fm(notes, hz, previous, lasts):
     """A typical attack and key-off describe the patch even when one note is very long."""
     longest = max(n.held for n in notes)
     usual = np.median([n.held for n in notes])
-    middle = min((n for n in notes if _hz(n) == hz), key=lambda n: abs(n.held - usual))
+    middle = min((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: abs(n.held - usual))
     # Summed carriers can clip in the YM mixer at full level.
     attenuation = round(np.median([n.source.volumes[0][1] for n in notes]))
     ring = max(0, max(lasts[n] for n in notes) - longest)
