@@ -20,6 +20,8 @@ TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordin
 MIN_TOP = 3200  # Hz, retain the attack even on bass sounds
 POWER = 1 - 1e-4  # over 40 dB down, masked by the note
 RATE_RATIO = 2.5  # Nyquist plus the transition band
+# YIN's tolerance, not an audibility threshold: de Cheveigne & Kawahara (2002), sec. II D, https://doi.org/10.1121/1.1458024
+APERIODIC = 0.1
 KNEE = 0.47  # of the rate, just below Nyquist, where the low pass starts
 FADE = 0.005  # seconds to avoid a click at the end of a one-shot
 # S-DSP samples per exponential step. Zero holds indefinitely.
@@ -153,24 +155,31 @@ def turn(bands):
     return (back[-1] + away[0] + 1) / (last / first) * STEP
 
 
+def _irregular(wave, period):
+    """How much of a sound isn't the same a period later, from 0 to 1 for noise, or 0 if it's too short to tell."""
+    lag = period * SNES_RATE
+    count = len(wave) - math.ceil(lag)
+    if count <= 0:
+        return 0
+    a = wave[:count] - wave[:count].mean()
+    b = np.interp(np.arange(count) + lag, np.arange(len(wave)), wave)
+    b -= b.mean()
+    energy = np.sqrt(np.sum(a * a) * np.sum(b * b))
+    return 1 - np.sum(a * b) / energy if energy else 0
+
+
 def _period(bands, hz, repeating, wobble, wave):
     """Two cycles include half-frequency operators. SSG-EG and the chip's tremolo can repeat a longer envelope."""
     period = 2 / hz
-    lag = period * SNES_RATE
-    count = len(wave) - math.ceil(lag)
-    if count > 0:
-        a = wave[:count] - wave[:count].mean()
-        b = np.interp(np.arange(count) + lag, np.arange(len(wave)), wave)
-        b -= b.mean()
-        energy = np.sqrt(np.sum(a * a) * np.sum(b * b))
-        # Gain-normalized cancellation; borrow YIN's 0.1 aperiodicity tolerance,
-        # not an audibility threshold: de Cheveigne & Kawahara (2002), sec. II D,
-        # https://doi.org/10.1121/1.1458024 . Fractional delay avoids rounding the pitch.
-        if energy and 1 - np.sum(a * b) / energy > 0.1:
+    if _irregular(wave, period) > APERIODIC:
+        # Detuned operators repeat a bit sooner or later. From about 20 cents on a note is heard to be out of tune
+        # (Larrouy-Maestri 2015, ESCOM).
+        period = min(period * 2 ** (np.arange(-20, 21) / 1200), key=lambda p: _irregular(wave, p) or 1)
+        if _irregular(wave, period) > APERIODIC:
             # At recorded pitch, PSG's 0.5 s avoids rapid motorboating, not all repetition:
             # Warren et al. (2001), https://doi.org/10.3758/BF03200511 , reports
             # motorboating at 50-250 ms, slower whooshing at 250-1000 ms.
-            period = max(period, 0.5)
+            period = max(2 / hz, 0.5)
     if repeating:  # first, because a loop of another length cuts the envelope off, and that's heard more than a vibrato
         repeated = turn(bands)
         if repeated:
