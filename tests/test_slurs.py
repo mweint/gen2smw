@@ -1,0 +1,37 @@
+"""Key-ons that a listener doesn't hear as attacks."""
+
+import numpy as np
+
+from gen2smw import emulator
+from gen2smw.reading import fm, slurs, ym2612 as ym
+from gen2smw.reading.song import Part
+from gen2smw.reading.vgm import RATE
+
+PATCH = ym.Patch(7, 0, 0, 0, ((0,) * len(ym.OPERATOR_REGISTERS),) * 4)
+
+
+def _part(start, hz, attack=1.0):
+    """A quarter second that goes from attack to 1 in level."""
+    note = fm.Note(0, start, start + RATE // 4, PATCH, 4, ((start, hz),), ((start, 0),), ((start, 3),), 0)
+    time = np.arange(emulator.SNES_RATE // 4) / emulator.SNES_RATE
+    return Part(note, start, np.sin(2 * np.pi * hz * time) * np.linspace(attack, 1, len(time)))
+
+
+def _render(level):
+    return lambda log: np.full((round(log.length / RATE * emulator.SNES_RATE), 2), level)
+
+
+def test_a_slow_attack_that_the_sound_before_covers_joins_the_notes(monkeypatch):
+    monkeypatch.setattr(emulator, 'render', _render(0.01))  # from silence it would start softly
+    first, second = _part(0, 220.0), _part(RATE // 4, 262.0)
+    whole, = slurs.join([first, second], None, 735)
+    assert [hz for _, hz in whole.pitches] == [220.0, 262.0]
+    assert whole.held == 0.5 and len(whole.audio) == emulator.SNES_RATE // 2
+    assert len(slurs.join([first, second], RATE // 4, 735)) == 2  # the loop comes back to the second
+
+
+def test_an_attack_that_is_heard_stays_a_note(monkeypatch):
+    monkeypatch.setattr(emulator, 'render', _render(0.7))  # a fast attack is as loud after silence
+    assert len(slurs.join([_part(0, 220.0), _part(RATE // 4, 262.0)], None, 735)) == 2
+    monkeypatch.setattr(emulator, 'render', _render(0.01))
+    assert len(slurs.join([_part(0, 220.0), _part(RATE // 4, 262.0, attack=0.2)], None, 735)) == 2

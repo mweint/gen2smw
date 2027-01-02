@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from gen2smw import emulator, progress
-from . import drums, fm, square, sn76489 as sn, ym2612 as ym
+from . import drums, fm, slurs, square, sn76489 as sn, ym2612 as ym
 from .vgm import Command, Log, RATE, UNHEARD
 
 Sound = fm.Note | drums.Hit
@@ -96,8 +96,10 @@ def read_song(log: Log) -> Song:
         voice = [s for s, after in zip(voice, [*voice[1:], None])
                  if after is None or after.start - s.start > log.frame + UNHEARD]
         samples = _samples(kit.square, log.length) if kit.square.voices[:1] == (number,) else None
+        notes = []
         for s, end in zip(voice, [*(n.start for n in voice[1:]), log.length]):
             first, last = (round(t * emulator.SNES_RATE / RATE) for t in (s.start, end))
             wave = samples if isinstance(s, drums.Hit) and number in sn.VOICES else waves[number]
-            parts.append(Part(s, s.start - origin, wave[first:last]))
+            notes.append(Part(s, s.start - origin, wave[first:last]))
+        parts += slurs.join(notes, loop.start if loop else None, log.frame)
     return Song(sorted(parts, key=lambda p: p.start), kit.drums, log.frame, loop)

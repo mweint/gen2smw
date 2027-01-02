@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 
 from . import ym2612 as ym
 from .sn76489 import Waveform
-from .vgm import Log, UNHEARD
+from .vgm import Command, Log, UNHEARD
 from .ym2612 import Patch, Speakers
 
 
@@ -116,3 +116,10 @@ def read(log: Log) -> list[Note]:
         voice.settle(log.length)
         voice.stop(log.length)
     return [note for voice in voices for note in voice.notes]
+
+
+def strike(commands, time, note, attenuation):
+    # The chip's tremolo stays on, because without it the operators that have it stay at their quietest.
+    writes = [(ym.LFO, note.lfo), *ym.patch_writes(replace(note.patch, vibrato=0), attenuation, 0),
+              *ym.pitch_writes(note.octave, note.pitches[0][1], 0), (ym.KEY, note.patch.started << 4)]
+    commands.extend(Command(time, 0, reg, value) for reg, value in writes)

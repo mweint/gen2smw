@@ -6,7 +6,7 @@ import numpy as np
 
 from gen2smw import emulator, progress
 from gen2smw.emulator import SNES_RATE
-from gen2smw.reading import sn76489 as sn, ym2612 as ym
+from gen2smw.reading import fm, sn76489 as sn, ym2612 as ym
 from gen2smw.reading.drums import Hit
 from gen2smw.reading.song import Song, Part
 from gen2smw.reading.vgm import Command, Log, RATE, SQUARE
@@ -117,21 +117,14 @@ def _release(notes, lasts):
     return 1 + int(abs(np.log(sample.SLOPES[1:] * -np.median(whole) / RELEASED)).argmin())
 
 
-def _strike(commands, time, note, attenuation):
-    # The chip's tremolo stays on, because without it the operators that have it stay at their quietest.
-    writes = [(ym.LFO, note.lfo), *ym.patch_writes(replace(note.patch, vibrato=0), attenuation, 0),
-              *ym.pitch_writes(note.octave, note.pitches[0][1], 0), (ym.KEY, note.patch.started << 4)]
-    commands.extend(Command(time, 0, reg, value) for reg, value in writes)
-
-
 def _take(part, before, held, attenuation, ring):
     """Key-on resumes from the level the preceding key left in the operators."""
     commands, start = [], 0
     if before is not None and not isinstance(before, Hit):
         start = part.source.start - before.start
-        _strike(commands, 0, before, before.volumes[0][1])
+        fm.strike(commands, 0, before, before.volumes[0][1])
         commands.append(Command(min(start, before.end - before.start), 0, ym.KEY, 0))
-    _strike(commands, start, part.source, attenuation)
+    fm.strike(commands, start, part.source, attenuation)
     commands.append(Command(start + round(held * RATE), 0, ym.KEY, 0))
     log = Log(tuple(commands), start + round((held + ring) * RATE))
     return emulator.render(log).mean(1)[round(start * SNES_RATE / RATE):]
