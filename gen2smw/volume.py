@@ -41,6 +41,7 @@ def _registers(pan):
 
 
 REGISTERS = _registers(CENTER)
+LOUDNESS = 20 * np.log10(np.maximum(REGISTERS, 1e-12))
 STEPS, FIRST, WIDTH = np.unique(REGISTERS, return_index=True, return_counts=True)
 # A fade interpolates the input v, never the rounded register. The middle of each
 # plateau leaves equal room for a fade approaching from either direction.
@@ -223,13 +224,14 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
     for note, (_, base, curve, tremolo) in measured.items():
         own[note] = _commands(_levels(base, curve, gain), tremolo)
         lower, upper = _bounds(np.minimum(curve * gain, STEPS[-1]), CHANGE)
-        levels[note] = min(base * gain, STEPS[-1])
-        (low,), (high,) = _bounds(np.array([levels[note]]), SAME)
+        level = np.minimum([base * gain], STEPS[-1])
+        levels[note] = 20 * np.log10(level[0] + 1e-12)
+        (low,), (high,) = _bounds(level, SAME)
         bounds[note] = max(low, lower.max()), min(high, upper.min()), lower, upper
         players[note.instrument].append(note)
 
     def off(note, changes):
-        return abs(20 * np.log10(max(REGISTERS[changes[0].volume], 1) / (levels[note] + 1e-12)))
+        return abs(LOUDNESS[changes[0].volume] - levels[note])
 
     def fits(note, changes):
         low, high, lower, upper = bounds[note]
@@ -248,7 +250,7 @@ def volumes(lines: list[list[Written]], bank: Bank, beat: Beat) -> dict[Written,
         def plain(changes):
             return -len(changes), changes in usual, -sum(off(note, changes) for note in times)
         steady = [(Change(0, 0, int(volume), tremolo),) for volume in CENTERS[1:]
-                  for tremolo in {own[note][0].tremolo for note in times}]
+                  for tremolo in dict.fromkeys(own[note][0].tremolo for note in times)]
         return alike(times, dict.fromkeys([*steady, *(own[note] for note in times)]), fits, plain)
 
     usual = {instrument: set(choose(notes, near).values()) for instrument, notes in players.items()}
