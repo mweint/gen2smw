@@ -119,10 +119,8 @@ def _groups(values):
 
 
 def _levels(base, curve, gain):
-    """Keep one volume as long as nobody hears the difference, then the longest straight fade that stays as close.
-
-    Each fade starts at the volume that the last one really ended at.
-    """
+    """Keep one volume if nobody hears the difference. Otherwise follow the wanted one with straight fades."""
+    curve = np.minimum(curve, STEPS[-1] / gain)  # the chip gets no louder
     def steps(level):
         db = 20 * np.log10(np.maximum(STEPS, 1e-12))
         return abs(db - 20 * np.log10(np.maximum(gain * np.atleast_1d(level), 1e-12))[:, None]).argmin(axis=1)
@@ -133,23 +131,27 @@ def _levels(base, curve, gain):
     if lower.max() <= upper.min():
         yield 0, 0, int(np.clip(volume, lower.max(), upper.min()))
         return
-    at, volume = 0, int(wanted[0])
-    yield 0, 0, volume
-    while at < size:
-        outside = np.flatnonzero((volume < lower[at:]) | (volume > upper[at:]))
-        if not len(outside):
-            return
-        ticks = np.arange(1, min(MAX_FADE, size - at) + 1)
-        low = np.maximum.accumulate((lower[at:at + len(ticks)] - volume) / ticks)
-        high = np.minimum.accumulate((upper[at:at + len(ticks)] - volume) / ticks)
-        duration = int(np.flatnonzero(low <= high)[-1]) + 1
-        if duration <= outside[0]:  # a fade from here gets no further than the same volume does
-            at += int(outside[0])
-            continue
-        slope = np.clip((wanted[at + duration - 1] - volume) / duration, low[duration - 1], high[duration - 1])
-        volume = round(volume + slope * duration)
-        yield at, duration if duration > 1 else 0, volume
-        at += duration
+    # Straight lines from point to point of the wanted volume, so that a note's start and its end are both right.
+    # As few fades as stay within what is heard, and of those the closest (Imai & Iri 1986, polygonal approximation).
+    best = [(0, 0.0, 0)] + [(size, np.inf, 0)] * (size - 1)  # fades up to each tick, their squared error, the last start
+    for at in range(size - 1):
+        ticks = np.arange(1, size - at)
+        rise = wanted[at + 1:] - wanted[at]
+        slope = rise / ticks
+        low = np.maximum.accumulate((lower[at + 1:] - wanted[at]) / ticks)
+        high = np.minimum.accumulate((upper[at + 1:] - wanted[at]) / ticks)
+        error = np.cumsum(rise ** 2) - 2 * slope * np.cumsum(rise * ticks) + slope ** 2 * np.cumsum(ticks ** 2)
+        fades, before, _ = best[at]
+        for i in np.flatnonzero((low <= slope) & (slope <= high) & ((ticks <= MAX_FADE) | (rise == 0))):
+            best[at + 1 + i] = min(best[at + 1 + i], (fades + (rise[i] != 0), before + error[i], at))
+    points = [size - 1]
+    while points[-1]:
+        points.append(best[points[-1]][2])
+    points.reverse()
+    yield 0, 0, int(wanted[0])
+    for at, end in zip(points, points[1:]):
+        if wanted[end] != wanted[at]:  # the driver takes a fade's first step in the tick where it's written
+            yield at + 1, end - at if end - at > 1 else 0, int(wanted[end])
 
 
 def _mix(parts):
