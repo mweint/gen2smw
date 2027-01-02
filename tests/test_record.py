@@ -53,8 +53,8 @@ def test_note_that_starts_silent_has_no_say(song):
 def test_a_sound_without_a_loop_is_recorded_high_enough_for_its_highest_note(song, monkeypatch):
     made = []
 
-    def short(notes, hz, previous, lasts):
-        made.append(hz)
+    def short(notes, middle, previous, lasts):
+        made.append(record._hz(middle))
         return record.sample.Sample(b'', np.zeros(round(0.25 * 8000)), 8000, None, 0)
 
     monkeypatch.setattr(record, '_fm', short)
@@ -73,7 +73,7 @@ def test_the_chip_fade_lasts_as_long_as_the_slowest_note_is_heard(song, monkeypa
                  for hz, fall in ((200, 20), (400, 25))]
     monkeypatch.setattr(record, '_struck', lambda notes: notes)
     monkeypatch.setattr(record, '_take', lambda *_: high.audio)
-    made = record._fm([low, high], 400, {low: None, high: None}, {low: 2., high: 2.})
+    made = record._fm([low, high], high, {low: None, high: None}, {low: 2., high: 2.})
     assert made.loop is not None
     heard = record.last_above(record.levels(low.audio), record.GONE) * record.STEP
     faded = 20 * np.log10(record.sample._held(heard, made.shape, made.sustain))

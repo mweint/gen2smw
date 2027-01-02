@@ -184,15 +184,30 @@ def _take(part, before, held, attenuation, ring):
     return emulator.render(log).mean(1)[round(start * SNES_RATE / RATE):]
 
 
-def _fm(notes, hz, previous, lasts):
-    """A typical attack and key-off describe the patch even when one note is very long."""
-    longest = max(n.held for n in notes)
+def _typical(notes, hz):
+    """The notes that one recording serves, with a typical one of them at this pitch to record.
+
+    Something in a sound may ring only after the key-on, and not when the chip strikes it again. Then it's the note that is closest
+    to all, or one of each kind where either is heard to be further off than it would be from its own.
+    """
     usual = np.median([n.held for n in notes])
-    again, sounds = any(n.since for n in notes), {(_hz(n), n.since): n for n in notes}
-    counts = Counter((_hz(n), n.since) for n in notes)
-    # Something in the sound may ring only after the key-on, and not when the chip strikes it again. Take what's closest to all.
-    middle = min((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: (again and (n.held < usual, sum(
-        counts[sound] * _through(n, other, notes, other.held) for sound, other in sounds.items())), abs(n.held - usual)))
+    there = sorted((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: abs(n.held - usual))
+    if len({n.since > 0 for n in notes}) == 1:
+        return [(notes, there[0])]
+    there = [n for n in there if n.held >= usual]
+    counts, sounds = Counter((_hz(n), n.since) for n in notes), {(_hz(n), n.since): n for n in notes}
+    offs = np.array([[_through(n, sounds[sound], notes, sounds[sound].held) for n in there] for sound in counts])
+    weights, again = np.array(list(counts.values())), np.array([since > 0 for _, since in counts])
+    best = (weights @ offs).argmin()
+    kinds = np.array([np.average(offs[kind], axis=0, weights=weights[kind]) for kind in (~again, again)])
+    if (kinds[:, best] - kinds.min(axis=1)).max() <= sample.TONE:
+        return [(notes, there[best])]
+    return [([n for n in notes if (n.since > 0) == kind], there[i]) for kind, i in enumerate(kinds.argmin(axis=1))]
+
+
+def _fm(notes, middle, previous, lasts):
+    """A typical attack and key-off describe the patch even when one note is very long."""
+    longest, hz = max(n.held for n in notes), _hz(middle)
     # Summed carriers can clip in the YM mixer at full level.
     attenuation = round(np.median([n.source.volumes[0][1] for n in notes]))
     ring = max(0, max(lasts[n] for n in notes) - longest)
@@ -264,22 +279,23 @@ def record(song: Song) -> Bank:
             for sound, parts in sounds.items()]
     for i, (sound, parts) in enumerate(sounds.items()):
         progress.report(sum(left[i:]), "Making instrument %d of %d", i + 1, len(sounds))
-        for notes, hz, alike in _ranges(parts):
-            drum = isinstance(sound, int)
-            if drum:
-                made, hz = _drum(song.drums[sound]), 1.0
-            elif isinstance(sound, sn.Waveform):
-                made = _square(notes, hz, song.frame)
-            else:
-                made = _fm(notes, hz, previous, lasts)
-                if made.loop is None:
-                    # The higher a note, the sooner this ends. Record it high enough to last until each of them is let go.
-                    lowest = max(min(lasts[n], n.held) * _hz(n) for n in notes) * made.rate / len(made.wave)
-                    if lowest > hz:
-                        hz = min((p for p in alike if p >= lowest), default=max(alike))
-                        made = _fm(notes, hz, previous, lasts)
-            tuning = tune(made.rate, hz, [p for n in notes for _, p in n.pitches], drum)
-            numbers.update(dict.fromkeys(notes, len(instruments)))
-            release = 0 if drum or made.loop is None else _release(notes, lasts, made)
-            instruments.append(Instrument(made, tuning, release))
+        for whole, hz, alike in _ranges(parts):
+            for notes, middle in _typical(whole, hz) if isinstance(sound, ym.Patch) else [(whole, None)]:
+                drum = isinstance(sound, int)
+                if drum:
+                    made, hz = _drum(song.drums[sound]), 1.0
+                elif isinstance(sound, sn.Waveform):
+                    made = _square(notes, hz, song.frame)
+                else:
+                    made = _fm(notes, middle, previous, lasts)
+                    if made.loop is None:
+                        # The higher a note, the sooner this ends. Record it high enough to last until each of them is let go.
+                        lowest = max(min(lasts[n], n.held) * _hz(n) for n in notes) * made.rate / len(made.wave)
+                        if lowest > hz:
+                            hz = min((p for p in alike if p >= lowest), default=max(alike))
+                            made = _fm(notes, _typical(notes, hz)[0][1], previous, lasts)
+                tuning = tune(made.rate, hz, [p for n in notes for _, p in n.pitches], drum)
+                numbers.update(dict.fromkeys(notes, len(instruments)))
+                release = 0 if drum or made.loop is None else _release(whole, lasts, made)
+                instruments.append(Instrument(made, tuning, release))
     return Bank(instruments, numbers, lasts)
