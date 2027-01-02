@@ -14,6 +14,7 @@ LETTERS = 'c c+ d d+ e f f+ g g+ a a+ b'.split()
 PAN = {Speakers.RIGHT: 0, Speakers.BOTH: 10, Speakers.LEFT: 20}
 FIRST = 30  # first custom instrument
 NO_RELEASE = '(!1,0)'
+STOP = '(!1,7)'  # no release either, but the envelope still comes back after the note before
 
 
 def _length(ticks):
@@ -76,7 +77,7 @@ def _note(n, pitch, volume, beat, state, seam, tempos=(), releases=()):
             commands[pos - n.start].append(command)
     commands[0] += _settings(state, '@', f'@{FIRST + n.instrument}')
     if releases:
-        commands[0] += _settings(state, 'release', releases[n.instrument])
+        commands[0] += _settings(state, 'release', STOP if n.stops else releases[n.instrument])
     vib = '$DF' if not pitch.vibrato else '$DE$%02X$%02X$%02X' % (pitch.wait, *pitch.vibrato)
     # A zero-speed vibrato keeps the driver's fractional pitch updates active on ties.
     if len(pitch.bends) > 1 and not pitch.vibrato:

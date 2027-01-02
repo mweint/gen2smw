@@ -9,6 +9,7 @@ import numpy as np
 from .bars import alike, places
 from .beat import Beat, QUARTER
 from .channels import Play
+from .emulator import SNES_RATE
 from .instruments.power import STEP, last_above, levels
 from .instruments.record import SILENT, Bank
 from .instruments.sample import SLOPES
@@ -44,6 +45,7 @@ class Written(Play):
     ticks: int
     gate: int = 7
     rests: int = 0  # ticks of rest after it that have to be one rest, so that it can ring out
+    stops: bool = False  # let go of without the instrument's release
 
     @property
     def end(self):
@@ -88,7 +90,7 @@ def _forms(limit, wanted, least, most, bar_end, bar, rings):
 
 def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Written]]:
     """A note is let go of when the game does, as far as a listener notices. An instrument has one usual gate."""
-    heard, forms, rests, usual = {}, {}, {}, defaultdict(Counter)
+    heard, forms, rests, usual, dead = {}, {}, {}, defaultdict(Counter), set()
     seam = beat.loop.start if beat.loop else 0
     for line in channels:
         end = beat.loop.stop if beat.loop else float('inf')
@@ -106,7 +108,11 @@ def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Wri
             runs = len(item.sample.wave) / item.sample.rate * item.tuning.hz / min(hz for _, hz in play.part.pitches)
             over = item.sample.loop is None and runs <= sounds + off
             heard[play] = limit, wanted, wanted if out else wanted - close, limit if over or out else wanted + close
-            ring = item.release and floor(beat.duration(play.start, (last_above(levels(play.part.audio), SILENT) + 1) * STEP - off))
+            rung = (last_above(levels(play.part.audio), SILENT) + 1) * STEP
+            ring = item.release and floor(beat.duration(play.start, rung - off))
+            # The game can also silence a note that would ring. At the log's end there's no telling.
+            if item.release and play.part.held <= sounds and rung <= sounds + off < len(play.part.audio) / SNES_RATE:
+                dead.add(play)
 
             def rings(form, start=play.start, ring=ring, limit=limit):
                 # What the song comes back to starts with a rest of its own.
@@ -134,4 +140,5 @@ def lengths(channels: list[list[Play]], beat: Beat, bank: Bank) -> list[list[Wri
             return counts[gate], gate, ticks == room, bool(word), -word.count('.'), -sum(
                 abs(sounding(*form) - heard[play][1]) for play in times)
         chosen |= alike(times, dict.fromkeys(form for play in times for form in forms[play]), fits, plain)
-    return [[Written(play.part, play.start, play.instrument, *chosen[play], rests[play](chosen[play]) or 0) for play in line] for line in channels]
+    return [[Written(play.part, play.start, play.instrument, *chosen[play], rests[play](chosen[play]) or 0,
+                     play in dead and chosen[play][0] < heard[play][0]) for play in line] for line in channels]

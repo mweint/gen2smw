@@ -61,3 +61,21 @@ def test_a_note_that_ran_out_is_not_let_go_of_while_its_sample_still_sounds(song
     fades = replace(item, release=9, sample=replace(item.sample, sustain=24))  # 24 falls 36 dB in 0.33 seconds
     first, _ = lengths.lengths([line], timing, replace(bank, instruments=[fades], lasts={a: .15, b: b.held}))[0]
     assert fades.sample.envelope(first.sounds * timing.tick) < 10 ** (-lengths.SILENT / 20) * 1.1
+
+
+def test_a_note_that_the_game_silences_gets_no_release(song, bank):
+    a, b, *_ = song.parts
+    time = np.arange(SNES_RATE) / SNES_RATE
+    sound = np.sin(2 * np.pi * 220 * time)
+    part = replace(a, source=replace(a.source, end=a.source.start + RATE // 10), audio=np.where(time < .1, sound, 0))
+    timing = beat.Beat(.01, {}, 192, None)
+    fades = replace(bank, instruments=[replace(item, release=9) for item in bank.instruments])
+
+    def first(audio, after):
+        silenced = replace(part, audio=audio)
+        line = [channels.Play(silenced, 0, 0), channels.Play(b, after, 0)]
+        return lengths.lengths([line], timing, replace(fades, lasts={silenced: .1, b: b.held}))[0][0]
+    assert first(part.audio, 96).stops
+    assert not first(sound * 10 ** (-time), 96).stops  # it rings
+    assert not first(part.audio[:SNES_RATE // 10], 96).stops  # the log ends
+    assert not first(part.audio, 8).stops  # the next note is right after it
