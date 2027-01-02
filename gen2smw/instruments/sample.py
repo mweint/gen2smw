@@ -11,7 +11,8 @@ from . import brr, interpolation
 from .power import GONE, STEP, band_power, levels
 
 TONE, LEVEL = 5.3, 3  # dB, audible differences in colour and level
-MIX = 2.7  # dB in any audible band, since the loop colours every note
+LOUDNESS = 0.3  # the power of a band's energy that a listener hears as its loudness (Stevens 1957, Psychol. Rev. 64, 153)
+NOTICED = 1  # dB, the smallest change in level that's heard (Jesteadt et al. 1977, J. Acoust. Soc. Am. 61, 169)
 
 TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordings
 MIN_TOP = 3200  # Hz, retain the attack even on bass sounds
@@ -69,7 +70,7 @@ def _envelope(envelopes, relative, floor, stored_time, stored_db):
             shape, rate = int(SHAPES[best]), int(RATES[best])
             inverse = stored_db - 20 * np.log10(_held(stored_time, shape, rate))
             if np.max(inverse) <= LEVEL:
-                return shape, rate, 10 ** (played[best] / 10)
+                return shape, rate
 
 
 @np.errstate(divide='ignore')
@@ -160,11 +161,12 @@ def _loop(wave, hz, rate, seconds, repeating, wobble, audible):
     last = np.flatnonzero(power >= floor)[-1] + 1
     # Include the first complete quiet window: a held key can already be silent.
     stop = min(len(power), last + round(0.05 / STEP))
-    # The attack is identical in the recording and the instrument. Compare
-    # both complete notes, so a quiet tail only contributes its own energy.
-    energy = np.cumsum(bands[:, :stop], axis=1)
-    share = energy[:, -1] / energy[:, -1].sum()
-    heard = share > 10 ** (-GONE / 10)
+    energy = bands[:, :last]
+    total = energy.sum(axis=1)
+    kept = total > total.sum() * 10 ** (-GONE / 10)
+    colour = energy / energy.sum(axis=0)
+    loud = np.where(colour > colour.max(axis=0) * 10 ** (-GONE / 10), colour, 0) ** LOUDNESS
+    heard = power[:last] >= floor
     time = np.arange(len(wave)) / SNES_RATE
     with np.errstate(divide='ignore'):
         db = 20 * np.log10(abs(wave) / max(abs(wave).max(), np.finfo(float).tiny))
@@ -172,11 +174,23 @@ def _loop(wave, hz, rate, seconds, repeating, wobble, audible):
     if audible > last * STEP + 0.05:
         # A lower note fades more slowly than the recording. No volume command brings back what the chip has faded out.
         envelopes[_held(audible, SHAPES, RATES) < 10 ** (-GONE / 20)] = np.nan
-    best, choice = np.inf, None
+    offs = {}
     for i in range(first, last - width):
-        start = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK
-        if (start + length) / rate >= seconds or (start + length) // brr.BLOCK * brr.BLOCK_BYTES > brr.MEMORY:
+        end = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK + length
+        if end / rate >= seconds or end // brr.BLOCK * brr.BLOCK_BYTES > brr.MEMORY:
             break
+        turn = i + (np.arange(last - i) * STEP % period / STEP).astype(int)
+        # The whole note, where its loudest moments count most.
+        played = energy[:, :i].sum(axis=1) + colour[:, turn] @ energy[:, i:].sum(axis=0)
+        if abs(10 * np.log10(played[kept] / total[kept])).max() <= TONE:
+            # Each moment by itself, as if every band were off by this many dB. The whole note alone lets a loop pass that
+            # starts while the sound is still bright, because the bright attack is the loudest part.
+            off = abs(loud[:, turn] - loud[:, i:]).sum(axis=0) / loud[:, i:].sum(axis=0)
+            offs[i] = 10 * np.log10(1 + off[heard[i:]].mean()) / LOUDNESS
+    # A sound that never settles gets the earliest loop that isn't heard to be further off than the closest one.
+    limit = max(TONE, min(offs.values(), default=0) + NOTICED)
+    for i in (i for i in offs if offs[i] <= limit):
+        start = round(i * STEP * rate / brr.BLOCK) * brr.BLOCK
         times = np.arange(stop - i)
         target = power[i:stop]
         phase = times * STEP % period / STEP if period > 2 / hz else np.zeros_like(times)
@@ -190,17 +204,9 @@ def _loop(wave, hz, rate, seconds, repeating, wobble, audible):
         envelope = _envelope(envelopes[:, i:], relative, 10 * np.log10(floor / np.maximum(reference, floor)),
                              np.minimum(time[:end], start / rate),
                              db[:end] - slope * np.maximum(time[:end] - start / rate, 0))
-        if envelope is None:
-            continue
-        shape, sustain, fade = envelope
-        turn = (bands[:, i:i + width] / 10 ** (slope * np.arange(width) * STEP / 10)).mean(axis=1)
-        played = energy[:, i - 1] + turn * fade.sum()
-        error = max(abs(10 * np.log10(played[heard] / played.sum() / share[heard])))
-        if error <= TONE and error < best:
-            best, choice = error, (rate, start, length, shape, sustain, slope)
-            if best <= MIX:
-                break
-    return choice
+        if envelope:
+            return rate, start, length, *envelope, slope
+    return None
 
 
 def _resample(wave, count, rate):
