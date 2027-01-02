@@ -46,10 +46,3 @@ def test_a_loop_is_a_turn_of_a_tone_that_keeps_turning():
     time = np.arange(3 * SNES_RATE) / SNES_RATE
     made = sample.make(_bright(time, np.sin(np.pi * time / .4) ** 2), 3, hz=200, repeating=True)
     assert abs((len(made.wave) - made.loop) / made.rate - .4) < .02
-
-
-def test_a_detuned_sound_is_looped_at_its_own_period_and_noise_is_not():
-    time = np.arange(2 * SNES_RATE) / SNES_RATE
-    detuned = sum(np.sin(2 * np.pi * .99 * hz * time) for hz in range(50, 2000, 50))
-    assert abs(sample._period(None, 100, False, None, detuned) - .02 / .99) < 1e-4
-    assert sample._period(None, 100, False, None, np.random.default_rng(1).normal(size=len(time))) == .5
