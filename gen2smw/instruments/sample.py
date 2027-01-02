@@ -22,7 +22,7 @@ FADE = 0.005  # seconds to avoid a click at the end of a one-shot
 # S-DSP samples per exponential step. Zero holds indefinitely.
 PERIODS = np.array([np.inf, 2048, 1536, 1280, 1024, 768, 640, 512, 384, 320, 256, 192, 160, 128, 96, 80, 64, 48, 40, 32,
                     24, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2, 1])
-SLOPES = 20 * np.log10(1 - 1 / 256) * SNES_RATE / PERIODS  # dB/s; record.py's PSG chooser still uses this
+SLOPES = 20 * np.log10(1 - 1 / 256) * SNES_RATE / PERIODS  # dB/s
 # ADSR1 decay selects even rates 16..30; ADSR2 sustain levels are eighths of full scale.
 DECAY, LEVELS = np.indices((8, 8)).reshape(2, -1)
 # S-DSP's 11-bit decrement: https://snes.nesdev.org/wiki/DSP_envelopes
@@ -65,6 +65,14 @@ def _envelope(envelopes, relative, floor, stored_time, stored_db):
             inverse = stored_db - 20 * np.log10(_held(stored_time, shape, rate))
             if np.max(inverse) <= LEVEL:
                 return shape, rate, 10 ** (played[best] / 10)
+
+
+@np.errstate(divide='ignore')
+def nearest(time, fall, weights):
+    """The envelope of the chip that's nearest to a fall in dB since the first of these times."""
+    envelopes = 20 * np.log10(_held(time, SHAPES[:, None], RATES[:, None]))
+    best = ((envelopes - envelopes[:, :1] - fall) ** 2 @ weights).argmin()
+    return int(SHAPES[best]), int(RATES[best])
 
 
 @dataclass(frozen=True)
@@ -226,12 +234,12 @@ def make(wave, seconds, top=TOP, hz=None, repeating=False, ring=0, wobble=None):
     return _encode(samples, rate, start, sustain, shape)
 
 
-def periodic(wave, seconds, top, sustain=0):
+def periodic(wave, seconds, top, shape=7, sustain=0):
     """Put one entire period on a BRR block boundary, tuning for its exact duration."""
     count = brr.BLOCK * max(1, round(seconds * top * RATE_RATIO / brr.BLOCK))
     rate = count / seconds
     samples = _resample(wave, count, rate)
-    return _encode(samples - samples.mean(), rate, 0, sustain, 7)
+    return _encode(samples - samples.mean(), rate, 0, sustain, shape)
 
 
 def _encode(samples, rate, start, sustain, shape):

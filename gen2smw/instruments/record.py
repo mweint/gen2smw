@@ -157,17 +157,17 @@ def _fm(notes, hz, previous, lasts):
     return made
 
 
-def _sustain(notes, frame):
-    """Choose the S-DSP slope nearest the usual fall per second, independent of note level."""
-    slopes = []
+def _fade(notes, frame):
+    """The chip's envelope that's nearest to how the game moves the volume inside these notes, independent of their level."""
+    falls = []
     for n in notes:
         times, steps = np.array(n.source.volumes).T
         at = np.arange(n.source.start, n.source.end, frame)
-        if len(at) > 1:
-            level = np.array(sn.VOLUMES)[steps[np.searchsorted(times, at, 'right') - 1]]
-            time = (at - at.mean()) / RATE
-            slopes.append(time @ (20 * np.log10(level)) / (time @ time))
-    return int(abs(sample.SLOPES - np.median(slopes)).argmin()) if slopes else 0
+        level = 20 * np.log10(np.array(sn.VOLUMES)[steps[np.searchsorted(times, at, 'right') - 1]])
+        falls.append(level - level[0])
+    counts = np.array([sum(len(fall) > i for fall in falls) for i in range(max(map(len, falls)))])
+    usual = np.array([sum(fall[i] for fall in falls if len(fall) > i) for i in range(len(counts))]) / counts
+    return sample.nearest((np.arange(len(counts)) + 0.5) * frame / RATE, usual, counts)
 
 
 def _square(notes, hz, frame):
@@ -178,7 +178,7 @@ def _square(notes, hz, frame):
     wave = emulator.render(Log(writes, round((period + 2 * ATTACK) * RATE))).mean(1)
     top = _top(notes, hz)
     wave = _limit(wave, top)[round(ATTACK * SNES_RATE):]
-    return sample.periodic(wave, period, min(sample.TOP, top), _sustain(notes, frame))
+    return sample.periodic(wave, period, min(sample.TOP, top), *_fade(notes, frame))
 
 
 def _drum(drum):
