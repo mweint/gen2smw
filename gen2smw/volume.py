@@ -133,20 +133,23 @@ def _levels(base, curve, gain):
         return
     # Straight lines from point to point of the wanted volume, so that a note's start and its end are both right.
     # As few fades as stay within what is heard, and of those the closest (Imai & Iri 1986, polygonal approximation).
-    best = [(0, 0.0, 0)] + [(size, np.inf, 0)] * (size - 1)  # fades up to each tick, their squared error, the last start
+    fades, errors, starts = np.full(size, size), np.full(size, np.inf), np.zeros(size, int)  # of the best way to each tick
+    fades[0] = errors[0] = 0
     for at in range(size - 1):
         ticks = np.arange(1, size - at)
         rise = wanted[at + 1:] - wanted[at]
         slope = rise / ticks
         low = np.maximum.accumulate((lower[at + 1:] - wanted[at]) / ticks)
         high = np.minimum.accumulate((upper[at + 1:] - wanted[at]) / ticks)
-        error = np.cumsum(rise ** 2) - 2 * slope * np.cumsum(rise * ticks) + slope ** 2 * np.cumsum(ticks ** 2)
-        fades, before, _ = best[at]
-        for i in np.flatnonzero((low <= slope) & (slope <= high) & ((ticks <= MAX_FADE) | (rise == 0))):
-            best[at + 1 + i] = min(best[at + 1 + i], (fades + (rise[i] != 0), before + error[i], at))
+        error = errors[at] + np.cumsum(rise ** 2) - 2 * slope * np.cumsum(rise * ticks) + slope ** 2 * np.cumsum(ticks ** 2)
+        count, known = fades[at] + (rise != 0), fades[at + 1:]
+        better = (low <= slope) & (slope <= high) & ((ticks <= MAX_FADE) | (rise == 0)) & (
+            (count < known) | (count == known) & (error < errors[at + 1:]))
+        for best, new in ((fades, count), (errors, error), (starts, np.full(size - 1 - at, at))):
+            best[at + 1:][better] = new[better]
     points = [size - 1]
     while points[-1]:
-        points.append(best[points[-1]][2])
+        points.append(int(starts[points[-1]]))
     points.reverse()
     yield 0, 0, int(wanted[0])
     for at, end in zip(points, points[1:]):
