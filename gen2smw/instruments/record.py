@@ -17,12 +17,14 @@ from .tuning import Tuning, tune
 RELEASED = 8  # dB down, where a held extension sounds as long as the release
 SILENT = 36  # dB down, no audible tail left
 ATTACK = 0.1  # seconds of the attack used to compare timbre
+WINDOW = 0.05  # seconds, integrate several periods even at bass pitches
 
 
 @dataclass(frozen=True)
 class Instrument:
     sample: sample.Sample
     tuning: Tuning
+    release: int = 0  # S-DSP rate of the fade after key-off, or 0 where the note is held on through a short ring
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,19 @@ def _lasts(part):
     tail = level[off:]
     ring = np.argmax(np.r_[tail < tail[0] - RELEASED, True]) * STEP if len(tail) else 0
     return max(part.held, min(part.held + ring, len(part.audio) / SNES_RATE))
+
+
+def _release(notes, lasts):
+    """An FM operator's release falls by as many dB each second, as the chip's exponential decrease does.
+
+    A ring that is held on instead stays at one level until it should be RELEASED dB down. That isn't heard while it's more
+    than LEVEL off for no longer than the WINDOW in which changes of volume are followed.
+    """
+    rings = [lasts[n] - n.held for n in notes]
+    whole = [ring for n, ring in zip(notes, rings) if ring > 0 and n.held + ring < len(n.audio) / SNES_RATE - STEP]
+    if not whole or np.median(whole) * (1 - sample.LEVEL / RELEASED) <= WINDOW:
+        return 0
+    return 1 + int(abs(np.log(sample.SLOPES[1:] * -np.median(whole) / RELEASED)).argmin())
 
 
 def _strike(commands, time, note, attenuation):
@@ -207,5 +222,6 @@ def record(song: Song) -> Bank:
                 made = _fm(notes, hz, previous, lasts)
             tuning = tune(made.rate, hz, [p for n in notes for _, p in n.pitches], drum)
             numbers.update(dict.fromkeys(notes, len(instruments)))
-            instruments.append(Instrument(made, tuning))
+            release = 0 if drum or made.loop is None else _release(notes, lasts)
+            instruments.append(Instrument(made, tuning, release))
     return Bank(instruments, numbers, lasts)

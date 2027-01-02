@@ -13,6 +13,7 @@ from .volume import MASTER
 LETTERS = 'c c+ d d+ e f f+ g g+ a a+ b'.split()
 PAN = {Speakers.RIGHT: 0, Speakers.BOTH: 10, Speakers.LEFT: 20}
 FIRST = 30  # first custom instrument
+NO_RELEASE = '(!1,0)'
 LENGTHS = PLAIN | TRIPLETS
 
 
@@ -68,13 +69,15 @@ def _moves(moves, boundaries):
         yield (bend.at if start is None else start), (bend, steps)
 
 
-def _note(n, pitch, volume, beat, state, seam, tempos=()):
+def _note(n, pitch, volume, beat, state, seam, tempos=(), releases=()):
     """Commands at the same tick share a tie. Presets only occur on attacks."""
     commands = defaultdict(list)
     for pos, command in tempos:
         if n.start <= pos < n.end:
             commands[pos - n.start].append(command)
     commands[0] += _settings(state, '@', f'@{FIRST + n.instrument}')
+    if releases:
+        commands[0] += _settings(state, 'release', releases[n.instrument])
     vib = '$DF' if not pitch.vibrato else '$DE$%02X$%02X$%02X' % (pitch.wait, *pitch.vibrato)
     # A zero-speed vibrato keeps the driver's fractional pitch updates active on ties.
     if len(pitch.bends) > 1 and not pitch.vibrato:
@@ -169,13 +172,13 @@ def _rest(start, end, tempos):
     return ' '.join(words)
 
 
-def _phrases(line, beat, end, pitches, volumes, tempos):
+def _phrases(line, beat, end, pitches, volumes, tempos, releases=()):
     """A phrase starts at the first attack of its bar, even when the preceding note rings across it."""
     seam = beat.loop.start if beat.loop else None
     # The channel comes back to the seam with the settings of the song's end, so what follows declares its own.
     # Tremolo is off until something turns it on.
     unknown = {'tremolo': None} if any(volumes[n][0].tremolo for n in line) else {}
-    position, bar, words, state = 0, None, [], {}
+    position, bar, words, state = 0, None, [], {'release': NO_RELEASE}
     for n in line:
         if seam is not None and position <= seam <= n.start:
             if position < seam:
@@ -195,7 +198,7 @@ def _phrases(line, beat, end, pitches, volumes, tempos):
                 state.pop(key, None)
         bar = n.start // beat.bar
         across = seam - n.start if seam is not None else None
-        words.append(_note(n, pitches[n], volumes[n], beat, state, across, tempos))
+        words.append(_note(n, pitches[n], volumes[n], beat, state, across, tempos, releases))
         position = n.end
         if seam is not None and seam < position:
             state, seam = dict(unknown), None
@@ -238,10 +241,18 @@ def _runs(lines):
         yield phrases
 
 
-def _loops(channels):
+def _releases(bank):
+    """A remote command turns a key-off into the chip's fade, and another turns the envelope back on for the next note."""
+    rates = sorted({item.release for item in bank.instruments} - {0})
+    labels = {rate: label for label, rate in enumerate(rates, 2)}
+    lines = ['(!1)[$F4$09]', *(f'(!{label})[$FA$01${0xA0 | rate:02X}]' for rate, label in labels.items())] if rates else []
+    return lines, [f'(!{labels[item.release]},3) (!1,-1)' if item.release else NO_RELEASE for item in bank.instruments] if rates else []
+
+
+def _loops(channels, first=1):
     channels = list(_runs(channels))
     counts = Counter(p for line in channels for p in line if '/' not in p)
-    labels = {}
+    labels = {}  # remote commands have the numbers before the first
     for i, line in enumerate(channels):
         yield f'\n#{i}'
         for phrase, copies in groupby(line):
@@ -251,7 +262,7 @@ def _loops(channels):
             elif phrase in labels:
                 yield f'({labels[phrase]}){times}'
             else:
-                labels[phrase] = len(labels) + 1
+                labels[phrase] = len(labels) + first
                 yield f'({labels[phrase]})[ {phrase} ]{times}'
 
 
@@ -292,10 +303,11 @@ def write(name, beat: Beat, bank: Bank, lines, volumes, pitches, tags=Tags()):
     if beat.loop and changes and beat.at(beat.loop.start) != beat.at(end):
         changes[beat.loop.start] = beat.at(beat.loop.start)
     tempos = [(pos, f't{round(DRIVER_TICK / tick) - 1}') for pos, tick in sorted(changes.items())]
-    channels = [list(_phrases(line, beat, end, pitches, volumes, tempos if i == 0 else ()))
+    remote, releases = _releases(bank)
+    channels = [list(_phrases(line, beat, end, pitches, volumes, tempos if i == 0 else (), releases))
                 for i, line in enumerate(lines)]
     text = ['#amk 2', '', *_credits(tags), f'#path "{name}"', '', *([] if beat.loop else ['?', '']),
             *_block('#samples', ['#optimized', *(f'"{word}.brr"' for word in names)]),
             *_block('#instruments', instruments),
-            f'w{MASTER} t{beat.tempo}', '$F4$02', *_loops(channels)]
+            f'w{MASTER} t{beat.tempo}', '$F4$02', *remote, *_loops(channels, len(remote) + 1)]
     return '\n'.join(text) + '\n', samples

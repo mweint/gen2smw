@@ -7,7 +7,7 @@ import numpy as np
 from scipy.ndimage import uniform_filter1d
 
 from .beat import Beat
-from .instruments.record import Bank
+from .instruments.record import WINDOW, Bank
 from .instruments.power import GONE
 from .instruments.sample import LEVEL as CHANGE
 from .emulator import SNES_RATE
@@ -17,7 +17,6 @@ from .reading.vgm import RATE
 from .reading.ym2612 import Speakers
 
 SAME = 1.5  # dB, indistinguishable note levels
-WINDOW = 0.05  # seconds, integrate several periods even at bass pitches
 MASTER, VELOCITY = 255, 0xFC  # w and the driver's q7f table entry
 CENTER, SIDE = 0x51, 0x7F  # driver's pan table
 MAX_FADE = 255  # one byte of $E8
