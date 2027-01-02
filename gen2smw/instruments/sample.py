@@ -13,7 +13,7 @@ from .power import GONE, STEP, band_power, levels
 TONE, LEVEL = 5.3, 3  # dB, audible differences in colour and level
 LOUDNESS = 0.3  # the power of a band's energy that a listener hears as its loudness (Stevens 1957, Psychol. Rev. 64, 153)
 MIX = 2.7  # dB in any audible band of the whole note, since the loop colours every note
-MOVING = 7.7  # dB that the tone may be off at a usual moment of a held note, as in the median of 15 handmade ports
+MOVING = 9.2  # dB that the tone may be off at a usual moment of a held note, as in the median of 15 handmade ports
 NOTICED = 1  # dB, the smallest change in level that's heard (Jesteadt et al. 1977, J. Acoust. Soc. Am. 61, 169)
 
 TOP = 9600  # Hz, full bandwidth used by the reference porter's Genesis recordings
@@ -118,9 +118,12 @@ def _rate(wave, top):
 
 
 def colours(bands):
-    """How much each band adds to the loudness of every moment, however loud that is."""
-    share = bands / bands.sum(axis=0)
-    return np.where(share > share.max(axis=0) * 10 ** (-GONE / 10), share, 0) ** LOUDNESS
+    """How much each band adds to the loudness of every moment, however loud that is.
+
+    It gets less towards what's GONE (Moore, Glasberg & Baer 1997, J. Audio Eng. Soc. 45, 224).
+    """
+    quiet = 10 ** (-GONE / 10)
+    return (bands / bands.max(axis=0) + quiet) ** LOUDNESS - quiet ** LOUDNESS
 
 
 def apart(there, here, heard):
