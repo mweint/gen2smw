@@ -1,15 +1,17 @@
-"""Join notes that a listener hears as one note changing its pitch."""
+"""Make a note of what a listener hears as one: join notes that run into each other, and split one that strikes again."""
 
 from dataclasses import replace
 
 import numpy as np
 
 from gen2smw import emulator
+from gen2smw.instruments.power import GONE, STEP, levels
 from . import fm, ym2612 as ym
 from .vgm import Log, RATE
 
 WINDOW = 0.05  # seconds, several periods even of a bass
 AUDIBLE = 3  # dB, a difference in level that a listener notices
+RHYTHM = 0.1  # seconds; what comes faster is a flutter and not a rhythm (London 2002, Music Perception 19, 529)
 
 
 def _level(wave):
@@ -47,3 +49,30 @@ def join(parts, seam, frame):
                 continue
         joined.append(part)
     return joined
+
+
+def split(parts):
+    """The chip can switch a held sound off and on again by itself (SSG-EG). Each time it comes back is a note."""
+    for part in parts:
+        note, runs = part.source, []
+        if isinstance(note, fm.Note) and isinstance(note.patch, ym.Patch) and any(
+                note.patch.operators[i][-1] & ym.REPEATS for i in ym.CARRIERS[note.patch.algorithm]):
+            level = levels(part.audio[:round(part.held * emulator.SNES_RATE)])
+            edges = np.flatnonzero(np.diff(np.r_[False, level > level.max() - GONE, False]))
+            runs = [(round(on * STEP * RATE), round(off * STEP * RATE)) for on, off in edges.reshape(-1, 2)]
+        if len(runs) < 2 or min(np.diff([on for on, _ in runs])) < RHYTHM * RATE:
+            yield part
+            continue
+        starts = [0, *(on for on, _ in runs[1:])]
+        for start, after, (_, off) in zip(starts, [*starts[1:], None], runs):
+            begin, end = note.start + start, min(note.end, note.start + off)
+            first, last = (None if t is None else round(t * emulator.SNES_RATE / RATE) for t in (start, after))
+            yield replace(part, start=part.start + start, audio=part.audio[first:last], source=replace(
+                note, start=begin, end=end, since=note.since + start, **{name: _during(getattr(note, name), begin, end)
+                                               for name in ('pitches', 'volumes', 'sides')}))
+
+
+def _during(path, start, end):
+    """What a path of (time, value) does from start to end."""
+    before = [value for time, value in path if time <= start]
+    return ((start, before[-1]), *((time, value) for time, value in path if start < time < end))

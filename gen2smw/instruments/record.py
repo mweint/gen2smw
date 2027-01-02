@@ -138,11 +138,12 @@ def _release(notes, lasts):
 def _take(part, before, held, attenuation, ring):
     """Key-on resumes from the level the preceding key left in the operators."""
     commands, start = [], 0
-    if before is not None and not isinstance(before, Hit):
+    if before is not None and not isinstance(before, Hit) and not part.source.since:
         start = part.source.start - before.start
         fm.strike(commands, 0, before, before.volumes[0][1])
         commands.append(Command(min(start, before.end - before.start), 0, ym.KEY, 0))
     fm.strike(commands, start, part.source, attenuation)
+    start += part.source.since
     commands.append(Command(start + round(held * RATE), 0, ym.KEY, 0))
     log = Log(tuple(commands), start + round((held + ring) * RATE))
     return emulator.render(log).mean(1)[round(start * SNES_RATE / RATE):]
@@ -152,7 +153,8 @@ def _fm(notes, hz, previous, lasts):
     """A typical attack and key-off describe the patch even when one note is very long."""
     longest = max(n.held for n in notes)
     usual = np.median([n.held for n in notes])
-    middle = min((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: abs(n.held - usual))
+    # A key-on plays the instrument, so take a note that starts with one if there is any.
+    middle = min((n for n in _struck(notes) if _hz(n) == hz), key=lambda n: (n.source.since > 0, abs(n.held - usual)))
     # Summed carriers can clip in the YM mixer at full level.
     attenuation = round(np.median([n.source.volumes[0][1] for n in notes]))
     ring = max(0, max(lasts[n] for n in notes) - longest)
@@ -216,11 +218,13 @@ def record(song: Song) -> Bank:
         last[s.voice] = s
         key = s.drum if isinstance(s, Hit) else s.patch
         if isinstance(key, ym.Patch):
-            key = replace(key, vibrato=0, tremolo=0)
+            # Operators that the chip doesn't strike again are only heard the first time.
+            less = s.since > 0 and not all(op[-1] & ym.REPEATS for op in key.operators if op)
+            key = replace(key, vibrato=0, tremolo=0), less
         sounds.setdefault(key, []).append(part)
     lasts = {p: _lasts(p) for p in song.parts}
     numbers, instruments = {}, []
-    left = [progress.making(max(p.held for p in parts)) if isinstance(sound, ym.Patch) else 0
+    left = [progress.making(max(p.held for p in parts)) if isinstance(sound, tuple) else 0
             for sound, parts in sounds.items()]
     for i, (sound, parts) in enumerate(sounds.items()):
         progress.report(sum(left[i:]), "Making instrument %d of %d", i + 1, len(sounds))

@@ -104,5 +104,5 @@ def read_song(log: Log) -> Song:
             first, last = (round(t * emulator.SNES_RATE / RATE) for t in (s.start, end))
             wave = samples if isinstance(s, drums.Hit) and number in sn.VOICES else waves[number]
             notes.append(Part(s, s.start - origin, wave[first:last]))
-        parts += slurs.join(notes, loop.start if loop else None, log.frame)
+        parts += slurs.split(slurs.join(notes, loop.start if loop else None, log.frame))
     return Song(sorted(parts, key=lambda p: p.start), kit.drums, log.frame, loop)

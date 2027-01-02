@@ -1,6 +1,9 @@
 """Key-ons that a listener doesn't hear as attacks."""
 
+from dataclasses import replace
+
 import numpy as np
+import pytest
 
 from gen2smw import emulator
 from gen2smw.instruments import record
@@ -42,3 +45,20 @@ def test_an_instrument_is_not_recorded_from_a_swallowed_note():
     notes = [_part(i * RATE // 4, 220.0) for i in range(4)]
     swallowed = Part(notes[2].source, notes[2].start, notes[2].audio * 0.03)
     assert swallowed not in record._struck([*notes[:2], notes[3]]) and len(record._struck([*notes[:2], swallowed, notes[3]])) == 3
+
+
+def test_a_sound_that_the_chip_strikes_again_is_a_note_each_time():
+    part = _part(0, 220.0)
+    time = np.arange(len(part.audio)) / emulator.SNES_RATE
+    pulsing = replace(part, audio=part.audio * ((time < .08) | (time >= .15)))
+    assert list(slurs.split([pulsing])) == [pulsing]  # the game's own tremolo or a short break isn't the chip's
+    patch = replace(PATCH, operators=((0,) * (len(ym.OPERATOR_REGISTERS) - 1) + (ym.REPEATS,),) * 4)
+    note = replace(pulsing, source=replace(part.source, patch=patch, pitches=((0, 220.0), (RATE // 5, 262.0))))
+    flutter = replace(note, audio=part.audio * (time % .06 < .03))
+    assert list(slurs.split([flutter])) == [flutter]
+    first, second = slurs.split([note])
+    assert (first.start, second.start) == (0, pytest.approx(.15 * RATE, abs=RATE // 100))
+    assert first.held == pytest.approx(.08, abs=.011) and second.held == pytest.approx(.1, abs=.011)
+    assert first.source.since == 0 and second.source.since == second.source.start
+    assert len(first.audio) + len(second.audio) == len(note.audio)
+    assert second.pitches == ((second.source.start, 220.0), (RATE // 5, 262.0))
